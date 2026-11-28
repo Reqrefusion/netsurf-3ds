@@ -874,6 +874,18 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 	event->type = NSFB_EVENT_MOVE_ABSOLUTE;
 	event->value.vector.x = sdlevent.motion.x;
 	event->value.vector.y = sdlevent.motion.y;
+#ifdef __3DS__
+	/* The SDL 3DS touch layer still reports the lower screen as if
+	 * it were the old centred 320-pixel area. The framebuffer is
+	 * 400 pixels wide and SDL_FITWIDTH scales it to 320, so undo
+	 * that offset and scale the touch position.
+	 */
+	if (event->value.vector.y >= 240) {
+		event->value.vector.x =
+			((event->value.vector.x - 39) * 5) / 4;
+		event->value.vector.y += 2;
+	}
+#endif
 	event->value.vector.z = 0;
 	break;
 
