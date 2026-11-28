@@ -20,9 +20,24 @@
 
 # PATH := $(DEVKITARM)/bin:$(PATH)
 
+# MSYS2 passes Windows-style DEVKIT paths to native tools; convert them back
+# to POSIX paths for make and the compiler wrapper scripts.
+DEVKITPRO ?=
+DEVKITARM ?=
+ifneq ($(DEVKITPRO),)
+  DEVKITPRO := $(shell cygpath -u "$(DEVKITPRO)" 2>/dev/null || echo "$(DEVKITPRO)")
+endif
+ifneq ($(DEVKITARM),)
+  DEVKITARM := $(shell cygpath -u "$(DEVKITARM)" 2>/dev/null || echo "$(DEVKITARM)")
+endif
+
 # Use the compiler from PATH when DEVKITARM is not configured.
 ifeq ($(origin CC),default)
   CC := $(if $(DEVKITARM),$(DEVKITARM)/bin/arm-none-eabi-gcc,arm-none-eabi-gcc)
+endif
+BUILD_CC ?= cc
+ifneq ($(BUILD_CC),)
+  BUILD_CC := $(shell cygpath -u "$(BUILD_CC)" 2>/dev/null || echo "$(BUILD_CC)")
 endif
 
 # Component settings
@@ -56,10 +71,10 @@ export PKG_CONFIG_PATH := $(TMP_PREFIX)/lib/pkgconfig:$(SDL3DS_PKGCONFIG):$(PKG_
 export PATH := $(PATH):$(TMP_PREFIX)/bin/
 TMP_NSSHARED := $(CURDIR)/buildsystem
 
-# The system actually doing the build
-BUILD ?= $(shell $(CC) -dumpmachine)
-# The host we are targetting
-HOST ?= $(BUILD)
+# The system actually doing the build (host tools)
+BUILD ?= $(shell $(BUILD_CC) -dumpmachine)
+# The target ABI we are building for
+HOST ?= $(shell $(CC) -dumpmachine)
 
 ifneq ($(DEVKITPRO),)
   export DEVKITPRO
@@ -125,13 +140,13 @@ endef
 
 # prefixed install macro for each sub target
 define do_prefix_install
-	$(MAKE) install --directory=$1 HOST=$(HOST) PREFIX=$(TMP_PREFIX) Q=$(Q) WARNFLAGS='-Wall -W -Wno-error' DESTDIR=
+	$(MAKE) install --directory=$1 HOST=$(HOST) CC=$(CC) BUILD_CC=$(BUILD_CC) PREFIX=$(TMP_PREFIX) Q=$(Q) WARNFLAGS='-Wall -W -Wno-error' DESTDIR=
 
 endef
 
 # prefixed install macro for each host sub target
 define do_build_prefix_install
-	$(MAKE) install --directory=$1 HOST=$(BUILD) PREFIX=$(TMP_PREFIX) Q=$(Q) DESTDIR=
+	$(MAKE) install --directory=$1 HOST=$(BUILD) CC=$(BUILD_CC) BUILD_CC=$(BUILD_CC) PREFIX=$(TMP_PREFIX) Q=$(Q) DESTDIR=
 
 endef
 

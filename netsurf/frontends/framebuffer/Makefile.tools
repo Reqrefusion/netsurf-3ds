@@ -10,6 +10,9 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 SDL3DS_PKGCONFIG ?= $(DEVKITPRO)/portlibs/3ds/lib/pkgconfig
 
 PKG_CONFIG ?= pkg-config
+ifneq ($(PKG_CONFIG),)
+  PKG_CONFIG := $(shell cygpath -u "$(PKG_CONFIG)" 2>/dev/null || echo "$(PKG_CONFIG)")
+endif
 PKG_CONFIG := PKG_CONFIG_PATH="$(SDL3DS_PKGCONFIG):$(DEVKITPRO)/portlibs/3ds/lib/pkgconfig:$(PKG_CONFIG_PATH)" $(PKG_CONFIG)
 
 # Use the compiler from DEVKITARM; set DEVKITARM= to use arm-none-eabi-gcc

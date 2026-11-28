@@ -439,6 +439,67 @@ messageline(struct param *param,
 
 
 /**
+ * Read a line of arbitrary length.
+ *
+ * This is a small replacement for POSIX getline(), which is not
+ * available in every host environment (notably MinGW).
+ */
+static ssize_t
+read_line(char **lineptr, size_t *n, FILE *stream)
+{
+	size_t len = 0;
+	int c;
+	char *tmp;
+
+	if ((lineptr == NULL) || (n == NULL) || (stream == NULL)) {
+		return -1;
+	}
+
+	if ((*lineptr == NULL) || (*n == 0)) {
+		*n = 128;
+		*lineptr = malloc(*n);
+		if (*lineptr == NULL) {
+			*n = 0;
+			return -1;
+		}
+	}
+
+	while ((c = fgetc(stream)) != EOF) {
+		if ((len + 1) >= *n) {
+			size_t newlen = *n * 2;
+
+			tmp = realloc(*lineptr, newlen);
+			if (tmp == NULL) {
+				return -1;
+			}
+			*lineptr = tmp;
+			*n = newlen;
+		}
+		(*lineptr)[len++] = (char)c;
+		if (c == '\n') {
+			break;
+		}
+	}
+
+	if ((len == 0) && (c == EOF)) {
+		return -1;
+	}
+
+	/* Normalise CRLF line endings from Windows checkouts. */
+	if ((len > 0) && ((*lineptr)[len - 1] == '\n') &&
+			(len > 1) && ((*lineptr)[len - 2] == '\r')) {
+		(*lineptr)[len - 2] = '\n';
+		len--;
+	} else if ((len > 0) && ((*lineptr)[len - 1] == '\r')) {
+		len--;
+	}
+
+	(*lineptr)[len] = '\0';
+	return (ssize_t)len;
+}
+
+
+/**
  * read fatmessages file and create a translation entry list
  */
 static nserror
@@ -458,7 +519,7 @@ fatmessages_read(struct param *param, struct trnsltn_entry **tlist)
 	}
 
 	while (1) {
-		linelen = __getline(&line, &linealloc, infile);
+		linelen = read_line(&line, &linealloc, infile);
 		if (linelen == -1) {
 			break;
 		}

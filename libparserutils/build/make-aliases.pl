@@ -26,6 +26,7 @@ while (my $line = <INFILE>) {
    last unless (defined $line);
    next if ($line =~ /^#/);
    chomp $line;
+   $line =~ s/\r$//;
    next if ($line eq '');
    my @elements = split /\s+/, $line;
    my $canon = shift @elements;

@@ -15,8 +15,8 @@ testament $(OBJROOT)/testament.h:
 
 # libpng is needed by the image conversion tool.  Prefer pkg-config but
 # fall back to the traditional -lpng flag on systems without it.
-BUILD_LIBPNG_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libpng 2>/dev/null)
-BUILD_LIBPNG_LDFLAGS ?= $(shell $(PKG_CONFIG) --libs libpng 2>/dev/null)
+BUILD_LIBPNG_CFLAGS ?= $(shell $(HOST_PKG_CONFIG) --cflags libpng 2>/dev/null)
+BUILD_LIBPNG_LDFLAGS ?= $(shell $(HOST_PKG_CONFIG) --libs libpng 2>/dev/null)
 ifeq ($(strip $(BUILD_LIBPNG_LDFLAGS)),)
   BUILD_LIBPNG_LDFLAGS := -lpng
 endif

@@ -74,6 +74,8 @@ Ensure your environment has the `DEVKITARM` and `DEVKITPRO` variables set, and t
 
 You should then be able to build NetSurf using the `make` command in the repository root. Use `make NOCIA=1` to prevent CIAs from being generated. Using multiple jobs (`-j <number of cpu cores>`) is recommended to speed up compilation.
 
+On Windows, run `bash build-msys2.sh` from the MSYS2 shell. The script configures the UCRT64 host compiler and devkitARM paths used by this checkout. Use `NETSURF_DEVKITPRO` / `NETSURF_DEVKITARM` if devkitPro is installed outside `/opt/devkitpro`, and `NETSURF_DEVKIT_TOOLS` if the devkitPro tools are outside `/c/devkitPro/tools`.
+
 ## Special thanks
 
 Thanks to the [NetSurf developers](https://www.netsurf-browser.org/) for making such an awesome lightweight and portable browser! Also thanks to [DevKitPro](https://devkitpro.org/) for making the 3DS homebrew toolchain and library ports.

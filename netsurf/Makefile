@@ -57,6 +57,10 @@ VQ=@
 # Host compiler used to build the tools which run during the build.
 # This must not be the 3DS cross compiler.
 BUILD_CC ?= cc
+ifneq ($(BUILD_CC),)
+  BUILD_CC := $(shell cygpath -u "$(BUILD_CC)" 2>/dev/null || echo "$(BUILD_CC)")
+endif
+HOST_PKG_CONFIG ?= pkg-config
 
 MAKEROM := makerom
 
@@ -156,6 +160,7 @@ LDFLAGS += -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft \
 	-L$(DEVKITPRO)/libctru/lib \
 	-L$(DEVKITPRO)/portlibs/3ds \
 	-L$(DEVKITPRO)/portlibs/3ds/lib \
+	-Wl,--allow-multiple-definition \
 	-lz -specs=3dsx.specs -lpthread -D_3DS -D__3DS__ -lcurl -lmbedtls -lmbedx509 -lz -lmbedcrypto
 # -lSDL -lcitro3d -lctru -lm
 
@@ -375,8 +380,6 @@ ifeq ($(TARGET),beos)
 	$(VQ)echo " MIMESET: $(EXETARGET)"
 	$(Q)$(BEOS_MIMESET) $(EXETARGET)
 endif
-	$(VQ)echo "  MAKE 3DSX: $(EXETARGET).3dsx"
-	$(Q)3dsxtool $(EXETARGET) $(EXETARGET).3dsx --smdh=nsfb.smdh --romfs=resources
 ifndef NOCIA
 	$(VQ)echo "  MAKE CIA: $(EXETARGET).cia"
 	$(Q)$(MAKEROM) -f cia -elf $(EXETARGET) -o $(EXETARGET).cia -rsf ./nsfb.rsf -icon nsfb.smdh -banner nsfb.bnr
@@ -385,6 +388,12 @@ ifndef NOCIA
 else
 	$(VQ)echo "  SKIPPING CIA BUILD"
 endif
+
+# Keep the 3DSX as a separate target so a partial build which already has
+# the ELF still creates the package on the next make run.
+$(EXETARGET).3dsx: $(EXETARGET)
+	$(VQ)echo "  MAKE 3DSX: $@"
+	$(Q)3dsxtool $(EXETARGET) $@ --smdh=nsfb.smdh --romfs=resources
 
 clean-target:
 	$(VQ)echo "   CLEAN: $(EXETARGET)"
@@ -403,7 +412,7 @@ CLEANS += clean-builddir
 
 .PHONY: all-program
 
-all-program: $(EXETARGET) $(POSTEXES)
+all-program: $(EXETARGET) $(EXETARGET).3dsx $(POSTEXES)
 
 .SUFFIXES:
 
