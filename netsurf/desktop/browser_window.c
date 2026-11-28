@@ -944,7 +944,11 @@ browser_window_content_done(struct browser_window *bw)
 	browser_window_stop_throbber(bw);
 	browser_window_update_favicon(bw->current_content, bw, NULL);
 
-	if (browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
+	/* New pages are already positioned at READY, including fragment links.
+	 * Jumping back to the initial history position at DONE interrupts input.
+	 */
+	if (!bw->history_add &&
+	    browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
 		scrollx = (int)((float)content_get_width(bw->current_content) * sx);
 		scrolly = (int)((float)content_get_height(bw->current_content) * sy);
 		rect.x0 = rect.x1 = scrollx;

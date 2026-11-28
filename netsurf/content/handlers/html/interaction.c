@@ -399,6 +399,7 @@ mouse_action_drag_selection(html_content *html,
 	union html_drag_owner drag_owner;
 	int pixel_offset;
 	plot_font_style_t fstyle;
+	union html_selection_owner owner;
 
 	if (!mouse) {
 		/* End of selection drag */
@@ -434,6 +435,10 @@ mouse_action_drag_selection(html_content *html,
 				       &pixel_offset);
 
 		selection_track(html->sel, mouse, box->byte_offset + idx);
+		owner.none = !selection_active(html->sel);
+		html_set_selection(html,
+				owner.none ? HTML_SELECTION_NONE : HTML_SELECTION_SELF,
+				owner, true);
 	}
 	return NSERROR_OK;
 }

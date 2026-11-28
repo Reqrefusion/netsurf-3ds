@@ -22,11 +22,12 @@
 
 struct fbtk_widget_s;
 struct nsfb_event_s;
+struct nsurl;
+struct history_entry;
 
 typedef struct fb_cursor_s fb_cursor_t;
 
 #define FB_MAX_BOOKMARKS 64
-#define FB_BOOKMARKS_PER_PAGE 6
 #define FB_BOOKMARK_FILE "sdmc:/.netsurf/bookmarks.tsv"
 
 /* bounding box */
@@ -59,10 +60,15 @@ struct gui_window {
 	struct fbtk_widget_s *zoom_in;
 	struct fbtk_widget_s *zoom_out;
 	struct fbtk_widget_s *bookmarks_window;
-	struct fbtk_widget_s *bookmarks_status;
-	struct fbtk_widget_s *bookmark_buttons[FB_BOOKMARKS_PER_PAGE];
-	struct fbtk_widget_s *bookmark_delete_buttons[FB_BOOKMARKS_PER_PAGE];
-	struct fbtk_widget_s *bookmark_edit_buttons[FB_BOOKMARKS_PER_PAGE];
+	struct fbtk_widget_s *bookmark_list;
+	int bookmark_scroll;
+	int bookmark_grabbed;
+	int bookmark_start_y;
+	int bookmark_last_y;
+	bool bookmark_tracking;
+	bool bookmark_moved;
+	bool bookmark_reorder;
+	bool bookmark_edit_tap;
 	struct fbtk_widget_s *bookmark_edit_window;
 	struct fbtk_widget_s *bookmark_edit_title;
 	struct fbtk_widget_s *bookmark_edit_url;
@@ -75,12 +81,31 @@ struct gui_window {
 	struct fbtk_widget_s *info_url;
 	struct fbtk_widget_s *info_security;
 	struct fbtk_widget_s *clock;
+	struct fbtk_widget_s *history_strip;
+	struct fbtk_widget_s *security_badge;
+	struct fbtk_widget_s *settings_wrap;
+	struct fbtk_widget_s *context_panel;
+	struct fbtk_widget_s *context_action;
+	struct fbtk_widget_s *context_status;
+	struct fbtk_widget_s *image_preview;
+	struct nsurl *context_image_url;
+	int context_image_x;
+	int context_image_y;
+	char *context_selection;
+	bool stylus_down;
+	bool text_wrap;
+	const struct history_entry *shown_history;
+	float page_default_scale;
+	int zoom_scroll_x;
+	int zoom_scroll_y;
+	bool zoom_scroll_pending;
 	struct fbtk_widget_s *status_indicators;
 	int wifi_level;
 	int battery_level;
 	struct fbtk_widget_s *search_engine_button;
 	bool menu_visible;
 	bool menu_address_mode;
+	bool menu_search_selection;
 	bool overlay_visible;
 	bool link_selected;
 	int link_index;

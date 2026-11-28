@@ -626,17 +626,69 @@ static uint32_t wakeeventtimer(uint32_t ival, void *param)
     return 0;
 }
 
+/* Use the physical touch coordinates before SDL's mouse event coalescing. */
+static bool sdl_3ds_touch(nsfb_t *nsfb, nsfb_event_t *event)
+{
+    static bool was_held;
+    static bool down_pending;
+    static touchPosition last;
+    bool held = (hidKeysHeld() & KEY_TOUCH) != 0;
+    touchPosition touch;
+    bool starting = held && !was_held;
+
+    if (down_pending) {
+        down_pending = false;
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_MOUSE_1;
+        return true;
+    }
+    if (!held) {
+        if (!was_held)
+            return false;
+        was_held = false;
+        event->type = NSFB_EVENT_KEY_UP;
+        event->value.keycode = NSFB_KEY_MOUSE_1;
+        return true;
+    }
+
+    hidTouchRead(&touch);
+    if (!starting && touch.px == last.px && touch.py == last.py)
+        return false;
+    last = touch;
+    was_held = true;
+    down_pending = starting;
+    event->type = NSFB_EVENT_MOVE_ABSOLUTE;
+    event->value.vector.x = touch.px + (nsfb->width - 320) / 2;
+    event->value.vector.y = touch.py + nsfb->height / 2;
+    event->value.vector.z = 0;
+    return true;
+}
+
+static int sdl_3ds_circle_step(int position)
+{
+    const int dead_zone = 18;
+    int distance = abs(position);
+    int step;
+
+    if (distance <= dead_zone)
+        return 0;
+    step = 1 + (distance - dead_zone) / 13;
+    if (step > 11)
+        step = 11;
+    return position < 0 ? -step : step;
+}
+
 static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
 {
     u32 k = *pressed;
     u32 held = hidKeysHeld();
-    static u64 repeat_last = 0;
+    static u64 next_dpad;
+    static u64 next_scroll;
     u64 now = osGetTime();
+    const u32 dpad = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
+    u32 direction = k & dpad;
     circlePosition circle;
-
-    if (repeat_last == 0) {
-        repeat_last = now;
-    }
+    int dx, dy;
 
     /* START and SELECT open the browser menu. */
     if (k & (KEY_START | KEY_SELECT)) {
@@ -691,89 +743,35 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
         return true;
     }
 
-    /* D-pad moves between links and scrolls the page. */
-    if (k & KEY_DUP) {
-        *pressed &= ~KEY_DUP;
+    /* The D-pad selects links. Give each initial press time before repeating. */
+    if (direction != 0 || ((held & dpad) != 0 && now >= next_dpad)) {
+        next_dpad = now + (direction != 0 ? 245 : 110);
+        if (direction == 0)
+            direction = held & dpad;
         event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_UP;
-        repeat_last = now;
-        return true;
-    }
-
-    if (k & KEY_DDOWN) {
-        *pressed &= ~KEY_DDOWN;
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_DOWN;
-        repeat_last = now;
-        return true;
-    }
-
-    if (k & KEY_DLEFT) {
-        *pressed &= ~KEY_DLEFT;
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_LEFT;
-        repeat_last = now;
-        return true;
-    }
-
-    if (k & KEY_DRIGHT) {
-        *pressed &= ~KEY_DRIGHT;
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_RIGHT;
-        repeat_last = now;
-        return true;
-    }
-
-    /* Held D-pad and Circle Pad produce repeating scroll events. */
-    if ((now - repeat_last) >= 90) {
-        if (held & KEY_DUP) {
-            event->type = NSFB_EVENT_KEY_DOWN;
+        if (direction & KEY_DUP)
             event->value.keycode = NSFB_KEY_UP;
-            repeat_last = now;
-            return true;
-        }
-        if (held & KEY_DDOWN) {
-            event->type = NSFB_EVENT_KEY_DOWN;
+        else if (direction & KEY_DDOWN)
             event->value.keycode = NSFB_KEY_DOWN;
-            repeat_last = now;
-            return true;
-        }
-        if (held & KEY_DLEFT) {
-            event->type = NSFB_EVENT_KEY_DOWN;
+        else if (direction & KEY_DLEFT)
             event->value.keycode = NSFB_KEY_LEFT;
-            repeat_last = now;
-            return true;
-        }
-        if (held & KEY_DRIGHT) {
-            event->type = NSFB_EVENT_KEY_DOWN;
+        else
             event->value.keycode = NSFB_KEY_RIGHT;
-            repeat_last = now;
-            return true;
-        }
+        *pressed &= ~dpad;
+        return true;
+    }
 
+    /* The analog pad pans both axes together, at a rate based on deflection. */
+    if (!(held & KEY_TOUCH) && now >= next_scroll) {
         hidCircleRead(&circle);
-        if (circle.dy > 40) {
-            event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_UP;
-            repeat_last = now;
-            return true;
-        }
-        if (circle.dy < -40) {
-            event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_DOWN;
-            repeat_last = now;
-            return true;
-        }
-        if (circle.dx > 40) {
-            event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_RIGHT;
-            repeat_last = now;
-            return true;
-        }
-        if (circle.dx < -40) {
-            event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_LEFT;
-            repeat_last = now;
+        dx = sdl_3ds_circle_step(circle.dx);
+        dy = sdl_3ds_circle_step(-circle.dy);
+        if (dx != 0 || dy != 0) {
+            next_scroll = now + 16;
+            event->type = NSFB_EVENT_SCROLL;
+            event->value.vector.x = dx;
+            event->value.vector.y = dy;
+            event->value.vector.z = 0;
             return true;
         }
     }
@@ -785,6 +783,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 {
     int got_event;
     SDL_Event sdlevent;
+    bool dual_screen = nsfb->width == 400 && nsfb->height == 480;
 
     flush_updates(nsfb->surface_priv, false);
 
@@ -813,6 +812,14 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
             KEY_DLEFT | KEY_DRIGHT;
 
     pressed |= hidKeysDown() & browser_keys;
+    if (dual_screen && got_event != 0 &&
+        (sdlevent.type == SDL_MOUSEMOTION ||
+         ((sdlevent.type == SDL_MOUSEBUTTONDOWN ||
+           sdlevent.type == SDL_MOUSEBUTTONUP) &&
+          sdlevent.button.button == SDL_BUTTON_LEFT)))
+        got_event = 0;
+    if (dual_screen && got_event == 0 && sdl_3ds_touch(nsfb, event))
+        return true;
     if (got_event == 0)
         return sdl_3ds_controls(event, &pressed);
 

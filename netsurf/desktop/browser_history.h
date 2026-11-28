@@ -132,6 +132,18 @@ void browser_window_history_enumerate_forward(const struct browser_window *bw,
 void browser_window_history_enumerate_back(const struct browser_window *bw, 
 		browser_window_history_enumerate_cb cb, void *user_data);
 
+/**
+ * Get the current entry. The history owns the returned entry.
+ */
+const struct history_entry *browser_window_history_get_current(
+		const struct browser_window *bw);
+
+/**
+ * Get a history entry's thumbnail, or NULL if it has none.
+ */
+struct bitmap *browser_window_history_entry_get_thumbnail(
+		const struct history_entry *entry);
+
 
 /**
  * Returns the URL to a history entry

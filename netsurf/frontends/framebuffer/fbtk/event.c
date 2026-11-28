@@ -237,6 +237,10 @@ fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
 			unused = true;
 			break;
 
+		case NSFB_EVENT_SCROLL:
+			fbtk_input(root, event);
+			break;
+
 		case NSFB_EVENT_MOVE_RELATIVE:
 			/* Consecutive move events are consolidated into a
 			 * single pointer warp */

@@ -18,7 +18,8 @@ enum nsfb_event_type_e {
     NSFB_EVENT_KEY_UP,
     NSFB_EVENT_MOVE_RELATIVE,
     NSFB_EVENT_MOVE_ABSOLUTE,
-    NSFB_EVENT_RESIZE
+    NSFB_EVENT_RESIZE,
+    NSFB_EVENT_SCROLL /**< Scroll by the delta in value.vector. */
 };
 
 

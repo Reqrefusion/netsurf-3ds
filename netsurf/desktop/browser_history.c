@@ -441,6 +441,9 @@ nserror browser_window_history_update(struct browser_window *bw,
 
 	assert(history->current->page.url);
 	assert(history->current->page.title);
+	if (!nsurl_compare(history->current->page.url,
+			hlcache_handle_get_url(content), NSURL_COMPLETE))
+		return NSERROR_INVALID;
 
 	title = strdup(content_get_title(content));
 	if (title == NULL) {
@@ -703,6 +706,20 @@ const char *browser_window_history_entry_get_fragment_id(
 	return (entry->page.frag_id) ? lwc_string_data(entry->page.frag_id) : 0;
 }
 
+
+/* exported interface documented in desktop/browser_history.h */
+const struct history_entry *browser_window_history_get_current(
+		const struct browser_window *bw)
+{
+	return bw != NULL && bw->history != NULL ? bw->history->current : NULL;
+}
+
+/* exported interface documented in desktop/browser_history.h */
+struct bitmap *browser_window_history_entry_get_thumbnail(
+		const struct history_entry *entry)
+{
+	return entry->page.bitmap;
+}
 
 /* exported interface documented in desktop/browser_history.h */
 const char *browser_window_history_entry_get_title(
