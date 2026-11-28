@@ -92,6 +92,24 @@ FB_IMAGE_reload := icons/reload.png
 FB_IMAGE_stop_image := icons/stop.png
 FB_IMAGE_history_image := icons/history.png
 
+FB_IMAGE_zoom_in := icons/zoom_in.png
+FB_IMAGE_zoom_out := icons/zoom_out.png
+FB_IMAGE_browser_menu := icons/browser_menu.png
+FB_IMAGE_bookmark := icons/bookmark.png
+FB_IMAGE_add := icons/add.png
+FB_IMAGE_settings := icons/settings.png
+FB_IMAGE_info := icons/info.png
+FB_IMAGE_url := icons/url.png
+FB_IMAGE_settings_white := icons/settings_white.png
+FB_IMAGE_info_white := icons/info_white.png
+FB_IMAGE_url_white := icons/url_white.png
+FB_IMAGE_manual := icons/manual.png
+FB_IMAGE_close_icon := icons/close.png
+FB_IMAGE_hide := icons/hide.png
+FB_IMAGE_clock_icon := icons/clock.png
+FB_IMAGE_lock := icons/lock.png
+FB_IMAGE_internet := icons/internet.png
+
 FB_IMAGE_left_arrow_g := icons/back_g.png
 FB_IMAGE_right_arrow_g := icons/forward_g.png
 FB_IMAGE_reload_g := icons/reload_g.png
@@ -122,9 +140,8 @@ FB_IMAGE_throbber6 := throbber/throbber6.png
 FB_IMAGE_throbber7 := throbber/throbber7.png
 FB_IMAGE_throbber8 := throbber/throbber8.png
 
-# make convert_image depend on fbtk.h so that if we change that
-# header, we get new images built.
-$(TOOLROOT)/convert_image: $(FRONTEND_SOURCE_DIR)/fbtk.h
+# The image conversion tool does not need rebuilding for fbtk.h changes;
+# its output format is fixed by the fbtk_bitmap structure.
 
 
 # 1: input file

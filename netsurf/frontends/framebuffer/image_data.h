@@ -27,6 +27,24 @@ extern struct fbtk_bitmap reload;
 extern struct fbtk_bitmap stop_image;
 extern struct fbtk_bitmap history_image;
 
+extern struct fbtk_bitmap zoom_in;
+extern struct fbtk_bitmap zoom_out;
+extern struct fbtk_bitmap browser_menu;
+extern struct fbtk_bitmap bookmark;
+extern struct fbtk_bitmap add;
+extern struct fbtk_bitmap settings;
+extern struct fbtk_bitmap info;
+extern struct fbtk_bitmap url;
+extern struct fbtk_bitmap settings_white;
+extern struct fbtk_bitmap info_white;
+extern struct fbtk_bitmap url_white;
+extern struct fbtk_bitmap manual;
+extern struct fbtk_bitmap close_icon;
+extern struct fbtk_bitmap hide;
+extern struct fbtk_bitmap clock_icon;
+extern struct fbtk_bitmap lock;
+extern struct fbtk_bitmap internet;
+
 extern struct fbtk_bitmap left_arrow_g;
 extern struct fbtk_bitmap right_arrow_g;
 extern struct fbtk_bitmap reload_g;

@@ -174,6 +174,13 @@ enum nsfb_key_code_e {
     NSFB_KEY_ZOOM_IN		= 330, /**< increase page scale */
     NSFB_KEY_ZOOM_OUT		= 331, /**< decrease page scale */
     NSFB_KEY_ZOOM_RESET		= 332, /**< reset page scale to 100% */
+    NSFB_KEY_SCROLL_UP		= 333, /**< scroll page up */
+    NSFB_KEY_SCROLL_DOWN	= 334, /**< scroll page down */
+    NSFB_KEY_SCROLL_LEFT	= 335, /**< scroll page left */
+    NSFB_KEY_SCROLL_RIGHT	= 336, /**< scroll page right */
+    NSFB_KEY_BROWSER_BACK	= 337, /**< navigate back */
+    NSFB_KEY_BROWSER_FORWARD	= 338, /**< navigate forward */
+    NSFB_KEY_BROWSER_MENU	= 339, /**< toggle the browser menu */
 
     /* mouse buttons */
     NSFB_KEY_MOUSE_1 = 401,

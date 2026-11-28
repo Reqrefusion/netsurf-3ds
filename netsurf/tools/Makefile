@@ -24,28 +24,28 @@ endif
 
 # Build tool to convert file to compiled data
 #
-$(TOOLROOT)/xxd: tools/xxd.c $(TOOLROOT)/created
+$(TOOLROOT)/xxd: tools/xxd.c | $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
 	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $< $(BUILD_LDFLAGS)
 
 
 # Build tool to filter messages
 #
-$(TOOLROOT)/split-messages: tools/split-messages.c $(TOOLROOT)/created
+$(TOOLROOT)/split-messages: tools/split-messages.c | $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
 	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -I. -o $@ $< -lz $(BUILD_LDFLAGS)
 
 
 # Build tool to convert image bitmaps to source code.
 #
-$(TOOLROOT)/convert_image: tools/convert_image.c $(TOOLROOT)/created
+$(TOOLROOT)/convert_image: tools/convert_image.c | $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
 	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) $(BUILD_LIBPNG_CFLAGS) -o $@ $< $(BUILD_LIBPNG_LDFLAGS) $(BUILD_LDFLAGS)
 
 
 # Build tool to perform font conversion
 #
-$(TOOLROOT)/convert_font: tools/convert_font.c $(TOOLROOT)/created
+$(TOOLROOT)/convert_font: tools/convert_font.c | $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
 	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $< $(BUILD_LDFLAGS)
 

@@ -37,4 +37,7 @@ bool framebuffer_set_cursor(struct fbtk_bitmap *bm);
  */
 nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb);
 
+/** Get the current framebuffer surface. */
+nsfb_t *framebuffer_get_surface(void);
+
 #endif

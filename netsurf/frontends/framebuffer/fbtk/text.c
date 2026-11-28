@@ -612,6 +612,16 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 }
 
 /* exported function documented in fbtk.h */
+const char *
+fbtk_get_text(fbtk_widget_t *widget)
+{
+	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT)) {
+		return NULL;
+	}
+	return widget->u.text.text;
+}
+
+/* exported function documented in fbtk.h */
 fbtk_widget_t *
 fbtk_create_text(fbtk_widget_t *parent,
 		 int x,

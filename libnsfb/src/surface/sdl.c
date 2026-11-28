@@ -28,6 +28,15 @@
 #include "surface.h"
 #include "palette.h"
 #include "plot.h"
+
+#ifdef __3DS__
+/* Draw the upper half of the surface on the top screen and the lower
+ * half on the bottom screen.
+ */
+#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_DUALSCR)
+#else
+#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_RESIZABLE)
+#endif
 #include "cursor.h"
 
 enum nsfb_key_code_e sdl_nsfb_map[] = {
@@ -477,7 +486,7 @@ static int sdl_set_geometry(nsfb_t *nsfb, int width, int height,
         sdl_screen = SDL_SetVideoMode(nsfb->width,
                                       nsfb->height,
                                       nsfb->bpp,
-                                      SDL_SWSURFACE | SDL_RESIZABLE);
+                                      SDL_3DS_VIDEO_FLAGS);
 
         if (sdl_screen == NULL ) {
             fprintf(stderr, "Unable to resize video: %s\n", SDL_GetError());
@@ -524,7 +533,7 @@ static int sdl_initialise(nsfb_t *nsfb)
     sdl_screen = SDL_SetVideoMode(nsfb->width,
                                   nsfb->height,
                                   nsfb->bpp,
-                                  SDL_SWSURFACE | SDL_BOTTOMSCR | SDL_CONSOLETOP);
+                                  SDL_3DS_VIDEO_FLAGS);
 
 
     if (sdl_screen == NULL ) {
@@ -651,30 +660,142 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     }
 
     u32 k = hidKeysDown();
+    u32 held = hidKeysHeld();
+    static u64 repeat_last = 0;
+    u64 now = osGetTime();
+    circlePosition circle;
 
-    if(k & KEY_START){
-        event->type = NSFB_EVENT_CONTROL;
-        event->value.controlcode = NSFB_CONTROL_QUIT;
-        return true;
+    if (repeat_last == 0) {
+        repeat_last = now;
     }
 
-    /* 3DS shoulder buttons: R zooms in, L zooms out, L+R resets. */
-    if((k & KEY_L) && (k & KEY_R)){
+    /* START and SELECT open the browser menu. */
+    if (k & (KEY_START | KEY_SELECT)) {
         event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_ZOOM_RESET;
+        event->value.keycode = NSFB_KEY_BROWSER_MENU;
         return true;
     }
 
-    if(k & KEY_R){
+    /* X/Y zoom, as on the 3DS Internet Browser. */
+    if (k & KEY_X) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_ZOOM_OUT;
+        return true;
+    }
+
+    if (k & KEY_Y) {
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_ZOOM_IN;
         return true;
     }
 
-    if(k & KEY_L){
+    /* A activates the focused link, B goes back. */
+    if (k & KEY_A) {
         event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_ZOOM_OUT;
+        event->value.keycode = NSFB_KEY_RETURN;
         return true;
+    }
+
+    if (k & KEY_B) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_BROWSER_BACK;
+        return true;
+    }
+
+    /* Shoulder buttons navigate through history. */
+    if (k & KEY_L) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_BROWSER_BACK;
+        return true;
+    }
+
+    if (k & KEY_R) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_BROWSER_FORWARD;
+        return true;
+    }
+
+    /* D-pad moves between links and scrolls the page. */
+    if (k & KEY_DUP) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_UP;
+        repeat_last = now;
+        return true;
+    }
+
+    if (k & KEY_DDOWN) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_DOWN;
+        repeat_last = now;
+        return true;
+    }
+
+    if (k & KEY_DLEFT) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_LEFT;
+        repeat_last = now;
+        return true;
+    }
+
+    if (k & KEY_DRIGHT) {
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_RIGHT;
+        repeat_last = now;
+        return true;
+    }
+
+    /* Held D-pad and Circle Pad produce repeating scroll events. */
+    if ((now - repeat_last) >= 90) {
+        if (held & KEY_DUP) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_UP;
+            repeat_last = now;
+            return true;
+        }
+        if (held & KEY_DDOWN) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_DOWN;
+            repeat_last = now;
+            return true;
+        }
+        if (held & KEY_DLEFT) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_LEFT;
+            repeat_last = now;
+            return true;
+        }
+        if (held & KEY_DRIGHT) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_RIGHT;
+            repeat_last = now;
+            return true;
+        }
+
+        hidCircleRead(&circle);
+        if (circle.dy > 40) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_SCROLL_DOWN;
+            repeat_last = now;
+            return true;
+        }
+        if (circle.dy < -40) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_SCROLL_UP;
+            repeat_last = now;
+            return true;
+        }
+        if (circle.dx > 40) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_SCROLL_RIGHT;
+            repeat_last = now;
+            return true;
+        }
+        if (circle.dx < -40) {
+            event->type = NSFB_EVENT_KEY_DOWN;
+            event->value.keycode = NSFB_KEY_SCROLL_LEFT;
+            repeat_last = now;
+            return true;
+        }
     }
 
     /* Do nothing if there was no event */

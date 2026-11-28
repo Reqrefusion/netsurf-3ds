@@ -24,6 +24,10 @@ struct fbtk_widget_s;
 
 typedef struct fb_cursor_s fb_cursor_t;
 
+#define FB_MAX_BOOKMARKS 64
+#define FB_BOOKMARKS_PER_PAGE 2
+#define FB_BOOKMARK_FILE "sdmc:/.netsurf/bookmarks.tsv"
+
 /* bounding box */
 typedef struct nsfb_bbox_s bbox_t;
 
@@ -45,6 +49,35 @@ struct gui_window {
 	struct fbtk_widget_s *browser;
 	struct fbtk_widget_s *toolbar;
 	struct fbtk_widget_s *bottom_right;
+
+	struct fbtk_widget_s *menu;
+	struct fbtk_widget_s *menu_url;
+	struct fbtk_widget_s *menu_status;
+	struct fbtk_widget_s *menu_bookmarks;
+	struct fbtk_widget_s *menu_button;
+	struct fbtk_widget_s *zoom_in;
+	struct fbtk_widget_s *zoom_out;
+	struct fbtk_widget_s *bookmarks_window;
+	struct fbtk_widget_s *bookmarks_status;
+	struct fbtk_widget_s *bookmark_buttons[FB_BOOKMARKS_PER_PAGE];
+	struct fbtk_widget_s *bookmark_delete_buttons[FB_BOOKMARKS_PER_PAGE];
+	struct fbtk_widget_s *bookmark_edit_buttons[FB_BOOKMARKS_PER_PAGE];
+	struct fbtk_widget_s *bookmark_edit_window;
+	struct fbtk_widget_s *bookmark_edit_title;
+	struct fbtk_widget_s *bookmark_edit_url;
+	struct fbtk_widget_s *settings_window;
+	struct fbtk_widget_s *settings_search;
+	struct fbtk_widget_s *settings_js;
+	struct fbtk_widget_s *settings_images;
+	struct fbtk_widget_s *info_window;
+	struct fbtk_widget_s *info_title;
+	struct fbtk_widget_s *info_url;
+	struct fbtk_widget_s *info_security;
+	struct fbtk_widget_s *clock;
+	struct fbtk_widget_s *security;
+	struct fbtk_widget_s *search_engine_button;
+	bool menu_visible;
+	bool overlay_visible;
 
 	int throbber_index;
 

@@ -774,3 +774,8 @@ nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb)
 	nsfb = new_nsfb;
 	return old_nsfb;
 }
+
+nsfb_t *framebuffer_get_surface(void)
+{
+	return nsfb;
+}

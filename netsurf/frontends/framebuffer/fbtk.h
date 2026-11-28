@@ -587,6 +587,14 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
  */
 void fbtk_set_text(fbtk_widget_t *widget, const char *text);
 
+/**
+ * Get the text of a text widget.
+ *
+ * @param widget Text widget.
+ * @return The widget text, or NULL.
+ */
+const char *fbtk_get_text(fbtk_widget_t *widget);
+
 
 /**
  * Give widget input focus.
