@@ -678,12 +678,41 @@ static int sdl_3ds_circle_step(int position)
     return position < 0 ? -step : step;
 }
 
+struct sdl_3ds_button {
+    u64 started;
+    bool pending;
+};
+
+static bool sdl_3ds_button_action(struct sdl_3ds_button *button,
+        nsfb_event_t *event, u32 *pressed, u32 held, u32 key, u64 now,
+        enum nsfb_key_code_e tap, enum nsfb_key_code_e hold)
+{
+    bool long_press;
+
+    if (*pressed & key) {
+        *pressed &= ~key;
+        button->started = now;
+        button->pending = true;
+    }
+    if (!button->pending)
+        return false;
+    long_press = now - button->started >= 480;
+    if ((held & key) && !long_press)
+        return false;
+
+    button->pending = false;
+    event->type = NSFB_EVENT_KEY_DOWN;
+    event->value.keycode = long_press ? hold : tap;
+    return true;
+}
+
 static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
 {
     u32 k = *pressed;
     u32 held = hidKeysHeld();
     static u64 next_dpad;
     static u64 next_scroll;
+    static struct sdl_3ds_button a, b;
     u64 now = osGetTime();
     const u32 dpad = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
     u32 direction = k & dpad;
@@ -713,20 +742,11 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
         return true;
     }
 
-    /* A activates the focused link, B goes back. */
-    if (k & KEY_A) {
-        *pressed &= ~KEY_A;
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_RETURN;
+    if (sdl_3ds_button_action(&a, event, pressed, held, KEY_A, now,
+            NSFB_KEY_RETURN, NSFB_KEY_OPEN_LINK_TAB) ||
+        sdl_3ds_button_action(&b, event, pressed, held, KEY_B, now,
+            NSFB_KEY_DISMISS, NSFB_KEY_CLOSE_TAB))
         return true;
-    }
-
-    if (k & KEY_B) {
-        *pressed &= ~KEY_B;
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_BROWSER_BACK;
-        return true;
-    }
 
     if (k & (KEY_ZL | KEY_ZR)) {
         bool previous = (k & KEY_ZL) != 0;

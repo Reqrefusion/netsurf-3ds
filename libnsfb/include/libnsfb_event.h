@@ -184,6 +184,9 @@ enum nsfb_key_code_e {
     NSFB_KEY_BROWSER_MENU	= 339, /**< toggle the browser menu */
     NSFB_KEY_TAB_PREVIOUS	= 340,
     NSFB_KEY_TAB_NEXT		= 341,
+    NSFB_KEY_DISMISS		= 342,
+    NSFB_KEY_OPEN_LINK_TAB	= 343,
+    NSFB_KEY_CLOSE_TAB		= 344,
 
     /* mouse buttons */
     NSFB_KEY_MOUSE_1 = 401,

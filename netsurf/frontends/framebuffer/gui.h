@@ -29,6 +29,7 @@ struct history_entry;
 typedef struct fb_cursor_s fb_cursor_t;
 
 #define FB_MAX_BOOKMARKS 64
+#define FB_START_SHORTCUTS 4
 #define FB_BOOKMARK_FILE "sdmc:/.netsurf/bookmarks.tsv"
 
 /* bounding box */
@@ -56,13 +57,23 @@ struct gui_window {
 	struct fbtk_widget_s *menu;
 	struct fbtk_widget_s *menu_url;
 	struct fbtk_widget_s *menu_status;
-	struct fbtk_widget_s *menu_bookmarks;
+	struct fbtk_widget_s *menu_address_bar;
+	struct fbtk_widget_s *menu_actions;
+	struct fbtk_widget_s *start_panel;
+	struct fbtk_widget_s *start_url;
+	struct fbtk_widget_s *new_tab_shortcuts;
 	struct fbtk_widget_s *menu_button;
 	struct fbtk_widget_s *zoom_in;
 	struct fbtk_widget_s *zoom_out;
 	struct fbtk_widget_s *bookmarks_window;
 	struct fbtk_widget_s *bookmark_list;
+	struct fbtk_widget_s *bookmark_tab;
+	struct fbtk_widget_s *history_tab;
+	struct fbtk_widget_s *bookmark_status;
+	struct fbtk_widget_s *bookmark_action;
+	int start_bookmarks[FB_START_SHORTCUTS];
 	int bookmark_scroll;
+	int saved_focus;
 	int bookmark_grabbed;
 	int bookmark_start_y;
 	int bookmark_last_y;
@@ -70,6 +81,8 @@ struct gui_window {
 	bool bookmark_moved;
 	bool bookmark_reorder;
 	bool bookmark_edit_tap;
+	bool bookmark_history;
+	bool history_clear_pending;
 	struct fbtk_widget_s *bookmark_edit_window;
 	struct fbtk_widget_s *bookmark_edit_title;
 	struct fbtk_widget_s *bookmark_edit_url;
@@ -116,6 +129,7 @@ struct gui_window {
 	int battery_level;
 	struct fbtk_widget_s *search_engine_button;
 	bool menu_visible;
+	bool toolbar_hidden;
 	bool menu_address_mode;
 	bool menu_search_selection;
 	bool overlay_visible;
