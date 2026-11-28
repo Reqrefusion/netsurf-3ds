@@ -200,6 +200,22 @@ S_FRONTEND += font_$(NETSURF_FB_FONTLIB).c
 
 S_FRONTEND += $(addprefix fbtk/,$(S_FRAMEBUFFER_FBTK))
 
+# Standalone video module: MVD hardware H.264 on New 3DS, FFmpeg software
+# decode on Azahar / Old 3DS. The dispatcher selects at runtime.
+S_FRONTEND += video/src/video_module_dispatch.c video/src/video_module_sw.c \
+	video/src/video_module.c video/src/mp4_demux.c video/src/mp4_mvd.c \
+	video/src/mp4_aac.c video/src/video_player.c video/src/ffmpeg_compat.c
+S_FRONTEND += $(addprefix video/src/helixaac/,$(notdir $(wildcard $(FRONTEND_SOURCE_DIR)/video/src/helixaac/*.c)))
+
+INCLUDE_DIRS += $(FRONTEND_SOURCE_DIR)/video/include \
+	$(FRONTEND_SOURCE_DIR)/video/src \
+	$(FRONTEND_SOURCE_DIR)/video/src/helixaac \
+	$(FRONTEND_SOURCE_DIR)/video/ffmpeg/include
+
+LDFLAGS += -L$(FRONTEND_SOURCE_DIR)/video/ffmpeg/lib \
+	-lavformat -lavcodec -lswscale -lswresample -lavutil \
+	-ldav1d -lx264 -lmp3lame -lz -lctru -lm
+
 # This is the final source build list
 # Note this is deliberately *not* expanded here as common and image
 #   are not yet available

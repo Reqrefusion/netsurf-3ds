@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include <ctype.h>
+#include <strings.h>
 #include <limits.h>
 #include <getopt.h>
 #include <assert.h>
@@ -68,6 +69,7 @@
 #include "3ds.h"
 #ifdef __3DS__
 #include "fbtk/widget.h"
+#include "video_player.h"
 #endif
 
 
@@ -129,6 +131,9 @@ static const char *fb_search_urls[] = {
 
 static void fb_update_back_forward(struct gui_window *gw);
 static void throbber_advance(void *pw);
+static bool fb_open_url(struct gui_window *gw, const char *address);
+static bool fb_url_is_video(const char *address);
+static bool fb_video_link_at(struct gui_window *gw, int x, int y);
 #ifdef __3DS__
 static void fb_menu_show(struct gui_window *gw, bool show);
 static void fb_settings_show(struct gui_window *gw, bool show);
@@ -860,6 +865,10 @@ static void gui_quit(void)
 {
 	NSLOG(netsurf, INFO, "gui_quit");
 
+#ifdef __3DS__
+	fb_video_close();
+#endif
+
 	urldb_save_cookies(nsoption_charp(cookie_jar));
 
 	framebuffer_finalise();
@@ -886,6 +895,13 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	NSLOG(netsurf, DEEPDEBUG, "browser window clicked at %d,%d",
 			cbi->x, cbi->y);
+
+	if (cbi->event->type == NSFB_EVENT_KEY_DOWN &&
+	    cbi->event->value.keycode == NSFB_KEY_MOUSE_1 &&
+	    fb_video_link_at(gw, x, y)) {
+		gui_drag.state = GUI_DRAG_NONE;
+		return 1;
+	}
 
 	switch (cbi->event->type) {
 	case NSFB_EVENT_KEY_DOWN:
@@ -1313,9 +1329,16 @@ fb_link_activate(struct gui_window *gw)
 	gw->link_selected = false;
 	gw->link_index = -1;
 	fb_browser_force_redraw(gw);
-	if (selected >= 0 && selected < count)
+	if (selected >= 0 && selected < count) {
+		const char *url = links[selected].href != NULL ?
+			nsurl_access(links[selected].href) : NULL;
+		if (url != NULL && fb_url_is_video(url)) {
+			fb_video_open(gw, url);
+			return;
+		}
 		browser_window_navigate(gw->bw, links[selected].href, NULL,
 				BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+	}
 }
 
 static int
@@ -1651,8 +1674,18 @@ static int
 fb_url_enter(void *pw, char *text)
 {
 	struct browser_window *bw = pw;
+	struct gui_window *gw = window_list;
 	nsurl *url;
 	nserror error;
+
+	while (gw != NULL && gw->bw != bw)
+		gw = gw->next;
+
+	if (gw != NULL) {
+		fb_video_log("address bar: %s", text != NULL ? text : "");
+		fb_open_url(gw, text);
+		return 0;
+	}
 
 	error = nsurl_create(text, &url);
 	if (error != NSERROR_OK) {
@@ -1667,11 +1700,42 @@ fb_url_enter(void *pw, char *text)
 }
 
 static bool
+fb_url_is_video(const char *address)
+{
+	const char *end;
+	const char *dot;
+
+	if (address == NULL)
+		return false;
+	end = strpbrk(address, "?#");
+	if (end == NULL)
+		end = address + strlen(address);
+	while (end > address && isspace((unsigned char)end[-1]))
+		end--;
+	dot = end;
+	while (dot > address && dot[-1] != '/' && dot[-1] != '.')
+		dot--;
+	if (dot <= address || dot[-1] != '.')
+		return false;
+	return (strncasecmp(dot, "mp4", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "m4v", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "mov", (size_t)(end - dot)) == 0 && end - dot == 3);
+}
+
+static bool
 fb_open_url(struct gui_window *gw, const char *address)
 {
 	nsurl *url;
-	nserror err = nsurl_create(address, &url);
+	nserror err;
 
+	fb_video_log("open_url: '%s' video=%d",
+			address != NULL ? address : "",
+			fb_url_is_video(address) ? 1 : 0);
+
+	if (fb_url_is_video(address))
+		return fb_video_open(gw, address);
+
+	err = nsurl_create(address, &url);
 	if (err != NSERROR_OK)
 		return false;
 
@@ -1679,6 +1743,30 @@ fb_open_url(struct gui_window *gw, const char *address)
 			NULL, NULL, NULL);
 	nsurl_unref(url);
 	return err == NSERROR_OK;
+}
+
+static bool
+fb_video_link_at(struct gui_window *gw, int x, int y)
+{
+	struct fb_link links[FB_MAX_LINKS];
+	float scale = browser_window_get_scale(gw->bw);
+	int count = fb_page_links(gw, links);
+	int i;
+
+	for (i = 0; i < count; i++) {
+		int left = (int)(links[i].x * scale);
+		int top = (int)(links[i].y * scale);
+		int right = (int)((links[i].x + links[i].w) * scale);
+		int bottom = (int)((links[i].y + links[i].h) * scale);
+
+		if (x >= left && x < right && y >= top && y < bottom &&
+		    links[i].href != NULL &&
+		    fb_url_is_video(nsurl_access(links[i].href))) {
+			fb_video_open(gw, nsurl_access(links[i].href));
+			return true;
+		}
+	}
+	return false;
 }
 
 static void
@@ -1709,6 +1797,9 @@ gui_3ds_handle_control(const nsfb_event_t *event)
 {
 	struct gui_window *gw = window_list;
 	bool menu;
+
+	if (fb_video_active())
+		return fb_video_handle_control(event);
 
 	if (gw == NULL || event->type != NSFB_EVENT_KEY_DOWN)
 		return false;
@@ -1762,6 +1853,22 @@ fb_menu_hide_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 1;
 }
 
+static bool
+fb_text_is_address(const char *text)
+{
+	if (text == NULL)
+		return false;
+	return strncasecmp(text, "http://", 7) == 0 ||
+	       strncasecmp(text, "https://", 8) == 0 ||
+	       strncasecmp(text, "file://", 7) == 0 ||
+	       strncasecmp(text, "ftp://", 6) == 0 ||
+	       strncasecmp(text, "ftps://", 7) == 0 ||
+	       strncasecmp(text, "about:", 6) == 0 ||
+	       strncasecmp(text, "data:", 5) == 0 ||
+	       strncasecmp(text, "sdmc:", 5) == 0 ||
+	       strncasecmp(text, "romfs:", 6) == 0;
+}
+
 static int
 fb_menu_submit(struct gui_window *gw, const char *text)
 {
@@ -1778,7 +1885,10 @@ fb_menu_submit(struct gui_window *gw, const char *text)
 	if (*text == '\0')
 		return 0;
 
-	if (gw->menu_address_mode) {
+	fb_video_log("menu submit: mode=%s text='%s'",
+			gw->menu_address_mode ? "address" : "search", text);
+
+	if (gw->menu_address_mode || fb_text_is_address(text)) {
 		opened = fb_open_url(gw, text);
 	} else if (url_escape(text, true, NULL, &escaped) == NSERROR_OK) {
 		provider = fb_search_urls[fb_search_engine];
@@ -3169,6 +3279,7 @@ static void
 create_3ds_menu(struct gui_window *gw)
 {
 	fbtk_widget_t *menu;
+	fbtk_widget_t *widget;
 
 	menu = fbtk_create_window(gw->window, FB_3DS_TOUCH_X,
 			FB_3DS_SCREEN_HEIGHT, FB_3DS_TOUCH_WIDTH,
@@ -4091,6 +4202,11 @@ static struct gui_misc_table framebuffer_misc_table = {
  * /param argv The argument string vector.
  * /return The return code to the OS
  */
+#ifdef __3DS__
+/* The default 32 KB main stack is too small for FFmpeg's H.264 decoder. */
+u32 __stacksize__ = 0x40000;
+#endif
+
 int
 main(int argc, char** argv)
 {
