@@ -699,15 +699,15 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
     }
 
     /* X/Y zoom, as on the 3DS Internet Browser. */
-    if (k & KEY_X) {
-        *pressed &= ~KEY_X;
+    if (k & (KEY_X | KEY_CSTICK_UP)) {
+        *pressed &= ~(KEY_X | KEY_CSTICK_UP);
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_ZOOM_IN;
         return true;
     }
 
-    if (k & KEY_Y) {
-        *pressed &= ~KEY_Y;
+    if (k & (KEY_Y | KEY_CSTICK_DOWN)) {
+        *pressed &= ~(KEY_Y | KEY_CSTICK_DOWN);
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_ZOOM_OUT;
         return true;
@@ -725,6 +725,15 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
         *pressed &= ~KEY_B;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_BROWSER_BACK;
+        return true;
+    }
+
+    if (k & (KEY_ZL | KEY_ZR)) {
+        bool previous = (k & KEY_ZL) != 0;
+
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = previous ? NSFB_KEY_TAB_PREVIOUS : NSFB_KEY_TAB_NEXT;
+        *pressed &= ~(previous ? KEY_ZL : KEY_ZR);
         return true;
     }
 
@@ -809,7 +818,8 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     static u32 pressed;
     const u32 browser_keys = KEY_START | KEY_SELECT | KEY_X | KEY_Y |
             KEY_A | KEY_B | KEY_L | KEY_R | KEY_DUP | KEY_DDOWN |
-            KEY_DLEFT | KEY_DRIGHT;
+            KEY_DLEFT | KEY_DRIGHT | KEY_ZL | KEY_ZR |
+            KEY_CSTICK_UP | KEY_CSTICK_DOWN;
 
     pressed |= hidKeysDown() & browser_keys;
     if (dual_screen && got_event != 0 &&

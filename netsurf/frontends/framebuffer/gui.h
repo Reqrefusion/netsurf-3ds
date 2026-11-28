@@ -19,6 +19,7 @@
 #ifndef NETSURF_FB_GUI_H
 #define NETSURF_FB_GUI_H
 
+#include <stdint.h>
 
 struct fbtk_widget_s;
 struct nsfb_event_s;
@@ -82,18 +83,27 @@ struct gui_window {
 	struct fbtk_widget_s *info_security;
 	struct fbtk_widget_s *clock;
 	struct fbtk_widget_s *history_strip;
+	struct fbtk_widget_s *minimap;
 	struct fbtk_widget_s *security_badge;
 	struct fbtk_widget_s *settings_wrap;
 	struct fbtk_widget_s *context_panel;
 	struct fbtk_widget_s *context_action;
 	struct fbtk_widget_s *context_status;
 	struct fbtk_widget_s *image_preview;
+	struct fbtk_widget_s *tabs_panel;
+	struct fbtk_widget_s *tabs_list;
+	struct fbtk_widget_s *tabs_status;
+	int tabs_focus;
 	char *page_video_url;
 	int page_video_count;
 	struct nsurl *context_image_url;
+	struct nsurl *context_link;
 	int context_image_x;
 	int context_image_y;
 	char *context_selection;
+	uint64_t last_tap_time;
+	int last_tap_x;
+	int last_tap_y;
 	bool stylus_down;
 	bool text_wrap;
 	const struct history_entry *shown_history;

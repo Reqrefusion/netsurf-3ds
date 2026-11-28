@@ -282,9 +282,16 @@ int
 fbtk_destroy_widget(fbtk_widget_t *widget)
 {
 	fbtk_widget_t *parent;
+	fbtk_widget_t *root = fbtk_get_root_widget(widget);
 	int ret = 0;
 
 	ret = fbtk_post_callback(widget, FBTK_CBT_DESTROY);
+	if (root->u.root.input == widget)
+		root->u.root.input = NULL;
+	if (root->u.root.prev == widget)
+		root->u.root.prev = NULL;
+	if (root->u.root.grabbed == widget)
+		root->u.root.grabbed = NULL;
 
 	while (widget->first_child != NULL) {
 		fbtk_destroy_widget(widget->first_child);

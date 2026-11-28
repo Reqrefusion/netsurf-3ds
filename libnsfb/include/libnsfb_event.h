@@ -182,6 +182,8 @@ enum nsfb_key_code_e {
     NSFB_KEY_BROWSER_BACK	= 337, /**< navigate back */
     NSFB_KEY_BROWSER_FORWARD	= 338, /**< navigate forward */
     NSFB_KEY_BROWSER_MENU	= 339, /**< toggle the browser menu */
+    NSFB_KEY_TAB_PREVIOUS	= 340,
+    NSFB_KEY_TAB_NEXT		= 341,
 
     /* mouse buttons */
     NSFB_KEY_MOUSE_1 = 401,
