@@ -1166,6 +1166,33 @@ struct fb_link {
 	struct nsurl *href;
 };
 
+static bool
+fb_box_has_visible(struct box *box)
+{
+	struct box *child;
+	size_t i;
+
+	if (box == NULL) {
+		return false;
+	}
+	if (box->object != NULL) {
+		return true;
+	}
+	if (box->text != NULL) {
+		for (i = 0; i < box->length; i++) {
+			if ((unsigned char)box->text[i] > ' ') {
+				return true;
+			}
+		}
+	}
+	for (child = box->children; child != NULL; child = child->next) {
+		if (fb_box_has_visible(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static int
 fb_collect_links(struct box *box, int ox, int oy,
 		struct fb_link *links, int max)
@@ -1177,7 +1204,9 @@ fb_collect_links(struct box *box, int ox, int oy,
 		return 0;
 	}
 
-	if ((box->href != NULL) && (box->width > 0) && (box->height > 0)) {
+	if ((box->href != NULL) && (box->width > 0) && (box->height > 0) &&
+	    ((box->parent == NULL) || (box->parent->href != box->href)) &&
+	    fb_box_has_visible(box)) {
 		links[count].x = ox + box->x;
 		links[count].y = oy + box->y;
 		links[count].w = box->width;
