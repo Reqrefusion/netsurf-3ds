@@ -6,8 +6,9 @@
 
 struct gui_window;
 
-/* Open the full-screen player. Returns false if the file could not be opened;
- * the player window is still shown with the error and a Close button. */
+/* Open the full-screen player. Returns false only if the overlay itself
+ * cannot be created; a video that fails to open is shown with the error and
+ * a Close button. */
 bool fb_video_open(struct gui_window *gw, const char *path);
 
 /* True while the player owns the screens/input. */

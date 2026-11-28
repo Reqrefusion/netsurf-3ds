@@ -88,6 +88,8 @@ struct gui_window {
 	struct fbtk_widget_s *context_action;
 	struct fbtk_widget_s *context_status;
 	struct fbtk_widget_s *image_preview;
+	char *page_video_url;
+	int page_video_count;
 	struct nsurl *context_image_url;
 	int context_image_x;
 	int context_image_y;

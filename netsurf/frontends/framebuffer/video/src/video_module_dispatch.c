@@ -63,6 +63,7 @@ struct VideoModule {
 };
 
 static int g_format;
+static char g_open_error[192];
 
 static int
 backend_choice(void)
@@ -95,6 +96,7 @@ video_module_open(const char *path)
     if (vm == NULL)
         return NULL;
 
+    g_open_error[0] = '\0';
     mode = backend_choice();
     APT_CheckNew3DS(&isnew);
 
@@ -112,6 +114,10 @@ video_module_open(const char *path)
     }
 
     if (vm->impl == NULL) {
+        const char *err = vm->backend == 1 ?
+                mvd_video_module_error(NULL) :
+                sw_video_module_error(NULL);
+        snprintf(g_open_error, sizeof(g_open_error), "%s", err);
         free(vm);
         return NULL;
     }
@@ -281,7 +287,8 @@ const char *
 video_module_error(const VideoModule *vm)
 {
     if (vm == NULL)
-        return "video: no backend";
+        return g_open_error[0] != '\0' ? g_open_error :
+                "video: no backend";
     return vm->backend == 1 ?
             mvd_video_module_error(vm->impl) :
             sw_video_module_error(vm->impl);

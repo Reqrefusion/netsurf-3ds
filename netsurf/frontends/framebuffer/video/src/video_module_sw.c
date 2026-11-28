@@ -56,7 +56,7 @@ struct VideoModule {
     AVCodecContext *dec;
     AVPacket *pkt;
     AVFrame *frm;
-    SwsContext *sws;
+    struct SwsContext *sws;
     int vstream;
     int out_w;
     int out_h;
@@ -74,11 +74,14 @@ struct VideoModule {
     volatile bool seek_done;
     double seek_target;
     double out_pts;
+    double last_present_pts;
     double last_late;
     int dropped;
     uint32_t frame_id;
     bool have_frame;
     bool eof;
+    bool pkt_pending;
+    bool flush_sent;
     bool playing;
     bool ended;
     double frame_pts;
@@ -185,9 +188,11 @@ static char sw_last_error[192];
 static void
 sw_set_error(VideoModule *vm, const char *msg)
 {
-    snprintf(sw_last_error, sizeof(sw_last_error), "%s", msg);
+    snprintf(sw_last_error, sizeof(sw_last_error), "%.*s",
+            (int)sizeof(sw_last_error) - 1, msg);
     if (vm != NULL)
-        snprintf(vm->error, sizeof(vm->error), "%s", msg);
+        snprintf(vm->error, sizeof(vm->error), "%.*s",
+                (int)sizeof(vm->error) - 1, msg);
 }
 
 static void
@@ -588,25 +593,42 @@ sw_decode_next(VideoModule *vm, int slot, double *pts_out)
     int ret;
 
     for (;;) {
-        if (!vm->eof) {
+        if (!vm->pkt_pending && !vm->flush_sent && !vm->eof) {
             ret = av_read_frame(vm->fmt, vm->pkt);
             if (ret < 0) {
                 vm->eof = true;
-                avcodec_send_packet(vm->dec, NULL);
-            } else if (vm->pkt->stream_index == vm->vstream) {
-                ret = avcodec_send_packet(vm->dec, vm->pkt);
-                av_packet_unref(vm->pkt);
-                if (ret < 0 && ret != AVERROR(EAGAIN))
-                    continue;
-            } else {
+            } else if (vm->pkt->stream_index != vm->vstream) {
                 av_packet_unref(vm->pkt);
                 continue;
+            } else {
+                vm->pkt_pending = true;
             }
         }
 
+        if (vm->pkt_pending) {
+            ret = avcodec_send_packet(vm->dec, vm->pkt);
+            if (ret == 0) {
+                av_packet_unref(vm->pkt);
+                vm->pkt_pending = false;
+            } else if (ret != AVERROR(EAGAIN)) {
+                av_packet_unref(vm->pkt);
+                vm->pkt_pending = false;
+            }
+            /* EAGAIN: keep the packet and drain output first. */
+        } else if (vm->eof && !vm->flush_sent) {
+            ret = avcodec_send_packet(vm->dec, NULL);
+            if (ret == 0 || ret == AVERROR_EOF)
+                vm->flush_sent = true;
+        }
+
         ret = avcodec_receive_frame(vm->dec, vm->frm);
-        if (ret == AVERROR(EAGAIN))
-            continue;
+        if (ret == AVERROR(EAGAIN)) {
+            if (vm->pkt_pending || (vm->eof && !vm->flush_sent))
+                continue;
+            if (!vm->eof)
+                continue;
+            return false;
+        }
         if (ret == AVERROR_EOF || ret < 0)
             return false;
 
@@ -933,6 +955,9 @@ sw_decoder_do_seek(VideoModule *vm, double seconds)
                 target, INT64_MAX, AVSEEK_FLAG_BACKWARD);
     }
     avcodec_flush_buffers(vm->dec);
+    vm->pkt_pending = false;
+    vm->flush_sent = false;
+    av_packet_unref(vm->pkt);
 
     LightLock_Lock(&vm->lock);
     vm->dq_head = vm->dq_tail = vm->dq_count = 0;
@@ -1014,8 +1039,9 @@ sw_decoder_thread(void *arg)
     threadExit(0);
 }
 
-/* Present the newest decoded frame whose display time has arrived. Older
- * queued frames are dropped, like the moflex player's decode-ahead queue. */
+/* Present the oldest frame whose display time has arrived. Dropping only
+ * starts when the picture is more than ~2.2 frame times late, so ordinary
+ * clock jitter does not turn into skipped frames and uneven motion. */
 static bool
 sw_present_due(VideoModule *vm, double now)
 {
@@ -1028,27 +1054,49 @@ sw_present_due(VideoModule *vm, double now)
         if (!vm->have_frame) {
             pick = vm->dq_tail;     /* first frame: show it before audio */
         } else {
-            int idx = vm->dq_tail;
+            double tail_pts = vm->slot_pts[vm->dq_tail];
 
-            for (i = 0; i < vm->dq_count; i++) {
-                double pts = vm->slot_pts[idx];
+            if (tail_pts <= now + 0.002) {
+                double frame = vm->frame_interval > 0.020 ?
+                        vm->frame_interval : 0.020;
+                double force = frame * 2.2;
 
-                if (pts <= now + 0.002 &&
-                        (pick < 0 || pts >= best)) {
-                    pick = idx;
-                    best = pts;
+                if (now - tail_pts > force) {
+                    int idx = vm->dq_tail;
+
+                    /* Far behind: skip stale pictures, show the newest
+                     * already-due one. */
+                    for (i = 0; i < vm->dq_count; i++) {
+                        double pts = vm->slot_pts[idx];
+
+                        if (pts <= now + 0.002 &&
+                                (pick < 0 || pts >= best)) {
+                            pick = idx;
+                            best = pts;
+                        }
+                        idx = (idx + 1) % SW_FQ;
+                    }
+                } else {
+                    pick = vm->dq_tail;
                 }
-                idx = (idx + 1) % SW_FQ;
             }
         }
 
         if (pick >= 0) {
             int dropped_here = 0;
+            double pts = vm->slot_pts[pick];
 
             memcpy(vm->out, vm->fbuf[pick],
                     (size_t)vm->out_w * (size_t)vm->out_h * 4);
-            vm->out_pts = vm->slot_pts[pick];
-            vm->last_late = now - vm->out_pts;
+            vm->out_pts = pts;
+            vm->last_late = now - pts;
+            if (vm->last_present_pts > 0.0 && pts > vm->last_present_pts) {
+                double delta = pts - vm->last_present_pts;
+
+                if (delta > 0.005 && delta < 0.200)
+                    vm->frame_interval = delta;
+            }
+            vm->last_present_pts = pts;
             vm->frame_id++;
             vm->have_frame = true;
 
@@ -1267,6 +1315,7 @@ video_module_seek(VideoModule *vm, double seconds)
 
     vm->frame_pts = seconds;
     vm->out_pts = seconds;
+    vm->last_present_pts = 0.0;
     vm->clock_base = seconds;
     vm->clock_t0 = osGetTime();
     vm->clock_running = vm->playing;

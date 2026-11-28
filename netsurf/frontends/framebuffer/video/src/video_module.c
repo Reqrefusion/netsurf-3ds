@@ -132,17 +132,14 @@ static void clk_pause(VideoModule *vm)
     vm->clk_running = false;
 }
 
-static void clk_resume(VideoModule *vm)
-{
-    if (vm->clk_running)
-        return;
-    vm->clk_t0 = osGetTime();
-    vm->clk_running = true;
-}
+static char mvd_last_error[192];
 
 static void set_error(VideoModule *vm, const char *msg)
 {
-    snprintf(vm->error, sizeof(vm->error), "%s", msg);
+    snprintf(mvd_last_error, sizeof(mvd_last_error), "%.*s",
+            (int)sizeof(mvd_last_error) - 1, msg);
+    snprintf(vm->error, sizeof(vm->error), "%.*s",
+            (int)sizeof(vm->error) - 1, msg);
 }
 
 static void ft_push(VideoModule *vm, int64_t cts)
@@ -345,6 +342,8 @@ VideoModule *video_module_open(const char *path)
     vm = calloc(1, sizeof(*vm));
     if (vm == NULL)
         return NULL;
+
+    mvd_last_error[0] = '\0';
 
     vm->volume = 0.8f;
     vm->cur_slot = -1;
@@ -699,6 +698,7 @@ float video_module_volume(const VideoModule *vm)
 const char *video_module_error(const VideoModule *vm)
 {
     if (vm == NULL)
-        return "video module: out of memory";
+        return mvd_last_error[0] != '\0' ? mvd_last_error :
+                "video module: out of memory";
     return vm->error;
 }

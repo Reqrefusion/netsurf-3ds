@@ -10,15 +10,17 @@ extern "C" {
 #endif
 
 /*
- * Small, reusable MP4/H.264 + AAC video module for the New Nintendo 3DS.
+ * Reusable MP4/H.264 + AAC video module for the Nintendo 3DS.
  *
- * Backend: MVD hardware H.264 decoder + Helix AAC-LC + NDSP.
+ * Backends (selected by the dispatcher at runtime):
+ *   - MVD hardware H.264 (New 3DS) + Helix AAC + NDSP
+ *   - FFmpeg software H.264/AAC (Azahar / Old 3DS) + NDSP
+ *
  * The caller owns the UI; this module only decodes, plays audio and keeps
  * A/V sync. One instance at a time.
  *
  * Supported: MP4/ISO-BMFF with one H.264 (avc1) video track and one AAC-LC
- * audio track. 2D only. New 3DS / New 2DS only (MVD is not present on the
- * original 3DS).
+ * audio track. 2D only.
  */
 
 typedef struct VideoModule VideoModule;

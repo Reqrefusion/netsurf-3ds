@@ -145,6 +145,11 @@ static bool fb_open_url(struct gui_window *gw, const char *address);
 static bool fb_url_is_video(const char *address);
 static bool fb_video_link_at(struct gui_window *gw, int x, int y);
 #ifdef __3DS__
+static void fb_video_page_check(struct gui_window *gw);
+static void fb_video_page_clear(struct gui_window *gw);
+static void fb_video_banner_draw(struct gui_window *gw,
+		fbtk_widget_t *widget);
+static bool fb_video_banner_at(struct gui_window *gw, int x, int y);
 static void fb_menu_show(struct gui_window *gw, bool show);
 static void fb_settings_show(struct gui_window *gw, bool show);
 static void fb_info_show(struct gui_window *gw, bool show);
@@ -160,6 +165,8 @@ static void fb_stylus_hold(void *pw);
 static void fb_stylus_release(struct gui_window *gw, int x, int y);
 static void fb_stylus_cancel(struct gui_window *gw);
 static struct fbtk_bitmap *fb_3ds_mono_icon(struct fbtk_bitmap *source);
+static void fb_controls_text(const struct rect *clip, int x, int y,
+		int pixels, colour foreground, const char *label);
 
 static bool
 fb_3ds_overlay_visible(const struct gui_window *gw)
@@ -702,6 +709,7 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 	fb_link_draw(gw, widget);
 #ifdef __3DS__
+	fb_video_banner_draw(gw, widget);
 	if (gw->history_strip != NULL && gw->history_strip->mapped)
 		fbtk_request_redraw(gw->history_strip);
 	if (gw->image_preview != NULL && gw->image_preview->mapped)
@@ -921,9 +929,14 @@ static void framebuffer_run(void)
 		if (fbtk_get_redraw_pending(fbtk)) {
 			fbtk_redraw(fbtk);
 #ifdef __3DS__
-			/* Present both screens after every widget has drawn. */
-			nsfb_bbox_t frame = { 0, 0, fewidth, feheight };
-			nsfb_update(fbtk_get_nsfb(fbtk), &frame);
+			/* Widgets queue their own dirty rectangles. A full-surface
+			 * flush after every redraw defeats that, and during video it
+			 * copies both screens for every frame. Keep the old behaviour
+			 * outside the player; the player updates its own top box. */
+			if (!fb_video_active()) {
+				nsfb_bbox_t frame = { 0, 0, fewidth, feheight };
+				nsfb_update(fbtk_get_nsfb(fbtk), &frame);
+			}
 #endif
 		}
 	}
@@ -1044,6 +1057,12 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			}
 			if (gui_drag.state == GUI_DRAG_NONE)
 				return 1;
+			if (gui_drag.state == GUI_DRAG_PRESSED &&
+			    fb_video_banner_at(gw, cbi->x, cbi->y)) {
+				gui_drag.state = GUI_DRAG_NONE;
+				fb_video_open(gw, gw->page_video_url);
+				return 1;
+			}
 			if (gui_drag.state == GUI_DRAG_TEXT ||
 			    gui_drag.state == GUI_DRAG_IMAGE) {
 				fb_stylus_release(gw, x, y);
@@ -1463,7 +1482,14 @@ fb_link_activate(struct gui_window *gw)
 #endif
 		browser_window_navigate(gw->bw, links[selected].href, NULL,
 				BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+		return;
 	}
+#ifdef __3DS__
+	if (gw->page_video_url != NULL) {
+		fb_video_open(gw, gw->page_video_url);
+		return;
+	}
+#endif
 }
 
 static int
@@ -1880,7 +1906,9 @@ fb_url_is_video(const char *address)
 		return false;
 	return (strncasecmp(dot, "mp4", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "m4v", (size_t)(end - dot)) == 0 && end - dot == 3) ||
-	       (strncasecmp(dot, "mov", (size_t)(end - dot)) == 0 && end - dot == 3);
+	       (strncasecmp(dot, "mov", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "webm", (size_t)(end - dot)) == 0 && end - dot == 4) ||
+	       (strncasecmp(dot, "mkv", (size_t)(end - dot)) == 0 && end - dot == 3);
 }
 
 static bool
@@ -1943,6 +1971,495 @@ fb_video_link_at(struct gui_window *gw, int x, int y)
 	return false;
 #endif
 }
+
+#ifdef __3DS__
+#define FB_MAX_PAGE_VIDEOS 32
+
+static char *
+fb_video_dom_dup(dom_string *str)
+{
+	size_t len;
+	char *copy;
+
+	if (str == NULL)
+		return NULL;
+	len = dom_string_length(str);
+	copy = malloc(len + 1);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, dom_string_data(str), len);
+	copy[len] = '\0';
+	return copy;
+}
+
+static bool
+fb_video_dom_is(dom_node *node, const char *name)
+{
+	dom_string *node_name = NULL;
+	size_t len = strlen(name);
+	bool match = false;
+
+	if (node == NULL)
+		return false;
+	if (dom_node_get_node_name(node, &node_name) == DOM_NO_ERR &&
+	    node_name != NULL) {
+		match = dom_string_length(node_name) == len &&
+			strncasecmp((const char *)dom_string_data(node_name),
+				name, len) == 0;
+		dom_string_unref(node_name);
+	}
+	return match;
+}
+
+static dom_nodelist *
+fb_video_dom_list(dom_document *document, const char *tag)
+{
+	dom_string *name = NULL;
+	dom_nodelist *list = NULL;
+
+	if (dom_string_create((const uint8_t *)tag, strlen(tag), &name) !=
+	    DOM_NO_ERR)
+		return NULL;
+	if (dom_document_get_elements_by_tag_name(document, name, &list) !=
+	    DOM_NO_ERR)
+		list = NULL;
+	dom_string_unref(name);
+	return list;
+}
+
+static char *
+fb_video_dom_attr(dom_node *node, dom_string *name)
+{
+	dom_string *value = NULL;
+	char *copy = NULL;
+
+	if (node == NULL || name == NULL)
+		return NULL;
+	if (dom_element_get_attribute((dom_element *)node, name, &value) !=
+	    DOM_NO_ERR)
+		return NULL;
+	if (value != NULL) {
+		copy = fb_video_dom_dup(value);
+		dom_string_unref(value);
+	}
+	return copy;
+}
+
+static bool
+fb_video_mime_supported(const char *type)
+{
+	static const char *const mimes[] = {
+		"video/mp4",
+		"video/webm",
+		"video/quicktime",
+		"video/x-m4v",
+		"video/x-matroska"
+	};
+	size_t i;
+
+	if (type == NULL)
+		return false;
+	while (*type != '\0' && isspace((unsigned char)*type))
+		type++;
+	for (i = 0; i < sizeof(mimes) / sizeof(mimes[0]); i++) {
+		size_t len = strlen(mimes[i]);
+
+		if (strncasecmp(type, mimes[i], len) == 0 &&
+		    (type[len] == '\0' || type[len] == ';' ||
+		     isspace((unsigned char)type[len])))
+			return true;
+	}
+	return false;
+}
+
+static char *
+fb_video_resolve_candidate(const nsurl *base, const char *src,
+		const char *type)
+{
+	nsurl *joined = NULL;
+	char *trimmed;
+	char *copy;
+	size_t len;
+
+	if (src == NULL)
+		return NULL;
+	while (*src != '\0' && isspace((unsigned char)*src))
+		src++;
+	len = strlen(src);
+	while (len > 0 && isspace((unsigned char)src[len - 1]))
+		len--;
+	if (len == 0)
+		return NULL;
+
+	trimmed = malloc(len + 1);
+	if (trimmed == NULL)
+		return NULL;
+	memcpy(trimmed, src, len);
+	trimmed[len] = '\0';
+
+	if (!fb_url_is_video(trimmed) && !fb_video_mime_supported(type)) {
+		free(trimmed);
+		return NULL;
+	}
+	if (base == NULL || nsurl_join(base, trimmed, &joined) != NSERROR_OK) {
+		free(trimmed);
+		return NULL;
+	}
+	free(trimmed);
+
+	copy = strdup(nsurl_access(joined));
+	nsurl_unref(joined);
+	if (copy != NULL &&
+	    strncasecmp(copy, "http://", 7) != 0 &&
+	    strncasecmp(copy, "https://", 8) != 0 &&
+	    strncasecmp(copy, "file:", 5) != 0) {
+		free(copy);
+		copy = NULL;
+	}
+	return copy;
+}
+
+static int
+fb_video_scan_embedded(dom_document *document, const nsurl *base,
+		char **first)
+{
+	struct {
+		const char *tag;
+		dom_string *attr;
+	} tags[2];
+	int count = 0;
+	size_t t;
+
+	tags[0].tag = "embed";
+	tags[0].attr = corestring_dom_src;
+	tags[1].tag = "object";
+	tags[1].attr = corestring_dom_data;
+
+	for (t = 0; t < sizeof(tags) / sizeof(tags[0]); t++) {
+		dom_nodelist *list = fb_video_dom_list(document, tags[t].tag);
+		uint32_t length = 0, i;
+
+		if (list == NULL)
+			continue;
+		dom_nodelist_get_length(list, &length);
+		for (i = 0; i < length && i < FB_MAX_PAGE_VIDEOS; i++) {
+			dom_node *node = NULL;
+			char *src;
+			char *type;
+			char *candidate;
+
+			if (dom_nodelist_item(list, i, &node) != DOM_NO_ERR ||
+			    node == NULL)
+				continue;
+			src = fb_video_dom_attr(node, tags[t].attr);
+			type = fb_video_dom_attr(node, corestring_dom_type);
+			candidate = fb_video_resolve_candidate(base, src, type);
+			free(src);
+			free(type);
+			if (candidate != NULL) {
+				count++;
+				if (*first == NULL)
+					*first = candidate;
+				else
+					free(candidate);
+			}
+			dom_node_unref(node);
+		}
+		dom_nodelist_unref(list);
+	}
+	return count;
+}
+
+static bool
+fb_video_meta_name(const char *value)
+{
+	static const char *const names[] = {
+		"og:video",
+		"og:video:url",
+		"og:video:secure_url",
+		"twitter:player:stream"
+	};
+	size_t i;
+
+	if (value == NULL)
+		return false;
+	while (*value != '\0' && isspace((unsigned char)*value))
+		value++;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strncasecmp(value, names[i], strlen(names[i])) == 0 &&
+		    value[strlen(names[i])] == '\0')
+			return true;
+	}
+	return false;
+}
+
+static int
+fb_video_scan_meta(dom_document *document, const nsurl *base, char **first)
+{
+	dom_nodelist *list = fb_video_dom_list(document, "meta");
+	dom_string *property = NULL;
+	int count = 0;
+	uint32_t length = 0, i;
+
+	if (list == NULL)
+		return 0;
+	if (dom_string_create((const uint8_t *)"property", 8, &property) !=
+	    DOM_NO_ERR) {
+		dom_nodelist_unref(list);
+		return 0;
+	}
+
+	dom_nodelist_get_length(list, &length);
+	for (i = 0; i < length && i < FB_MAX_PAGE_VIDEOS; i++) {
+		dom_node *node = NULL;
+		char *name;
+		char *content;
+		char *candidate;
+
+		if (dom_nodelist_item(list, i, &node) != DOM_NO_ERR ||
+		    node == NULL)
+			continue;
+		name = fb_video_dom_attr(node, property);
+		if (!fb_video_meta_name(name)) {
+			free(name);
+			name = fb_video_dom_attr(node, corestring_dom_name);
+		}
+		if (!fb_video_meta_name(name)) {
+			free(name);
+			dom_node_unref(node);
+			continue;
+		}
+		free(name);
+		content = fb_video_dom_attr(node, corestring_dom_content);
+		candidate = fb_video_resolve_candidate(base, content, NULL);
+		free(content);
+		if (candidate != NULL) {
+			count++;
+			if (*first == NULL)
+				*first = candidate;
+			else
+				free(candidate);
+		}
+		dom_node_unref(node);
+	}
+	dom_string_unref(property);
+	dom_nodelist_unref(list);
+	return count;
+}
+
+static int
+fb_video_scan_document(dom_document *document, const nsurl *base,
+		char **first)
+{
+	dom_nodelist *videos = fb_video_dom_list(document, "video");
+	int count = 0;
+	uint32_t length = 0, i;
+
+	*first = NULL;
+	if (videos != NULL) {
+		dom_nodelist_get_length(videos, &length);
+		for (i = 0; i < length && i < FB_MAX_PAGE_VIDEOS; i++) {
+			dom_node *video = NULL;
+			dom_node *child = NULL;
+			char *src;
+			char *type;
+			char *chosen;
+			bool usable;
+
+			if (dom_nodelist_item(videos, i, &video) != DOM_NO_ERR ||
+			    video == NULL)
+				continue;
+
+			src = fb_video_dom_attr(video, corestring_dom_src);
+			type = fb_video_dom_attr(video, corestring_dom_type);
+			chosen = fb_video_resolve_candidate(base, src, type);
+			free(src);
+			free(type);
+			usable = chosen != NULL;
+
+			if (!usable &&
+			    dom_node_get_first_child(video, &child) == DOM_NO_ERR) {
+				while (child != NULL) {
+					dom_node *next = NULL;
+
+					if (fb_video_dom_is(child, "source")) {
+						char *child_src =
+							fb_video_dom_attr(child,
+							corestring_dom_src);
+						char *child_type =
+							fb_video_dom_attr(child,
+							corestring_dom_type);
+						char *candidate =
+							fb_video_resolve_candidate(
+							base, child_src,
+							child_type);
+
+						free(child_src);
+						free(child_type);
+						if (candidate != NULL) {
+							usable = true;
+							if (chosen == NULL)
+								chosen = candidate;
+							else
+								free(candidate);
+						}
+					}
+					if (dom_node_get_next_sibling(child,
+							&next) != DOM_NO_ERR)
+						next = NULL;
+					dom_node_unref(child);
+					child = next;
+				}
+			}
+
+			if (usable) {
+				count++;
+				if (*first == NULL && chosen != NULL)
+					*first = chosen;
+				else
+					free(chosen);
+			} else {
+				free(chosen);
+			}
+			dom_node_unref(video);
+		}
+		dom_nodelist_unref(videos);
+	}
+
+	if (count == 0)
+		count = fb_video_scan_embedded(document, base, first);
+	if (count == 0)
+		count = fb_video_scan_meta(document, base, first);
+	return count;
+}
+
+static bool
+fb_video_banner_visible(const struct gui_window *gw)
+{
+	if (gw == NULL || gw->page_video_url == NULL || gw->browser == NULL)
+		return false;
+	return !fb_3ds_overlay_visible(gw);
+}
+
+static int
+fb_video_banner_x(const struct gui_window *gw)
+{
+	return gw->text_wrap ? 0 : FB_3DS_TOUCH_X;
+}
+
+static bool
+fb_video_banner_at(struct gui_window *gw, int x, int y)
+{
+	int height;
+	int left;
+
+	if (!fb_video_banner_visible(gw))
+		return false;
+	height = fbtk_get_height(gw->browser);
+	left = fb_video_banner_x(gw);
+	return x >= left && x < left + FB_3DS_TOUCH_WIDTH &&
+	       y >= height - 29 && y < height;
+}
+
+static void
+fb_video_banner_draw(struct gui_window *gw, fbtk_widget_t *widget)
+{
+	nsfb_t *surface;
+	nsfb_bbox_t bar;
+	nsfb_bbox_t inner;
+	nsfb_bbox_t accent;
+	struct rect clip;
+	int triangle[6];
+	char label[48];
+	int x, y, width = FB_3DS_TOUCH_WIDTH, height = 28;
+
+	if (!fb_video_banner_visible(gw))
+		return;
+	surface = fbtk_get_nsfb(widget);
+	if (surface == NULL)
+		return;
+
+	x = fbtk_get_absx(widget) + fb_video_banner_x(gw);
+	y = fbtk_get_absy(widget) + fbtk_get_height(widget) - height - 1;
+	bar = (nsfb_bbox_t) { x, y, x + width, y + height };
+	inner = (nsfb_bbox_t) { x + 1, y + 1, x + width - 1, y + height - 1 };
+	accent = (nsfb_bbox_t) { x + 1, y + 1, x + 5, y + height - 1 };
+
+	if (gw->page_video_count > 1) {
+		snprintf(label, sizeof(label), "Play video (%d)",
+				gw->page_video_count);
+	} else {
+		snprintf(label, sizeof(label), "Play video");
+	}
+
+	nsfb_plot_set_clip(surface, &bar);
+	nsfb_plot_rectangle_fill(surface, &bar, FB_3DS_BUTTON_BORDER);
+	nsfb_plot_rectangle_fill(surface, &inner, FB_3DS_MENU_BG);
+	nsfb_plot_rectangle_fill(surface, &accent, FB_3DS_ACCENT);
+
+	triangle[0] = x + 14;
+	triangle[1] = y + 7;
+	triangle[2] = x + 14;
+	triangle[3] = y + 21;
+	triangle[4] = x + 27;
+	triangle[5] = y + 14;
+	nsfb_plot_polygon(surface, triangle, 3, FB_3DS_STATUS_BG);
+
+	clip = (struct rect) { x + 40, y, x + width - 8, y + height };
+	fb_controls_text(&clip, x + 40, y + 19, 15, FB_3DS_MENU_TEXT, label);
+
+	nsfb_plot_set_clip(surface, &bar);
+	nsfb_update(surface, &bar);
+}
+
+static void
+fb_video_page_clear(struct gui_window *gw)
+{
+	if (gw == NULL)
+		return;
+	free(gw->page_video_url);
+	gw->page_video_url = NULL;
+	gw->page_video_count = 0;
+	if (gw->browser != NULL)
+		fbtk_request_redraw(gw->browser);
+}
+
+static void
+fb_video_page_check(struct gui_window *gw)
+{
+	struct hlcache_handle *content;
+	dom_document *document;
+	const nsurl *base;
+	char *url = NULL;
+	int count;
+
+	if (gw == NULL)
+		return;
+
+	fb_video_page_clear(gw);
+	content = browser_window_get_content(gw->bw);
+	if (content == NULL || content_get_type(content) != CONTENT_HTML)
+		return;
+	document = html_get_document(content);
+	if (document == NULL)
+		return;
+	base = hlcache_handle_get_url(content);
+	if (base == NULL)
+		return;
+
+	count = fb_video_scan_document(document, base, &url);
+	if (count <= 0 || url == NULL) {
+		free(url);
+		return;
+	}
+
+	gw->page_video_url = url;
+	gw->page_video_count = count;
+	if (gw->browser != NULL)
+		fbtk_request_redraw(gw->browser);
+	fb_video_log("page video: %d found, first=%s", count, url);
+}
+#endif
 
 static void
 fb_menu_search_mode(struct gui_window *gw)
@@ -4721,6 +5238,7 @@ gui_window_destroy(struct gui_window *gw)
 		fbtk_tgrab_pointer(gw->bookmark_list);
 	fb_context_clear_image(gw);
 	free(gw->context_selection);
+	free(gw->page_video_url);
 #endif
 
 	fbtk_destroy_widget(gw->window);
@@ -4972,6 +5490,7 @@ gui_window_start_throbber(struct gui_window *g)
 {
 	g->throbber_index = 0;
 #ifdef __3DS__
+	fb_video_page_clear(g);
 	fbtk_set_text(g->status, "Loading...");
 	if (g->reload != NULL) {
 		fbtk_set_bitmap(g->reload, fb_3ds_mono_icon(&stop_image));
@@ -4994,6 +5513,7 @@ gui_window_stop_throbber(struct gui_window *gw)
 		fbtk_set_bitmap(gw->reload, fb_3ds_mono_icon(&reload));
 	}
 	fbtk_request_redraw(gw->security_badge);
+	fb_video_page_check(gw);
 #endif
 
 	fb_update_back_forward(gw);
@@ -5069,6 +5589,7 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 		if (current != NULL && current != gw->shown_history &&
 		    browser_window_back_available(gw->bw))
 			fb_history_show(gw);
+		fb_video_page_check(gw);
 		break;
 	}
 
