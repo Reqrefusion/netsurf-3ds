@@ -25,7 +25,7 @@ struct fbtk_widget_s;
 typedef struct fb_cursor_s fb_cursor_t;
 
 #define FB_MAX_BOOKMARKS 64
-#define FB_BOOKMARKS_PER_PAGE 2
+#define FB_BOOKMARKS_PER_PAGE 6
 #define FB_BOOKMARK_FILE "sdmc:/.netsurf/bookmarks.tsv"
 
 /* bounding box */

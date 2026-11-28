@@ -242,11 +242,14 @@ static struct gui_drag {
 	enum state {
 		GUI_DRAG_NONE,
 		GUI_DRAG_PRESSED,
-		GUI_DRAG_DRAG
+		GUI_DRAG_DRAG,
+		GUI_DRAG_SCROLL
 	} state;
 	int button;
 	int x;
 	int y;
+	int last_x;
+	int last_y;
 	bool grabbed_pointer;
 } gui_drag;
 
@@ -883,6 +886,10 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 		switch (cbi->event->value.keycode) {
 		case NSFB_KEY_MOUSE_1:
+			if (gui_drag.state == GUI_DRAG_SCROLL) {
+				gui_drag.state = GUI_DRAG_NONE;
+				break;
+			}
 			if (gui_drag.state == GUI_DRAG_DRAG) {
 				/* End of a drag, rather than click */
 
@@ -905,6 +912,10 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 
 		case NSFB_KEY_MOUSE_3:
+			if (gui_drag.state == GUI_DRAG_SCROLL) {
+				gui_drag.state = GUI_DRAG_NONE;
+				break;
+			}
 			if (gui_drag.state == GUI_DRAG_DRAG) {
 				/* End of a drag, rather than click */
 				gui_drag.state = GUI_DRAG_NONE;
@@ -980,18 +991,28 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (gui_drag.state == GUI_DRAG_PRESSED &&
 			(abs(x - gui_drag.x) > 5 ||
 			 abs(y - gui_drag.y) > 5)) {
-		/* Drag started */
-		if (gui_drag.button == 1) {
-			browser_window_mouse_click(gw->bw,
-					BROWSER_MOUSE_DRAG_1,
-					gui_drag.x, gui_drag.y);
-		} else {
-			browser_window_mouse_click(gw->bw,
-					BROWSER_MOUSE_DRAG_2,
-					gui_drag.x, gui_drag.y);
+		/* The 3DS stylus slides the page; it does not select
+		 * text. Enter scroll mode and consume the drag.
+		 */
+		gui_drag.state = GUI_DRAG_SCROLL;
+		gui_drag.last_x = x;
+		gui_drag.last_y = y;
+		return 0;
+	}
+
+	if (gui_drag.state == GUI_DRAG_SCROLL) {
+		int dx = gui_drag.last_x - x;
+		int dy = gui_drag.last_y - y;
+
+		if (dy != 0) {
+			widget_scroll_y(gw, dy, false);
 		}
-		gui_drag.grabbed_pointer = fbtk_tgrab_pointer(widget);
-		gui_drag.state = GUI_DRAG_DRAG;
+		if (dx != 0) {
+			widget_scroll_x(gw, dx, false);
+		}
+		gui_drag.last_x = x;
+		gui_drag.last_y = y;
+		return 0;
 	}
 
 	if (gui_drag.state == GUI_DRAG_DRAG) {
@@ -1456,6 +1477,14 @@ fb_menu_show(struct gui_window *gw, bool show)
 		fb_force_redraw(NULL);
 		fb_redraw_overlay(gw->menu);
 		framebuffer_schedule(50, fb_redraw_overlay_later, gw->menu);
+	} else {
+		/* Revealing the page again must repaint the toolbar keys
+		 * that were covered by the menu.
+		 */
+		if (gw->toolbar != NULL) {
+			fbtk_request_redraw(gw->toolbar);
+		}
+		fb_force_redraw(NULL);
 	}
 }
 
@@ -2107,7 +2136,8 @@ fb_menu_add_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct gui_window *gw = cbi->context;
 	struct nsurl *url;
 	const char *title;
-	FILE *f;
+	const char *address;
+	int i;
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP) {
 		return 0;
@@ -2117,21 +2147,36 @@ fb_menu_add_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (url == NULL) {
 		return 0;
 	}
+	address = nsurl_access(url);
 	title = browser_window_get_title(gw->bw);
 	if ((title == NULL) || (title[0] == '\0')) {
-		title = nsurl_access(url);
+		title = address;
 	}
 
-	mkdir("sdmc:/.netsurf", 0777);
-	f = fopen(FB_BOOKMARK_FILE, "a");
-	if (f != NULL) {
-		fprintf(f, "%s\t%s\n", nsurl_access(url), title);
-		fclose(f);
-		fb_bookmarks_load();
+	for (i = 0; i < fb_bookmark_count; i++) {
+		if (strcmp(fb_bookmarks[i].url, address) == 0) {
+			break;
+		}
+	}
+
+	if (i < fb_bookmark_count) {
+		snprintf(fb_bookmarks[i].title,
+				sizeof(fb_bookmarks[0].title), "%s", title);
+		fbtk_set_text(gw->menu_status, "Bookmark updated");
+	} else if (fb_bookmark_count < FB_MAX_BOOKMARKS) {
+		snprintf(fb_bookmarks[fb_bookmark_count].url,
+				sizeof(fb_bookmarks[0].url), "%s", address);
+		snprintf(fb_bookmarks[fb_bookmark_count].title,
+				sizeof(fb_bookmarks[0].title), "%s", title);
+		fb_bookmark_count++;
 		fbtk_set_text(gw->menu_status, "Bookmark added");
 	} else {
-		fbtk_set_text(gw->menu_status, "Bookmark failed");
+		fbtk_set_text(gw->menu_status, "Bookmark list full");
+		return 1;
 	}
+
+	fb_bookmarks_save_all();
+	fb_bookmarks_load();
 	fbtk_request_redraw(gw->menu);
 	fb_force_redraw(NULL);
 	fb_redraw_overlay(gw->menu);

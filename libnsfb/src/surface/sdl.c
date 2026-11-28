@@ -959,16 +959,21 @@ static int sdl_update(nsfb_t *nsfb, nsfb_bbox_t *box)
         nsfb_cursor_plot(nsfb, cursor);
     }
 
+    /* A full-surface update is used by the frontend after drawing a
+     * panel. Present it immediately instead of leaving the final
+     * widgets in the delayed SDL update queue.
+     */
+    if ((box->x0 <= 0) && (box->y0 <= 0) &&
+        (box->x1 >= nsfb->width) && (box->y1 >= nsfb->height)) {
+        SDL_UpdateRect(sdl_screen, 0, 0, 0, 0);
+        return 0;
+    }
+
     SDL_ShouldUpdate(sdl_screen,
                    box->x0,
                    box->y0,
                    box->x1 - box->x0,
                    box->y1 - box->y0);
-    // SDL_UpdateRect(sdl_screen,
-    //                box->x0,
-    //                box->y0,
-    //                box->x1 - box->x0,
-    //                box->y1 - box->y0);
 
     return 0;
 }
