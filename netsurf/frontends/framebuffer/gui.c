@@ -566,6 +566,63 @@ fb_redraw(fbtk_widget_t *widget,
 	bwidget->redraw_required = false;
 }
 
+/* Draw a rounded rectangle outline using a connected polyline. */
+static void
+fb_plot_round_rect(nsfb_t *nsfb, nsfb_bbox_t *rect,
+		nsfb_colour_t colour, int line_width)
+{
+	nsfb_point_t points[40];
+	nsfb_plot_pen_t pen;
+	int n = 0;
+	const int r = 6;
+	int cx, cy;
+
+#define FB_POINT(px, py) \
+	do { points[n].x = (px); points[n].y = (py); n++; } while (0)
+
+	FB_POINT(rect->x0 + r, rect->y0);
+	FB_POINT(rect->x1 - r, rect->y0);
+
+	cx = rect->x1 - r;
+	cy = rect->y0 + r;
+	FB_POINT(cx + 3, cy - 5);
+	FB_POINT(cx + 5, cy - 3);
+	FB_POINT(cx + 6, cy);
+
+	FB_POINT(rect->x1, rect->y1 - r);
+
+	cx = rect->x1 - r;
+	cy = rect->y1 - r;
+	FB_POINT(cx + 5, cy + 3);
+	FB_POINT(cx + 3, cy + 5);
+	FB_POINT(cx, cy + 6);
+
+	FB_POINT(rect->x0 + r, rect->y1);
+
+	cx = rect->x0 + r;
+	cy = rect->y1 - r;
+	FB_POINT(cx - 3, cy + 5);
+	FB_POINT(cx - 5, cy + 3);
+	FB_POINT(cx - 6, cy);
+
+	FB_POINT(rect->x0, rect->y0 + r);
+
+	cx = rect->x0 + r;
+	cy = rect->y0 + r;
+	FB_POINT(cx - 5, cy - 3);
+	FB_POINT(cx - 3, cy - 5);
+	FB_POINT(cx, cy - 6);
+
+	FB_POINT(rect->x0 + r, rect->y0);
+
+#undef FB_POINT
+
+	pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
+	pen.stroke_width = line_width;
+	pen.stroke_colour = colour;
+	nsfb_plot_polylines(nsfb, n, points, &pen);
+}
+
 /* Draw the blue selection rectangle around the D-pad selected link. */
 static void
 fb_link_draw(struct gui_window *gw, fbtk_widget_t *widget)
@@ -573,6 +630,7 @@ fb_link_draw(struct gui_window *gw, fbtk_widget_t *widget)
 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
 	nsfb_t *nsfb = fbtk_get_nsfb(widget);
 	nsfb_bbox_t rect;
+
 
 	if ((!gw->link_selected) || (bwidget == NULL) || (nsfb == NULL)) {
 		return;
@@ -590,13 +648,32 @@ fb_link_draw(struct gui_window *gw, fbtk_widget_t *widget)
 	}
 
 	{
-		nsfb_bbox_t clip;
-		if (fbtk_get_bbox(widget, &clip)) {
-			nsfb_plot_set_clip(nsfb, &clip);
-		}
+		/* The page redraw may have left a bottom-screen clip.
+		 * Reset it so the focus ring can be drawn on either screen.
+		 */
+		nsfb_plot_set_clip(nsfb, NULL);
 	}
-	nsfb_plot_rectangle(nsfb, &rect, 2, 0xFFFF6600, false, false);
-	nsfb_update(nsfb, &rect);
+
+	{
+		/* White halo around the blue 3DS-style focus ring. */
+		nsfb_bbox_t outer = rect;
+
+		outer.x0 -= 3;
+		outer.y0 -= 3;
+		outer.x1 += 3;
+		outer.y1 += 3;
+		fb_plot_round_rect(nsfb, &outer, 0xFFFFFFFF, 3);
+		fb_plot_round_rect(nsfb, &rect, 0xFFFF6600, 2);
+	}
+	{
+		nsfb_bbox_t full;
+
+		full.x0 = 0;
+		full.y0 = 0;
+		full.x1 = fbtk_get_width(fbtk);
+		full.y1 = fbtk_get_height(fbtk);
+		nsfb_update(nsfb, &full);
+	}
 }
 
 static int
@@ -611,6 +688,7 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		      "browser widget from widget %p was null", widget);
 		return -1;
 	}
+
 
 	if (bwidget->pan_required) {
 		fb_pan(widget, bwidget, gw->bw);
@@ -685,7 +763,14 @@ process_cmdline(int argc, char** argv)
 
 	fewidth = nsoption_int(window_width);
 	if (fewidth <= 0) {
+#ifdef __3DS__
+		/* The top screen is 400 pixels wide; render the page at
+		 * its native width and centre the 320-pixel lower UI.
+		 */
+		fewidth = 400;
+#else
 		fewidth = 320;
+#endif
 	}
 	feheight = nsoption_int(window_height);
 	if (feheight <= 0) {
@@ -1188,6 +1273,20 @@ fb_link_next(struct gui_window *gw, int direction)
 					(bwidget->scrolly + height - 44),
 					false);
 		}
+
+		if (gw->link_x < bwidget->scrollx) {
+			widget_scroll_x(gw,
+					gw->link_x - bwidget->scrollx - 8,
+					false);
+		} else if ((gw->link_x + gw->link_w) >
+			   (bwidget->scrollx +
+			    fbtk_get_width(gw->browser) - 8)) {
+			widget_scroll_x(gw,
+					(gw->link_x + gw->link_w) -
+					(bwidget->scrollx +
+					 fbtk_get_width(gw->browser) - 8),
+					false);
+		}
 	}
 
 	fb_browser_force_redraw(gw);
@@ -1220,6 +1319,7 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct gui_window *gw = cbi->context;
 	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
 	int ucs4 = -1;
+
 
 	NSLOG(netsurf, INFO, "got value %d", cbi->event->value.keycode);
 
@@ -1627,6 +1727,7 @@ fb_menu_show(struct gui_window *gw, bool show)
 			fbtk_request_redraw(gw->toolbar);
 		}
 		fb_force_redraw(NULL);
+		fbtk_set_focus(gw->browser);
 	}
 }
 
@@ -2898,7 +2999,7 @@ create_3ds_toolbar(struct gui_window *gw)
 	fbtk_widget_t *toolbar;
 	fbtk_widget_t *widget;
 
-	toolbar = fbtk_create_window(gw->window, 0, 440, 0, 40,
+	toolbar = fbtk_create_window(gw->window, 40, 440, 320, 40,
 			FB_3DS_TOOLBAR_BG);
 	gw->toolbar = toolbar;
 	fbtk_set_mapping(toolbar, true);
@@ -3014,7 +3115,7 @@ create_3ds_menu(struct gui_window *gw)
 	fbtk_widget_t *menu;
 	fbtk_widget_t *widget;
 
-	menu = fbtk_create_window(gw->window, 0, 240, 0, 240,
+	menu = fbtk_create_window(gw->window, 40, 240, 320, 240,
 			0x00000000);
 	fbtk_create_fill(menu, 0, 0, 0, 240, FB_3DS_MENU_BG);
 	gw->menu = menu;
@@ -3087,7 +3188,7 @@ create_3ds_bookmarks(struct gui_window *gw)
 	fbtk_widget_t *widget;
 	int i;
 
-	window = fbtk_create_window(gw->window, 0, 240, 0, 240,
+	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
 			FB_3DS_MENU_BG);
 	gw->bookmarks_window = window;
 
@@ -3156,7 +3257,7 @@ create_3ds_bookmark_edit(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 0, 240, 0, 240,
+	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
 			0x00000000);
 	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
 	gw->bookmark_edit_window = window;
@@ -3211,7 +3312,7 @@ create_3ds_settings(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 0, 240, 0, 240,
+	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
 			0x00000000);
 	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
 	gw->settings_window = window;
@@ -3263,7 +3364,7 @@ create_3ds_info(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 0, 240, 0, 240,
+	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
 			0x00000000);
 	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
 	gw->info_window = window;
@@ -3355,19 +3456,19 @@ resize_3ds_browser_window(struct gui_window *gw, int furniture_width)
 	(void)furniture_width;
 
 	width = fbtk_get_width(gw->window);
-	if (width < 320) {
-		width = 320;
+	if (width < 400) {
+		width = 400;
 	}
 
 	fbtk_set_pos_and_size(gw->status, 0, 0, 1, 1);
 	fbtk_set_pos_and_size(gw->url, 0, 0, 1, 1);
 	fbtk_set_pos_and_size(gw->throbber, 0, 0, 1, 1);
-	fbtk_set_pos_and_size(gw->toolbar, 0, 440, width, 40);
-	fbtk_set_pos_and_size(gw->menu, 0, 240, width, 240);
-	fbtk_set_pos_and_size(gw->bookmarks_window, 0, 240, width, 240);
-	fbtk_set_pos_and_size(gw->bookmark_edit_window, 0, 240, width, 240);
-	fbtk_set_pos_and_size(gw->settings_window, 0, 240, width, 240);
-	fbtk_set_pos_and_size(gw->info_window, 0, 240, width, 240);
+	fbtk_set_pos_and_size(gw->toolbar, 40, 440, 320, 40);
+	fbtk_set_pos_and_size(gw->menu, 40, 240, 320, 240);
+	fbtk_set_pos_and_size(gw->bookmarks_window, 40, 240, 320, 240);
+	fbtk_set_pos_and_size(gw->bookmark_edit_window, 40, 240, 320, 240);
+	fbtk_set_pos_and_size(gw->settings_window, 40, 240, 320, 240);
+	fbtk_set_pos_and_size(gw->info_window, 40, 240, 320, 240);
 	resize_browser_widget(gw, 0, 0, width, 440);
 	fbtk_request_redraw(gw->window);
 }

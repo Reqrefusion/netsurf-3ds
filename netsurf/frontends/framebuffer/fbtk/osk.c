@@ -143,6 +143,8 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 	int maxy = 0;
 	int ww;
 	int wh;
+	int screen_x = 0;
+	int screen_w;
 	fbtk_widget_t *root = fbtk_get_root_widget(fbtk);
 	int furniture_width = 18;
 
@@ -153,12 +155,23 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 			maxy=kbdbase[kloop].y + kbdbase[kloop].h;
 	}
 
-	ww = fbtk_get_width(root);
+#ifdef __3DS__
+	/* The lower 3DS screen is the centred 320 pixels of the
+	 * 400-pixel render surface.
+	 */
+	screen_x = 40;
+	screen_w = 320;
+#else
+	screen_w = fbtk_get_width(root);
+#endif
+
+	ww = screen_w;
 
 	/* scale window height apropriately */
 	wh = (maxy * ww) / maxx;
 
-	osk = fbtk_create_window(root, 0, fbtk_get_height(root) - wh, 0, wh, 0xff202020);
+	osk = fbtk_create_window(root, screen_x,
+			fbtk_get_height(root) - wh, screen_w, wh, 0xff202020);
 
 	for (kloop=0; kloop < KEYCOUNT; kloop++) {
 		widget = fbtk_create_text_button(osk,
@@ -206,8 +219,16 @@ unmap_osk(void)
 	/* The keyboard covered a panel; repaint everything under it. */
 	root = fbtk_get_root_widget(osk);
 	if (root != NULL) {
+		nsfb_bbox_t full;
+
 		fbtk_request_redraw(root);
 		fbtk_redraw(root);
+
+		full.x0 = 0;
+		full.y0 = 0;
+		full.x1 = fbtk_get_width(root);
+		full.y1 = fbtk_get_height(root);
+		nsfb_update(fbtk_get_nsfb(root), &full);
 	}
 }
 
