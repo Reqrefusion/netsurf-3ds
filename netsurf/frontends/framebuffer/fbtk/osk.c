@@ -112,19 +112,10 @@ static fbtk_widget_t *osk;
 static int
 osk_close(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
-	fbtk_widget_t *root;
-
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
 
-	fbtk_set_mapping(osk, false);
-
-	/* The keyboard covered a panel; repaint everything under it. */
-	root = fbtk_get_root_widget(osk);
-	if (root != NULL) {
-		fbtk_request_redraw(root);
-		fbtk_redraw(root);
-	}
+	unmap_osk();
 
 	return 0;
 }
@@ -199,6 +190,25 @@ map_osk(void)
 {
 	fbtk_set_zorder(osk, INT_MIN);
 	fbtk_set_mapping(osk, true);
+}
+
+/* exported function documented in fbtk.h */
+void
+unmap_osk(void)
+{
+	fbtk_widget_t *root;
+
+	if (osk == NULL) {
+		return;
+	}
+	fbtk_set_mapping(osk, false);
+
+	/* The keyboard covered a panel; repaint everything under it. */
+	root = fbtk_get_root_widget(osk);
+	if (root != NULL) {
+		fbtk_request_redraw(root);
+		fbtk_redraw(root);
+	}
 }
 
 /*

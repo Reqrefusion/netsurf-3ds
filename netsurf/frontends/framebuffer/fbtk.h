@@ -617,4 +617,9 @@ void fbtk_enable_oskb(fbtk_widget_t *widget);
  */
 void map_osk(void);
 
+/**
+ * hide the osk.
+ */
+void unmap_osk(void);
+
 #endif

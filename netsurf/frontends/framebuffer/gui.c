@@ -1660,6 +1660,7 @@ fb_menu_url_enter(void *pw, char *text)
 	struct gui_window *gw = pw;
 
 	fb_navigate_text(gw, text);
+	unmap_osk();
 	fb_menu_show(gw, false);
 	return 0;
 }
@@ -3145,6 +3146,7 @@ fb_bookmark_edit_enter(void *pw, char *text)
 {
 	(void)pw;
 	(void)text;
+	unmap_osk();
 	return 0;
 }
 
