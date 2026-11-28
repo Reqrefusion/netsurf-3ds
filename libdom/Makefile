@@ -34,6 +34,8 @@ ifeq ($(findstring amigaos,$(HOST)),amigaos)
 endif
 CFLAGS := -D_BSD_SOURCE -D_DEFAULT_SOURCE \
 	-I$(CURDIR)/include/ -I$(CURDIR)/src -I$(CURDIR)/binding \
+	-I$(DEVKITPRO)/portlibs/3ds/include -I$(DEVKITPRO)/libctru/include \
+	-DXML_STATIC \
 	$(WARNFLAGS) $(CFLAGS)
 # Some gcc2 versions choke on -std=c99, and it doesn't know about it anyway
 ifneq ($(GCCVER),2)

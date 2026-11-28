@@ -658,6 +658,25 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         return true;
     }
 
+    /* 3DS shoulder buttons: R zooms in, L zooms out, L+R resets. */
+    if((k & KEY_L) && (k & KEY_R)){
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_ZOOM_RESET;
+        return true;
+    }
+
+    if(k & KEY_R){
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_ZOOM_IN;
+        return true;
+    }
+
+    if(k & KEY_L){
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_ZOOM_OUT;
+        return true;
+    }
+
     /* Do nothing if there was no event */
     if (got_event == 0) {
         return false;

@@ -271,8 +271,127 @@ framebuffer_plot_path(const struct redraw_context *ctx,
 		unsigned int n,
 		const float transform[6])
 {
-	NSLOG(netsurf, INFO, "path unimplemented");
+	nsfb_plot_pathop_t *pathop;
+	nsfb_plot_pen_t pen;
+	nsfb_point_t last_move = { 0, 0 };
+	unsigned int i = 0;
+	unsigned int pathc = 0;
+	bool have_move = false;
+
+	if (n == 0) {
+		return NSERROR_OK;
+	}
+
+	if ((int)p[0] != PLOTTER_PATH_MOVE) {
+		NSLOG(netsurf, INFO, "Path does not start with move");
+		return NSERROR_INVALID;
+	}
+
+	/* One output element per input float is always enough: a move or
+	 * line uses three floats for one element and a bezier uses seven
+	 * floats for three elements.
+	 */
+	pathop = malloc((n + 1) * sizeof(nsfb_plot_pathop_t));
+	if (pathop == NULL) {
+		return NSERROR_NOMEM;
+	}
+
+#define FB_PATH_POINT(dst, sx, sy)					\
+	do {								\
+		float tx = transform[0] * (sx) + transform[2] * (sy) +	\
+				transform[4];				\
+		float ty = transform[1] * (sx) + transform[3] * (sy) +	\
+				transform[5];				\
+		(dst).x = (int)(tx + (tx >= 0.0f ? 0.5f : -0.5f));	\
+		(dst).y = (int)(ty + (ty >= 0.0f ? 0.5f : -0.5f));	\
+	} while (0)
+
+	while (i < n) {
+		switch ((int)p[i]) {
+		case PLOTTER_PATH_MOVE:
+			if (i + 2 >= n) {
+				goto bad_path;
+			}
+			pathop[pathc].operation = NFSB_PLOT_PATHOP_MOVE;
+			FB_PATH_POINT(pathop[pathc].point, p[i + 1], p[i + 2]);
+			last_move = pathop[pathc].point;
+			have_move = true;
+			pathc++;
+			i += 3;
+			break;
+
+		case PLOTTER_PATH_CLOSE:
+			if (have_move) {
+				pathop[pathc].operation = NFSB_PLOT_PATHOP_LINE;
+				pathop[pathc].point = last_move;
+				pathc++;
+			}
+			i++;
+			break;
+
+		case PLOTTER_PATH_LINE:
+			if (i + 2 >= n) {
+				goto bad_path;
+			}
+			pathop[pathc].operation = NFSB_PLOT_PATHOP_LINE;
+			FB_PATH_POINT(pathop[pathc].point, p[i + 1], p[i + 2]);
+			pathc++;
+			i += 3;
+			break;
+
+		case PLOTTER_PATH_BEZIER:
+			if (i + 6 >= n) {
+				goto bad_path;
+			}
+			/* The libnsfb path renderer expects the two control
+			 * points before the CUBIC op that carries the end
+			 * point.
+			 */
+			pathop[pathc].operation = NFSB_PLOT_PATHOP_LINE;
+			FB_PATH_POINT(pathop[pathc].point, p[i + 1], p[i + 2]);
+			pathc++;
+			pathop[pathc].operation = NFSB_PLOT_PATHOP_LINE;
+			FB_PATH_POINT(pathop[pathc].point, p[i + 3], p[i + 4]);
+			pathc++;
+			pathop[pathc].operation = NFSB_PLOT_PATHOP_CUBIC;
+			FB_PATH_POINT(pathop[pathc].point, p[i + 5], p[i + 6]);
+			pathc++;
+			i += 7;
+			break;
+
+		default:
+			goto bad_path;
+		}
+	}
+
+	memset(&pen, 0, sizeof(pen));
+	if (pstyle->fill_colour != NS_TRANSPARENT) {
+		pen.fill_type = NFSB_PLOT_OPTYPE_SOLID;
+		pen.fill_colour = pstyle->fill_colour;
+	}
+	if (pstyle->stroke_colour != NS_TRANSPARENT) {
+		float sw = plot_style_fixed_to_float(pstyle->stroke_width) *
+				transform[0];
+		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
+		pen.stroke_colour = pstyle->stroke_colour;
+		pen.stroke_width = (int)(sw + 0.5f);
+		if (pen.stroke_width < 1) {
+			pen.stroke_width = 1;
+		}
+	}
+
+	nsfb_plot_path(nsfb, pathc, pathop, &pen);
+
+	free(pathop);
+
+#undef FB_PATH_POINT
+
 	return NSERROR_OK;
+
+bad_path:
+	NSLOG(netsurf, INFO, "bad path command %f at %u", p[i], i);
+	free(pathop);
+	return NSERROR_INVALID;
 }
 
 
@@ -441,10 +560,12 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 
 			/* now, draw to our target surface */
 			if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+			    /* nsfb_plot_glyph1 expects the pitch in bits,
+			     * whereas FreeType reports it in bytes. */
 			    nsfb_plot_glyph1(nsfb,
 					     &loc,
 					     bglyph->bitmap.buffer,
-					     bglyph->bitmap.pitch,
+					     bglyph->bitmap.pitch * 8,
 					     fstyle->foreground);
 			} else {
 			    nsfb_plot_glyph8(nsfb,

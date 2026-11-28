@@ -108,6 +108,8 @@ static const char *fetch_filetype(const char *unix_path)
 		return "image/jng";
 	if (2 < l && strcasecmp(unix_path + l - 3, "svg") == 0)
 		return "image/svg";
+	if (3 < l && strcasecmp(unix_path + l - 4, "webp") == 0)
+		return "image/webp";
 	if (2 < l && strcasecmp(unix_path + l - 3, "bmp") == 0)
 		return "image/bmp";
 	return "text/html";

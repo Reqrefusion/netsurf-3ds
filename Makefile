@@ -55,7 +55,7 @@ NSGENBIND_TARG := nsgenbind
 # Library targets
 NSLIB_ALL_TARG := buildsystem libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif librosprite libnsutils libutf8proc libnspsl
 
-NSLIB_SVGTINY_TARG := 
+NSLIB_SVGTINY_TARG := libsvgtiny
 #libsvgtiny
 
 NSLIB_FB_TARG := libnsfb

@@ -170,6 +170,11 @@ enum nsfb_key_code_e {
     NSFB_KEY_EURO		= 321,
     NSFB_KEY_UNDO		= 322,
 
+    /* Frontend-specific keys */
+    NSFB_KEY_ZOOM_IN		= 330, /**< increase page scale */
+    NSFB_KEY_ZOOM_OUT		= 331, /**< decrease page scale */
+    NSFB_KEY_ZOOM_RESET		= 332, /**< reset page scale to 100% */
+
     /* mouse buttons */
     NSFB_KEY_MOUSE_1 = 401,
     NSFB_KEY_MOUSE_2 = 402,

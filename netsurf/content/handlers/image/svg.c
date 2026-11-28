@@ -108,6 +108,34 @@ static nserror svg_create(const content_handler *handler,
 
 static bool svg_convert(struct content *c)
 {
+	svg_content *svg = (svg_content *) c;
+	const uint8_t *source_data;
+	size_t source_size;
+	struct svgtiny_diagram *diagram;
+	svgtiny_code code;
+
+	/* Parse once while the source data is definitely available.  The
+	 * diagram is re-parsed later at the layout size.
+	 */
+	source_data = content__get_source_data(c, &source_size);
+	if ((source_data != NULL) && (source_size > 0)) {
+		diagram = svgtiny_create();
+		if (diagram != NULL) {
+			code = svgtiny_parse(diagram,
+				      (const char *)source_data,
+				      source_size,
+				      nsurl_access(content_get_url(c)),
+				      0,
+				      0);
+			if (code == svgtiny_OK) {
+				svgtiny_free(svg->diagram);
+				svg->diagram = diagram;
+			} else {
+				svgtiny_free(diagram);
+			}
+		}
+	}
+
 	/*c->title = malloc(100);
 	if (c->title)
 		snprintf(c->title, 100, messages_get("svgTitle"),
@@ -130,22 +158,41 @@ static void svg_reformat(struct content *c, int width, int height)
 	svg_content *svg = (svg_content *) c;
 	const uint8_t *source_data;
 	size_t source_size;
+	svgtiny_code code;
 
 	assert(svg->diagram);
 
 	/* Avoid reformats to same width/height as we already reformatted to */
 	if (width != svg->current_width || height != svg->current_height) {
+		struct svgtiny_diagram *diagram;
+
 		source_data = content__get_source_data(c, &source_size);
+		if ((source_data == NULL) || (source_size == 0)) {
+			/* Source data is not available yet.  Leave the
+			 * cached dimensions alone so a later reformat
+			 * retries once the data has arrived.
+			 */
+			return;
+		}
 
-		svgtiny_parse(svg->diagram,
-			      (const char *)source_data,
-			      source_size,
-			      nsurl_access(content_get_url(c)),
-			      width,
-			      height);
+		diagram = svgtiny_create();
+		if (diagram != NULL) {
+			code = svgtiny_parse(diagram,
+				      (const char *)source_data,
+				      source_size,
+				      nsurl_access(content_get_url(c)),
+				      width,
+				      height);
 
-		svg->current_width = width;
-		svg->current_height = height;
+			if (code == svgtiny_OK) {
+				svgtiny_free(svg->diagram);
+				svg->diagram = diagram;
+				svg->current_width = width;
+				svg->current_height = height;
+			} else {
+				svgtiny_free(diagram);
+			}
+		}
 	}
 
 	c->width = svg->diagram->width;
@@ -174,7 +221,7 @@ svg_redraw_internal(struct content *c,
 	int px, py;
 	unsigned int i;
 	plot_font_style_t fstyle = *plot_style_font;
-	plot_style_t pstyle;
+	plot_style_t pstyle = { 0 };
 	nserror res;
 
 	assert(diagram);

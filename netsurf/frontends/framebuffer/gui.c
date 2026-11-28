@@ -964,6 +964,18 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			}
 			break;
 
+		case NSFB_KEY_ZOOM_IN:
+			browser_window_set_scale(gw->bw, 0.1, false);
+			break;
+
+		case NSFB_KEY_ZOOM_OUT:
+			browser_window_set_scale(gw->bw, -0.1, false);
+			break;
+
+		case NSFB_KEY_ZOOM_RESET:
+			browser_window_set_scale(gw->bw, 1.0, true);
+			break;
+
 		case NSFB_KEY_RSHIFT:
 			modifier |= FBTK_MOD_RSHIFT;
 			break;

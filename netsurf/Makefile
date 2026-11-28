@@ -161,7 +161,7 @@ LDFLAGS += -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft \
 	-L$(DEVKITPRO)/portlibs/3ds \
 	-L$(DEVKITPRO)/portlibs/3ds/lib \
 	-Wl,--allow-multiple-definition \
-	-lz -specs=3dsx.specs -lpthread -D_3DS -D__3DS__ -lcurl -lmbedtls -lmbedx509 -lz -lmbedcrypto
+	-lz -specs=3dsx.specs -lpthread -D_3DS -D__3DS__ -lcurl -lmbedtls -lmbedx509 -lz -lmbedcrypto -lexpat
 # -lSDL -lcitro3d -lctru -lm
 
 # Optional libraries with pkgconfig
@@ -351,7 +351,8 @@ IFLAGS = $(addprefix -I,$(INCLUDE_DIRS))
 $(EXETARGET): $(OBJECTS) $(RESOURCES) $(MESSAGES) tools/linktrace-to-depfile.pl
 	$(VQ)echo "    LINK: $(EXETARGET)"
 ifneq ($(TARGET),riscos)
-	$(CC) -o $(EXETARGET) $(OBJECTS) $(LDFLAGS) -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft > $(DEPROOT)/link-raw.d
+	$(file >$(OBJROOT)/link-objects.rsp,$(OBJECTS))
+	$(CC) -o $(EXETARGET) @$(OBJROOT)/link-objects.rsp $(LDFLAGS) -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft > $(DEPROOT)/link-raw.d
 else
 	@# RISC OS targets are a bit special: we need to convert ELF -> AIF
   ifeq ($(SUBTARGET),-aof)

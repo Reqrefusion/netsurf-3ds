@@ -35,7 +35,7 @@ static char *genb_fpath_tmp(const char *fname)
         char *fpath;
         int fpathl;
 
-        fpathl = strlen(options->outdirname) + strlen(fname) + 3;
+        fpathl = strlen(options->outdirname) + strlen(fname) + 32;
         fpath = malloc(fpathl);
         snprintf(fpath, fpathl, "%s/%s.%d", options->outdirname, fname, getpid());
 
