@@ -13,52 +13,41 @@ testament $(OBJROOT)/testament.h:
 	$(Q)$(PERL) tools/git-testament.pl $(CURDIR) $(OBJROOT)/testament.h
 
 
-# lib png build compiler flags
-ifeq ($(HOST),OpenBSD)
-    BUILD_LIBPNG_CFLAGS += $(shell $(PKG_CONFIG) --cflags libpng)
-    BUILD_LIBPNG_LDFLAGS += $(shell $(PKG_CONFIG) --libs libpng)
-else
-  ifeq ($(HOST),FreeBSD)
-      BUILD_LIBPNG_CFLAGS += $(shell $(PKG_CONFIG) --cflags libpng)
-      BUILD_LIBPNG_LDFLAGS += $(shell $(PKG_CONFIG) --libs libpng)
-  else
-      BUILD_LIBPNG_CFLAGS +=
-      BUILD_LIBPNG_LDFLAGS += -lpng
-  endif
+# libpng is needed by the image conversion tool.  Prefer pkg-config but
+# fall back to the traditional -lpng flag on systems without it.
+BUILD_LIBPNG_CFLAGS ?= $(shell $(PKG_CONFIG) --cflags libpng 2>/dev/null)
+BUILD_LIBPNG_LDFLAGS ?= $(shell $(PKG_CONFIG) --libs libpng 2>/dev/null)
+ifeq ($(strip $(BUILD_LIBPNG_LDFLAGS)),)
+  BUILD_LIBPNG_LDFLAGS := -lpng
 endif
 
 
-# Build tool to convert file to comiled data
+# Build tool to convert file to compiled data
 #
 $(TOOLROOT)/xxd: tools/xxd.c $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
-	$(Q)cp ../tools/xxd $(TOOLROOT)/xxd
-# $(Q)$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $<
-# $(BUILD_LDFLAGS)
+	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $< $(BUILD_LDFLAGS)
 
 
 # Build tool to filter messages
 #
 $(TOOLROOT)/split-messages: tools/split-messages.c $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
-	$(Q)cp ../tools/split-messages $(TOOLROOT)/split-messages
-#$(BUILD_CC) $(BUILD_CFLAGS) -I. -o $@ $<  -L$(DEVKITPRO)/libctru/lib -L$(DEVKITPRO)/portlibs/3ds/lib -lz
-# $(BUILD_LDFLAGS)
+	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -I. -o $@ $< -lz $(BUILD_LDFLAGS)
 
 
 # Build tool to convert image bitmaps to source code.
 #
 $(TOOLROOT)/convert_image: tools/convert_image.c $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
-	$(Q)cp ../tools/convert_image $(TOOLROOT)/convert_image
-#$(BUILD_CC) $(BUILD_CFLAGS) $(BUILD_LIBPNG_CFLAGS) -o $@ $<  -L$(DEVKITPRO)/libctru/lib -L$(DEVKITPRO)/portlibs/3ds/lib $(BUILD_LIBPNG_LDFLAGS)
-# $(BUILD_LDFLAGS)
+	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) $(BUILD_LIBPNG_CFLAGS) -o $@ $< $(BUILD_LIBPNG_LDFLAGS) $(BUILD_LDFLAGS)
 
-# Build too to perform font conversion
+
+# Build tool to perform font conversion
+#
 $(TOOLROOT)/convert_font: tools/convert_font.c $(TOOLROOT)/created
 	$(VQ)echo "BUILD CC: $@"
-	$(Q)cp ../tools/convert_font $(TOOLROOT)/convert_font
-#$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $< -L$(DEVKITPRO)/libctru/lib -L$(DEVKITPRO)/portlibs/3ds/lib
+	$(Q)$(BUILD_CC) $(BUILD_CFLAGS) -o $@ $< $(BUILD_LDFLAGS)
 
 # idna
 #

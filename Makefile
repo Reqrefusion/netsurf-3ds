@@ -20,7 +20,10 @@
 
 # PATH := $(DEVKITARM)/bin:$(PATH)
 
-CC := $(DEVKITARM)/bin/arm-none-eabi-gcc 
+# Use the compiler from PATH when DEVKITARM is not configured.
+ifeq ($(origin CC),default)
+  CC := $(if $(DEVKITARM),$(DEVKITARM)/bin/arm-none-eabi-gcc,arm-none-eabi-gcc)
+endif
 
 # Component settings
 COMPONENT := netsurf-all
@@ -48,7 +51,8 @@ NSLIB_RO_TARG := librufl libpencil
 # Build Environment
 export TARGET ?= framebuffer
 TMP_PREFIX := $(CURDIR)/inst-$(TARGET)
-export PKG_CONFIG_PATH := $(TMP_PREFIX)/lib/pkgconfig:$(PKG_CONFIG_PATH)
+SDL3DS_PKGCONFIG ?= $(DEVKITPRO)/portlibs/3ds/lib/pkgconfig
+export PKG_CONFIG_PATH := $(TMP_PREFIX)/lib/pkgconfig:$(SDL3DS_PKGCONFIG):$(PKG_CONFIG_PATH)
 export PATH := $(PATH):$(TMP_PREFIX)/bin/
 TMP_NSSHARED := $(CURDIR)/buildsystem
 
@@ -56,6 +60,16 @@ TMP_NSSHARED := $(CURDIR)/buildsystem
 BUILD ?= $(shell $(CC) -dumpmachine)
 # The host we are targetting
 HOST ?= $(BUILD)
+
+ifneq ($(DEVKITPRO),)
+  export DEVKITPRO
+endif
+ifneq ($(DEVKITARM),)
+  export DEVKITARM
+endif
+ifneq ($(SDL3DS_PKGCONFIG),)
+  export SDL3DS_PKGCONFIG
+endif
 
 # build verbosity. 
 # NetSurf uses the kernel style quiet Q variable but we also need to cope with thr GNU V=1 style

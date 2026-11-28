@@ -132,10 +132,10 @@ NETSURF_USE_SANITIZERS := NO
 NETSURF_RECOVER_SANITIZERS := YES
 
 # Initial CFLAGS. Optimisation level etc. tend to be target specific.
-CFLAGS := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+CFLAGS := -D__3DS__ -D_3DS -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
 # Initial CXXFLAGS. Optimisation level etc. tend to be target specific.
-CXXFLAGS :=
+CXXFLAGS := -D__3DS__ -D_3DS -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
 # Default installation/execution prefix
 PREFIX ?= /usr/local

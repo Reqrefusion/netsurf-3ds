@@ -3,17 +3,16 @@
 ## tool setup for the framebuffer target
 ##
 
-ifeq ($(origin GCCSDK_INSTALL_ENV),undefined)
-  PKG_CONFIG := PKG_CONFIG_LIBDIR="/home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/lib/pkgconfig:$(DEVKITPRO)/portlibs/3ds/lib/pkgconfig" pkg-config
-else
-  PKG_CONFIG := PKG_CONFIG_LIBDIR="$(GCCSDK_INSTALL_ENV)/lib/pkgconfig" pkg-config                
-endif
+# 3ds-sdl may be installed in a custom prefix.  Point SDL3DS_PKGCONFIG at
+# its lib/pkgconfig directory when it is not part of the devkitPro portlibs.
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+SDL3DS_PKGCONFIG ?= $(DEVKITPRO)/portlibs/3ds/lib/pkgconfig
 
-$(info SDK ENV $(GCCSDK_INSTALL_ENV))
+PKG_CONFIG ?= pkg-config
+PKG_CONFIG := PKG_CONFIG_PATH="$(SDL3DS_PKGCONFIG):$(DEVKITPRO)/portlibs/3ds/lib/pkgconfig:$(PKG_CONFIG_PATH)" $(PKG_CONFIG)
 
-## ifneq ($(origin GCCSDK_INSTALL_CROSSBIN),undefined)
-##   CC := $(wildcard $(GCCSDK_INSTALL_CROSSBIN)/*gcc)
-##   CXX := $(wildcard $(GCCSDK_INSTALL_CROSSBIN)/*g++)
-## endif
-
-CC := $(DEVKITARM)/bin/arm-none-eabi-gcc 
+# Use the compiler from DEVKITARM; set DEVKITARM= to use arm-none-eabi-gcc
+# from PATH instead.
+CC := $(if $(DEVKITARM),$(DEVKITARM)/bin/arm-none-eabi-gcc,arm-none-eabi-gcc)
+CXX := $(if $(DEVKITARM),$(DEVKITARM)/bin/arm-none-eabi-g++,arm-none-eabi-g++)

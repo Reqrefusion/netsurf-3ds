@@ -52,9 +52,11 @@ NetSurf is a long way off from a Google Chrome replacement, and (given the proce
 
 # Building 
 
-Building only works in Linux at the moment.
+Building requires a POSIX-like environment: Linux, or an MSYS2 shell on Windows. Native `cmd`/PowerShell builds are not supported.
 
-To build, ensure you have the DevKitARM toolchain installed with libctru, citro2d, citro3d, etc. You will also need the following libraries:
+You need the DevKitARM toolchain with libctru, citro2d, citro3d, etc. The build also compiles small host tools (`convert_image`, `convert_font`, `split-messages`, `xxd`), so the build machine needs a host C compiler (`cc` or `gcc`), `make`, `perl`, zlib and libpng development files. If libpng is installed in a non-standard prefix, make sure `pkg-config` can find it, or set `BUILD_LIBPNG_CFLAGS`/`BUILD_LIBPNG_LDFLAGS`.
+
+You will also need the following 3DS libraries:
 
 - 3ds-sdl
 - 3ds-mbedtls
@@ -64,11 +66,13 @@ To build, ensure you have the DevKitARM toolchain installed with libctru, citro2
 - 3ds-libiconv
 - 3ds-freetype (for future font support)
 
+If 3ds-sdl is installed outside `$(DEVKITPRO)/portlibs/3ds`, point `SDL3DS_PKGCONFIG` at the directory containing its `sdl.pc` (normally `<prefix>/lib/pkgconfig`).
+
 You will also need `makerom` ([link](https://github.com/3DSGuy/Project_CTR/releases)) in your `PATH` in order to build with CIA support. Set the variable `NOCIA` to prevent CIAs from being built. `3dsxtool` (required for building the 3dsx version) should be included with the 3DS build environment.
 
-Ensure your environment has the `DEVKITARM` and `DEVKITPRO` variables set, and that DevKitARM's `bin` directory is in your `PATH` (you can probably do all of these things using a command like `source /etc/profile.d/devkit-env.sh`). 
+Ensure your environment has the `DEVKITARM` and `DEVKITPRO` variables set, and that DevKitARM's `bin` directory is in your `PATH` (you can probably do all of these things using a command like `source /etc/profile.d/devkit-env.sh`). In MSYS2, use POSIX-style paths such as `/c/devkitPro` and `/c/devkitPro/devkitARM`; do not use backslash-separated Windows paths in Make variables.
 
-You should then be able to build NetSurf using the `make` command in the resository root. Use `make NOCIA=1` to prevent CIAs from being generated. Using multiple jobs (`-j <number of cpu cores>`) is reccomended to speed up compilation.
+You should then be able to build NetSurf using the `make` command in the repository root. Use `make NOCIA=1` to prevent CIAs from being generated. Using multiple jobs (`-j <number of cpu cores>`) is recommended to speed up compilation.
 
 ## Special thanks
 

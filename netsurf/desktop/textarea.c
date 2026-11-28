@@ -25,7 +25,10 @@
 
 #include <stdint.h>
 #include <string.h>
+
+#ifdef __3DS__
 #include <3ds.h>
+#endif
 
 #include "utils/log.h"
 #include "utils/utf8.h"
@@ -3124,7 +3127,7 @@ textarea_mouse_status textarea_mouse_action(struct textarea *ta,
 
 		//SWKBD TEST HERE
 
-		// #ifdef __3DS__
+#ifdef __3DS__
 
 		static SwkbdState swkbd;
 		static char mybuf[1000];
@@ -3160,7 +3163,7 @@ textarea_mouse_status textarea_mouse_action(struct textarea *ta,
 			// rdw_msg.data.redraw = r;
 			// ta->callback(ta->data, &rdw_msg);
 		}
-// #endif
+#endif
 
 	} else if (mouse & BROWSER_MOUSE_PRESS_2) {
 		b_off = textarea_get_b_off_xy(ta, x, y, true);

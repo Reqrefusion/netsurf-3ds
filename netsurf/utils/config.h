@@ -21,7 +21,7 @@
 
 #include <stddef.h>
 
-#define __3DS__
+/* __3DS__ is supplied by the 3DS build flags; see Makefile.defaults. */
 
 #if defined(__NetBSD__)
 #include <sys/param.h>

@@ -10,6 +10,10 @@ COMPONENT_VERSION := 0.2.2
 # Default to a static library
 COMPONENT_TYPE ?= lib-static
 
+# devkitPro locations; override these for a custom installation.
+DEVKITPRO ?= /opt/devkitpro
+DEVKITARM ?= $(DEVKITPRO)/devkitARM
+
 # Setup the tooling
 PREFIX ?= /opt/netsurf
 NSSHARED ?= $(PREFIX)/share/netsurf-buildsystem
@@ -31,22 +35,11 @@ endif
 
 CFLAGS := -D_BSD_SOURCE -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200112L \
 	-I$(CURDIR)/include/ -I$(CURDIR)/src \
-	-I/opt/devkitpro/portlibs/3ds/include \
-	-I/opt/devkitpro/libctru/include \
-  -I/opt/devkitpro/devkitARM/arm-none-eabi/include/ \
-  -D__3DS__ -D_3DS -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft\
+	-I$(DEVKITPRO)/portlibs/3ds/include \
+	-I$(DEVKITPRO)/libctru/include \
+	-I$(DEVKITARM)/arm-none-eabi/include/ \
+	-D__3DS__ -D_3DS -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft \
 	$(WARNFLAGS) $(CFLAGS)
-  # -I/home/coderman64/Projects/3ds/netsurf3ds/c3d140/include \
-  # -I/home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/include \
-  # -I/opt/devkitpro/devkitARM/arm-none-eabi/include/machine/ \
-
-# CFLAGS += $(shell /home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/bin/sdl-config --cflags)
-# CFLAGS += -L/home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/lib \
-#     -L/opt/devkitpro/portlibs/3ds/lib/ \
-#     -L/opt/devkitpro/portlibs/3ds \
-# 	  -L/opt/devkitpro/libctru/lib \
-#     -lctru -lSDL -lcitro3d -lm
-#$(shell /home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/bin/sdl-config --libs)
 
 # Cope with gcc 2
 ifneq ($(GCCVER),2)
@@ -67,11 +60,6 @@ NSFB_VNC_AVAILABLE = no
 NSFB_SDL_AVAILABLE = yes
 NSFB_XCB_AVAILABLE = no
 NSFB_WLD_AVAILABLE = no
-
-# CFLAGS += $(shell /home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/bin/sdl-config --cflags)
-# CFLAGS += $(shell /home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/bin/sdl-config --cflags)
-# LDFLAGS += $(shell /home/coderman64/Projects/3ds/netsurf3ds/sdl3ds/bin/sdl-config --libs)
-
 
 # Flags and setup for each support library
 ifeq ($(NSFB_SDL_AVAILABLE),yes)
