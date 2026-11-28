@@ -58,6 +58,9 @@
 #include "framebuffer/clipboard.h"
 #include "framebuffer/fetch.h"
 #include "framebuffer/bitmap.h"
+#include <dom/dom.h>
+#include "content/handlers/html/box.h"
+#include "content/handlers/html/html_save.h"
 #include "framebuffer/local_history.h"
 #include "3ds.h"
 #ifdef __3DS__
@@ -563,6 +566,39 @@ fb_redraw(fbtk_widget_t *widget,
 	bwidget->redraw_required = false;
 }
 
+/* Draw the blue selection rectangle around the D-pad selected link. */
+static void
+fb_link_draw(struct gui_window *gw, fbtk_widget_t *widget)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+	nsfb_t *nsfb = fbtk_get_nsfb(widget);
+	nsfb_bbox_t rect;
+
+	if ((!gw->link_selected) || (bwidget == NULL) || (nsfb == NULL)) {
+		return;
+	}
+
+	rect.x0 = gw->link_x - bwidget->scrollx - 2;
+	rect.y0 = gw->link_y - bwidget->scrolly - 2;
+	rect.x1 = gw->link_x + gw->link_w - bwidget->scrollx + 2;
+	rect.y1 = gw->link_y + gw->link_h - bwidget->scrolly + 2;
+
+	if ((rect.x1 < 0) || (rect.y1 < 0) ||
+	    (rect.x0 > fbtk_get_width(widget)) ||
+	    (rect.y0 > fbtk_get_height(widget))) {
+		return;
+	}
+
+	{
+		nsfb_bbox_t clip;
+		if (fbtk_get_bbox(widget, &clip)) {
+			nsfb_plot_set_clip(nsfb, &clip);
+		}
+	}
+	nsfb_plot_rectangle(nsfb, &rect, 2, 0xFFFF6600, false, false);
+	nsfb_update(nsfb, &rect);
+}
+
 static int
 fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -589,6 +625,7 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		bwidget->redraw_box.y1 = fbtk_get_height(widget);
 		fb_redraw(widget, bwidget, gw->bw);
 	}
+	fb_link_draw(gw, widget);
 	return 0;
 }
 
@@ -979,6 +1016,8 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 /* called back when movement in browser window */
+static void fb_browser_force_redraw(struct gui_window *gw);
+
 static int
 fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -1010,6 +1049,7 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		if (dx != 0) {
 			widget_scroll_x(gw, dx, false);
 		}
+		fb_browser_force_redraw(gw);
 		gui_drag.last_x = x;
 		gui_drag.last_y = y;
 		return 0;
@@ -1030,6 +1070,149 @@ fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+
+#define FB_MAX_LINKS 256
+
+struct fb_link {
+	int x;
+	int y;
+	int w;
+	int h;
+	struct nsurl *href;
+};
+
+static int
+fb_collect_links(struct box *box, int ox, int oy,
+		struct fb_link *links, int max)
+{
+	struct box *child;
+	int count = 0;
+
+	if ((box == NULL) || (max <= 0)) {
+		return 0;
+	}
+
+	if ((box->href != NULL) && (box->width > 0) && (box->height > 0)) {
+		links[count].x = ox + box->x;
+		links[count].y = oy + box->y;
+		links[count].w = box->width;
+		links[count].h = box->height;
+		links[count].href = box->href;
+		count++;
+	}
+
+	for (child = box->children; child != NULL; child = child->next) {
+		count += fb_collect_links(child, ox + box->x, oy + box->y,
+				links + count, max - count);
+		if (count >= max) {
+			break;
+		}
+	}
+
+	return count;
+}
+
+static void
+fb_browser_force_redraw(struct gui_window *gw)
+{
+	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+	if (bwidget == NULL) {
+		return;
+	}
+
+	/* Commit any queued pan and repaint the whole viewport. Panning
+	 * with a blit can leave stale rows on the dual-screen surface.
+	 */
+	if (bwidget->pan_required) {
+		bwidget->scrolly += bwidget->pany;
+		bwidget->scrollx += bwidget->panx;
+		bwidget->pany = 0;
+		bwidget->panx = 0;
+		bwidget->pan_required = false;
+	}
+
+	bwidget->redraw_required = true;
+	bwidget->redraw_box.x0 = 0;
+	bwidget->redraw_box.y0 = 0;
+	bwidget->redraw_box.x1 = fbtk_get_width(gw->browser);
+	bwidget->redraw_box.y1 = fbtk_get_height(gw->browser);
+	fbtk_request_redraw(gw->browser);
+}
+
+static void
+fb_browser_redraw_later(void *pw)
+{
+	fb_browser_force_redraw((struct gui_window *)pw);
+}
+
+static void
+fb_link_next(struct gui_window *gw, int direction)
+{
+	struct box *tree;
+	struct fb_link links[FB_MAX_LINKS];
+	struct browser_widget_s *bwidget;
+	int count;
+	int height;
+
+	tree = html_get_box_tree(browser_window_get_content(gw->bw));
+	count = fb_collect_links(tree, 0, 0, links, FB_MAX_LINKS);
+	if (count == 0) {
+		gw->link_selected = false;
+		fbtk_request_redraw(gw->browser);
+		return;
+	}
+
+	if (gw->link_index < 0) {
+		gw->link_index = (direction > 0) ? 0 : (count - 1);
+	} else {
+		gw->link_index = (gw->link_index + direction + count) % count;
+	}
+
+	gw->link_x = links[gw->link_index].x;
+	gw->link_y = links[gw->link_index].y;
+	gw->link_w = links[gw->link_index].w;
+	gw->link_h = links[gw->link_index].h;
+	gw->link_selected = true;
+
+	bwidget = fbtk_get_userpw(gw->browser);
+	height = fbtk_get_height(gw->browser);
+	if (bwidget != NULL) {
+		if (gw->link_y < bwidget->scrolly) {
+			widget_scroll_y(gw,
+					gw->link_y - bwidget->scrolly - 8,
+					false);
+		} else if ((gw->link_y + gw->link_h) >
+			   (bwidget->scrolly + height - 44)) {
+			widget_scroll_y(gw,
+					(gw->link_y + gw->link_h) -
+					(bwidget->scrolly + height - 44),
+					false);
+		}
+	}
+
+	fb_browser_force_redraw(gw);
+}
+
+static void
+fb_link_activate(struct gui_window *gw)
+{
+	struct box *tree;
+	struct fb_link links[FB_MAX_LINKS];
+	int count;
+
+	tree = html_get_box_tree(browser_window_get_content(gw->bw));
+	count = fb_collect_links(tree, 0, 0, links, FB_MAX_LINKS);
+	if ((gw->link_index >= 0) && (gw->link_index < count)) {
+		browser_window_navigate(gw->bw, links[gw->link_index].href,
+				NULL, BW_NAVIGATE_HISTORY,
+				NULL, NULL, NULL);
+		framebuffer_schedule(150, fb_browser_redraw_later, gw);
+		framebuffer_schedule(500, fb_browser_redraw_later, gw);
+	}
+	gw->link_selected = false;
+	gw->link_index = -1;
+	fbtk_request_redraw(gw->browser);
+}
 
 static int
 fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
@@ -1063,63 +1246,14 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 
 		case NSFB_KEY_RIGHT:
-			if (modifier & FBTK_MOD_RCTRL ||
-					modifier & FBTK_MOD_LCTRL) {
-				/* CTRL held */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_LINE_END) == false)
-					widget_scroll_x(gw, INT_MAX, true);
-
-			} else if (modifier & FBTK_MOD_RSHIFT ||
-					modifier & FBTK_MOD_LSHIFT) {
-				/* SHIFT held */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_WORD_RIGHT) == false)
-					widget_scroll_x(gw, fbtk_get_width(
-						gw->browser), false);
-
-			} else {
-				/* no modifier */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_RIGHT) == false)
-					widget_scroll_x(gw, 100, false);
-			}
+		case NSFB_KEY_DOWN:
+			/* Control Pad moves the 3DS link selection. */
+			fb_link_next(gw, 1);
 			break;
 
 		case NSFB_KEY_LEFT:
-			if (modifier & FBTK_MOD_RCTRL ||
-					modifier & FBTK_MOD_LCTRL) {
-				/* CTRL held */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_LINE_START) == false)
-					widget_scroll_x(gw, 0, true);
-
-			} else if (modifier & FBTK_MOD_RSHIFT ||
-					modifier & FBTK_MOD_LSHIFT) {
-				/* SHIFT held */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_WORD_LEFT) == false)
-					widget_scroll_x(gw, -fbtk_get_width(
-						gw->browser), false);
-
-			} else {
-				/* no modifier */
-				if (browser_window_key_press(gw->bw,
-						NS_KEY_LEFT) == false)
-					widget_scroll_x(gw, -100, false);
-			}
-			break;
-
 		case NSFB_KEY_UP:
-			if (browser_window_key_press(gw->bw,
-					NS_KEY_UP) == false)
-				widget_scroll_y(gw, -100, false);
-			break;
-
-		case NSFB_KEY_DOWN:
-			if (browser_window_key_press(gw->bw,
-					NS_KEY_DOWN) == false)
-				widget_scroll_y(gw, 100, false);
+			fb_link_next(gw, -1);
 			break;
 
 		case NSFB_KEY_MINUS:
@@ -1157,18 +1291,22 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 		case NSFB_KEY_SCROLL_UP:
 			widget_scroll_y(gw, -48, false);
+			fb_browser_force_redraw(gw);
 			break;
 
 		case NSFB_KEY_SCROLL_DOWN:
 			widget_scroll_y(gw, 48, false);
+			fb_browser_force_redraw(gw);
 			break;
 
 		case NSFB_KEY_SCROLL_LEFT:
 			widget_scroll_x(gw, -48, false);
+			fb_browser_force_redraw(gw);
 			break;
 
 		case NSFB_KEY_SCROLL_RIGHT:
 			widget_scroll_x(gw, 48, false);
+			fb_browser_force_redraw(gw);
 			break;
 
 		case NSFB_KEY_BROWSER_BACK:
@@ -1192,7 +1330,11 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 
 		case NSFB_KEY_RETURN:
-			browser_window_key_press(gw->bw, NS_KEY_CR);
+			if (gw->link_selected) {
+				fb_link_activate(gw);
+			} else {
+				browser_window_key_press(gw->bw, NS_KEY_CR);
+			}
 			break;
 
 		case NSFB_KEY_RSHIFT:
@@ -3431,6 +3573,8 @@ gui_window_create(struct browser_window *bw,
 	if (gw == NULL)
 		return NULL;
 
+	gw->link_index = -1;
+
 	/* associate the gui window with the underlying browser window
 	 */
 	gw->bw = bw;
@@ -3606,6 +3750,8 @@ gui_window_set_url(struct gui_window *g, nsurl *url)
 {
 	const char *address = nsurl_access(url);
 
+	g->link_selected = false;
+	g->link_index = -1;
 	fbtk_set_text(g->url, address);
 #ifdef __3DS__
 	if ((!g->menu_visible) && (g->menu_url != NULL)) {

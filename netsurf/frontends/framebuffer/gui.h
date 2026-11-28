@@ -78,6 +78,12 @@ struct gui_window {
 	struct fbtk_widget_s *search_engine_button;
 	bool menu_visible;
 	bool overlay_visible;
+	bool link_selected;
+	int link_index;
+	int link_x;
+	int link_y;
+	int link_w;
+	int link_h;
 
 	int throbber_index;
 

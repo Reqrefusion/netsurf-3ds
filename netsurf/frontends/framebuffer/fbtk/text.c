@@ -18,9 +18,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "3ds/applets/swkbd.h"
-#include "nslog/nslog.h"
-#include <3ds.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -515,33 +512,11 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_request_redraw(widget); // FB_TEXTWIDGET
 
 #ifdef __3DS__
-	if(cbi->event->type == NSFB_EVENT_KEY_UP){
-
-		static SwkbdState swkbd;
-		static char mybuf[1000];
-		static SwkbdStatusData swkbdStatus;
-		static SwkbdLearningData swkbdLearning;
-		SwkbdButton button = SWKBD_BUTTON_NONE;
-
-		swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, -1);
-		swkbdSetInitialText(&swkbd, widget->u.text.text);
-		swkbdSetHintText(&swkbd, "Enter web address here");
-		swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT, "Cancel", false);
-		// swkbdSetButton(&swkbd, SWKBD_BUTTON_MIDDLE, "~Middle~", true);
-		swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, "Go!", true);
-		static bool reload = false;
-		swkbdSetStatusData(&swkbd, &swkbdStatus, reload, true);
-		swkbdSetLearningData(&swkbd, &swkbdLearning, reload, true);
-		reload = true;
-		button = swkbdInputText(&swkbd, mybuf, sizeof(mybuf));
-
-		if(button == SWKBD_BUTTON_RIGHT){
-			NSLOG(netsurf,INFO, "TEXT ENTRY RESULT: %d %s", button,mybuf);
-			widget->u.text.text = strdup(mybuf);
-			widget->u.text.len = strlen(mybuf);
-			widget->u.text.idx = widget->u.text.len;
-			widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
-		}
+	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
+		/* Use the in-tree keyboard: it works on hardware and in
+		 * emulators that do not provide the system swkbd title.
+		 */
+		map_osk();
 	}
 #endif
 
