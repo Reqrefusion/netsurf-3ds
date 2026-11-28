@@ -764,7 +764,15 @@ framebuffer_finalise(void)
 bool
 framebuffer_set_cursor(struct fbtk_bitmap *bm)
 {
+#ifdef __3DS__
+    static const nsfb_colour_t transparent;
+
+    /* Track stylus coordinates without drawing a desktop mouse pointer. */
+    (void)bm;
+    return nsfb_cursor_set(nsfb, &transparent, 1, 1, 1, 0, 0);
+#else
     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
+#endif
 }
 
 nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb)

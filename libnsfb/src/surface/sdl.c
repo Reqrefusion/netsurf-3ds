@@ -33,7 +33,7 @@
 /* Draw the upper half of the surface on the top screen and the lower
  * half on the bottom screen.
  */
-#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_DUALSCR | SDL_FITWIDTH)
+#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_DUALSCR)
 #else
 #define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_RESIZABLE)
 #endif
@@ -369,38 +369,31 @@ enum nsfb_key_code_e sdl_nsfb_map[] = {
 #define max(a,b) (((a) > (b)) ? (a) : (b))
 
 
-Uint32 last_update = 0;
-nsfb_bbox_t updaterect = {-1,-1,-1,-1};
+/* Queue widget damage without presenting a half-painted frame. */
+static nsfb_bbox_t update_rect = { -1, 0, 0, 0 };
 
-void SDL_ShouldUpdate(SDL_Surface* sdl_screen,Sint32 x, Sint32 y, Uint32 w, Uint32 h){
+static void queue_update(Sint32 x, Sint32 y, Uint32 w, Uint32 h)
+{
+    nsfb_bbox_t box = { x, y, x + (Sint32)w, y + (Sint32)h };
 
-    if(updaterect.x0 == -1){
-        updaterect.x0 = x;
-        updaterect.x1 = x+w;
-        updaterect.y0 = y;
-        updaterect.y1 = y+h;
-    }
-
-    updaterect.x0 = min(updaterect.x0,x);
-    updaterect.y0 = min(updaterect.y0,y);
-    updaterect.x1 = max(updaterect.x1,(Sint32)(x+w));
-    updaterect.y1 = max(updaterect.y1,(Sint32)(y+h));
-
-    if(SDL_GetTicks()-last_update < 16){
-        SDL_Delay(max(16-(SDL_GetTicks()-last_update),0));
-    }
-
-    if(updaterect.x0 != -1 && (SDL_GetTicks()-last_update > 16 || SDL_GetTicks() < last_update)){
-        SDL_UpdateRect(sdl_screen,
-                    updaterect.x0,
-                    updaterect.y0,
-                    updaterect.x1 - updaterect.x0,
-                    updaterect.y1 - updaterect.y0);
-        updaterect.x0 = -1;
-        last_update = SDL_GetTicks();
-    }
+    if (w == 0 || h == 0)
+        return;
+    if (update_rect.x0 < 0)
+        update_rect = box;
+    else
+        nsfb_plot_add_rect(&update_rect, &box, &update_rect);
 }
 
+static void flush_updates(SDL_Surface *screen, bool full)
+{
+    if (full)
+        SDL_UpdateRect(screen, 0, 0, 0, 0);
+    else if (update_rect.x0 >= 0)
+        SDL_UpdateRect(screen, update_rect.x0, update_rect.y0,
+                       update_rect.x1 - update_rect.x0,
+                       update_rect.y1 - update_rect.y0);
+    update_rect.x0 = -1;
+}
 
 static void
 set_palette(nsfb_t *nsfb)
@@ -461,7 +454,7 @@ sdlcopy(nsfb_t *nsfb, nsfb_bbox_t *srcbox, nsfb_bbox_t *dstbox)
     }
 
 
-    SDL_ShouldUpdate(sdl_screen, dst.x, dst.y, dst.w, dst.h);
+    queue_update(dst.x, dst.y, dst.w, dst.h);
     // SDL_UpdateRect(sdl_screen, dst.x, dst.y, dst.w, dst.h);
 
     return true;
@@ -633,33 +626,9 @@ static uint32_t wakeeventtimer(uint32_t ival, void *param)
     return 0;
 }
 
-static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
+static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
 {
-    int got_event;
-    SDL_Event sdlevent;
-
-    nsfb = nsfb; /* unused */
-    
-    if (timeout == 0) {
-        SDL_Delay(0);
-        got_event = SDL_PollEvent(&sdlevent);
-    } else {
-        if (timeout > 0) {
-            /* setup wake timer to ensure the wait event below exits no later
-             * than when the timeout has occoured.
-             */
-            SDL_TimerID tid;
-            tid = SDL_AddTimer(timeout, wakeeventtimer, NULL);
-            got_event = SDL_WaitEvent(&sdlevent);
-            if ((got_event == 0) || (sdlevent.type != SDL_USEREVENT)) {
-                SDL_RemoveTimer(tid);
-            }
-        } else {
-	    got_event = SDL_WaitEvent(&sdlevent);
-        }
-    }
-
-    u32 k = hidKeysDown();
+    u32 k = *pressed;
     u32 held = hidKeysHeld();
     static u64 repeat_last = 0;
     u64 now = osGetTime();
@@ -671,6 +640,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     /* START and SELECT open the browser menu. */
     if (k & (KEY_START | KEY_SELECT)) {
+        *pressed &= ~(KEY_START | KEY_SELECT);
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_BROWSER_MENU;
         return true;
@@ -678,25 +648,29 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     /* X/Y zoom, as on the 3DS Internet Browser. */
     if (k & KEY_X) {
-        event->type = NSFB_EVENT_KEY_DOWN;
-        event->value.keycode = NSFB_KEY_ZOOM_OUT;
-        return true;
-    }
-
-    if (k & KEY_Y) {
+        *pressed &= ~KEY_X;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_ZOOM_IN;
         return true;
     }
 
+    if (k & KEY_Y) {
+        *pressed &= ~KEY_Y;
+        event->type = NSFB_EVENT_KEY_DOWN;
+        event->value.keycode = NSFB_KEY_ZOOM_OUT;
+        return true;
+    }
+
     /* A activates the focused link, B goes back. */
     if (k & KEY_A) {
+        *pressed &= ~KEY_A;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_RETURN;
         return true;
     }
 
     if (k & KEY_B) {
+        *pressed &= ~KEY_B;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_BROWSER_BACK;
         return true;
@@ -704,12 +678,14 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     /* Shoulder buttons navigate through history. */
     if (k & KEY_L) {
+        *pressed &= ~KEY_L;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_BROWSER_BACK;
         return true;
     }
 
     if (k & KEY_R) {
+        *pressed &= ~KEY_R;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_BROWSER_FORWARD;
         return true;
@@ -717,6 +693,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 
     /* D-pad moves between links and scrolls the page. */
     if (k & KEY_DUP) {
+        *pressed &= ~KEY_DUP;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_UP;
         repeat_last = now;
@@ -724,6 +701,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     }
 
     if (k & KEY_DDOWN) {
+        *pressed &= ~KEY_DDOWN;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_DOWN;
         repeat_last = now;
@@ -731,6 +709,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     }
 
     if (k & KEY_DLEFT) {
+        *pressed &= ~KEY_DLEFT;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_LEFT;
         repeat_last = now;
@@ -738,6 +717,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     }
 
     if (k & KEY_DRIGHT) {
+        *pressed &= ~KEY_DRIGHT;
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_RIGHT;
         repeat_last = now;
@@ -774,13 +754,13 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         hidCircleRead(&circle);
         if (circle.dy > 40) {
             event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_DOWN;
+            event->value.keycode = NSFB_KEY_SCROLL_UP;
             repeat_last = now;
             return true;
         }
         if (circle.dy < -40) {
             event->type = NSFB_EVENT_KEY_DOWN;
-            event->value.keycode = NSFB_KEY_SCROLL_UP;
+            event->value.keycode = NSFB_KEY_SCROLL_DOWN;
             repeat_last = now;
             return true;
         }
@@ -798,10 +778,43 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         }
     }
 
-    /* Do nothing if there was no event */
-    if (got_event == 0) {
-        return false;
+    return false;
+}
+
+static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
+{
+    int got_event;
+    SDL_Event sdlevent;
+
+    flush_updates(nsfb->surface_priv, false);
+
+    if (timeout == 0) {
+        SDL_Delay(0);
+        got_event = SDL_PollEvent(&sdlevent);
+    } else {
+        if (timeout > 0) {
+            /* setup wake timer to ensure the wait event below exits no later
+             * than when the timeout has occoured.
+             */
+            SDL_TimerID tid;
+            tid = SDL_AddTimer(timeout, wakeeventtimer, NULL);
+            got_event = SDL_WaitEvent(&sdlevent);
+            if ((got_event == 0) || (sdlevent.type != SDL_USEREVENT)) {
+                SDL_RemoveTimer(tid);
+            }
+        } else {
+	    got_event = SDL_WaitEvent(&sdlevent);
+        }
     }
+
+    static u32 pressed;
+    const u32 browser_keys = KEY_START | KEY_SELECT | KEY_X | KEY_Y |
+            KEY_A | KEY_B | KEY_L | KEY_R | KEY_DUP | KEY_DDOWN |
+            KEY_DLEFT | KEY_DRIGHT;
+
+    pressed |= hidKeysDown() & browser_keys;
+    if (got_event == 0)
+        return sdl_3ds_controls(event, &pressed);
 
     event->type = NSFB_EVENT_NONE;
 
@@ -874,18 +887,6 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
 	event->type = NSFB_EVENT_MOVE_ABSOLUTE;
 	event->value.vector.x = sdlevent.motion.x;
 	event->value.vector.y = sdlevent.motion.y;
-#ifdef __3DS__
-	/* The SDL 3DS touch layer still reports the lower screen as if
-	 * it were the old centred 320-pixel area. The framebuffer is
-	 * 400 pixels wide and SDL_FITWIDTH scales it to 320, so undo
-	 * that offset and scale the touch position.
-	 */
-	if (event->value.vector.y >= 240) {
-		event->value.vector.x =
-			((event->value.vector.x - 39) * 5) / 4;
-		event->value.vector.y += 2;
-	}
-#endif
 	event->value.vector.z = 0;
 	break;
 
@@ -925,7 +926,6 @@ static int sdl_claim(nsfb_t *nsfb, nsfb_bbox_t *box)
 static int
 sdl_cursor(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
 {
-    SDL_Surface *sdl_screen = nsfb->surface_priv;
     nsfb_bbox_t redraw;
     nsfb_bbox_t fbarea;
 
@@ -949,8 +949,7 @@ sdl_cursor(nsfb_t *nsfb, struct nsfb_cursor_s *cursor)
         nsfb_cursor_clear(nsfb, cursor);
 
         nsfb_cursor_plot(nsfb, cursor);
-        SDL_ShouldUpdate(sdl_screen,
-                    redraw.x0,
+        queue_update(redraw.x0,
                     redraw.y0,
                     redraw.x1 - redraw.x0,
                     redraw.y1 - redraw.y0);
@@ -977,12 +976,11 @@ static int sdl_update(nsfb_t *nsfb, nsfb_bbox_t *box)
      */
     if ((box->x0 <= 0) && (box->y0 <= 0) &&
         (box->x1 >= nsfb->width) && (box->y1 >= nsfb->height)) {
-        SDL_UpdateRect(sdl_screen, 0, 0, 0, 0);
+        flush_updates(sdl_screen, true);
         return 0;
     }
 
-    SDL_ShouldUpdate(sdl_screen,
-                   box->x0,
+    queue_update(box->x0,
                    box->y0,
                    box->x1 - box->x0,
                    box->y1 - box->y0);

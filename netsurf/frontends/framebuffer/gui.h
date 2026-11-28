@@ -21,6 +21,7 @@
 
 
 struct fbtk_widget_s;
+struct nsfb_event_s;
 
 typedef struct fb_cursor_s fb_cursor_t;
 
@@ -74,9 +75,12 @@ struct gui_window {
 	struct fbtk_widget_s *info_url;
 	struct fbtk_widget_s *info_security;
 	struct fbtk_widget_s *clock;
-	struct fbtk_widget_s *security;
+	struct fbtk_widget_s *status_indicators;
+	int wifi_level;
+	int battery_level;
 	struct fbtk_widget_s *search_engine_button;
 	bool menu_visible;
+	bool menu_address_mode;
 	bool overlay_visible;
 	bool link_selected;
 	int link_index;
@@ -93,6 +97,10 @@ struct gui_window {
 
 
 extern struct gui_window *window_list;
+
+#ifdef __3DS__
+bool gui_3ds_handle_control(const struct nsfb_event_s *event);
+#endif
 
 void gui_resize(struct fbtk_widget_s *root, int width, int height);
 

@@ -156,42 +156,19 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 			maxy=kbdbase[kloop].y + kbdbase[kloop].h;
 	}
 
-#ifdef __3DS__
-	/* Leave a margin around the lower screen so the outer keys and
-	 * the close button are always visible after the 400->320 scale.
-	 */
-	screen_x = 10;
-	screen_w = 380;
-	screen_h = 320;
-#else
 	screen_w = fbtk_get_width(root);
 	screen_h = screen_w;
-#endif
 
 	ww = screen_w;
 
 	/* scale window height apropriately */
 	wh = (maxy * screen_h) / maxx;
 
-#ifdef __3DS__
-	/* Add a title strip so the close key is always visible above
-	 * the keyboard body.
-	 */
-	wh += 18;
-	osk = fbtk_create_window(root, screen_x,
-			fbtk_get_height(root) - wh - 20, screen_w, wh,
-			0xff202020);
-#else
 	osk = fbtk_create_window(root, screen_x,
 			fbtk_get_height(root) - wh, screen_w, wh, 0xff202020);
-#endif
 
 	for (kloop=0; kloop < KEYCOUNT; kloop++) {
-#ifdef __3DS__
-		int key_y = 18 + (kbdbase[kloop].y * screen_h) / maxx;
-#else
 		int key_y = (kbdbase[kloop].y * screen_h) / maxx;
-#endif
 		widget = fbtk_create_text_button(osk,
 						 (kbdbase[kloop].x * screen_w) / maxx,
 						 key_y,
@@ -204,18 +181,6 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 		fbtk_set_text(widget, kbdbase[kloop].t);
 	}
 
-#ifdef __3DS__
-	widget = fbtk_create_text_button(osk,
-			0,
-			0,
-			fbtk_get_width(osk),
-			furniture_width,
-			FB_FRAME_COLOUR,
-			FB_COLOUR_BLACK,
-			osk_close,
-			NULL);
-	fbtk_set_text(widget, "Close keyboard");
-#else
 	widget = fbtk_create_button(osk,
 			fbtk_get_width(osk) - 22,
 			fbtk_get_height(osk) - furniture_width,
@@ -225,13 +190,14 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 			&osk_image,
 			osk_close,
 			NULL);
-#endif
 }
 
 /* exported function documented in fbtk.h */
 void 
 map_osk(void)
 {
+	if (osk == NULL)
+		return;
 	fbtk_set_zorder(osk, INT_MIN);
 	fbtk_set_mapping(osk, true);
 }
@@ -240,27 +206,8 @@ map_osk(void)
 void
 unmap_osk(void)
 {
-	fbtk_widget_t *root;
-
-	if (osk == NULL) {
-		return;
-	}
-	fbtk_set_mapping(osk, false);
-
-	/* The keyboard covered a panel; repaint everything under it. */
-	root = fbtk_get_root_widget(osk);
-	if (root != NULL) {
-		nsfb_bbox_t full;
-
-		fbtk_request_redraw(root);
-		fbtk_redraw(root);
-
-		full.x0 = 0;
-		full.y0 = 0;
-		full.x1 = fbtk_get_width(root);
-		full.y1 = fbtk_get_height(root);
-		nsfb_update(fbtk_get_nsfb(root), &full);
-	}
+	if (osk != NULL && osk->mapped)
+		fbtk_set_mapping(osk, false);
 }
 
 /*

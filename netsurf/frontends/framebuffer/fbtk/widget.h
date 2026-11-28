@@ -180,6 +180,7 @@ struct fbtk_widget_s {
 		/* text */
 		struct {
 			char* text;
+			const char *hint;
 			bool outline;
 			fbtk_enter_t enter;
 			void *pw;

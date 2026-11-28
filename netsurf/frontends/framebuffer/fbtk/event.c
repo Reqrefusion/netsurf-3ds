@@ -46,6 +46,11 @@ fbtk_input(fbtk_widget_t *root, nsfb_event_t *event)
 {
 	fbtk_widget_t *input;
 
+#ifdef __3DS__
+	if (gui_3ds_handle_control(event))
+		return;
+#endif
+
 	root = fbtk_get_root_widget(root);
 
 	/* obtain widget with input focus */
@@ -72,7 +77,11 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 
 	nsfb_cursor_loc_get(root->u.root.fb, &cloc);
 
-	clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
+#ifdef __3DS__
+	clicked = root->u.root.grabbed;
+	if (clicked == NULL)
+#endif
+		clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
 	if (clicked == NULL)
 		return;

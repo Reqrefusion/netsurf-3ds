@@ -587,6 +587,9 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
  */
 void fbtk_set_text(fbtk_widget_t *widget, const char *text);
 
+/** Show a static hint while a text field is empty. NULL clears the hint. */
+void fbtk_set_text_hint(fbtk_widget_t *widget, const char *hint);
+
 /**
  * Get the text of a text widget.
  *

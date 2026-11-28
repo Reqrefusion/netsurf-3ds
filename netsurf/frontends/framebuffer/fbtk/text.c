@@ -104,6 +104,8 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	int padding;
 	int scroll = 0;
 	bool caret = false;
+	const char *text = widget->u.text.text;
+	size_t length = widget->u.text.len;
 	struct redraw_context ctx = {
 		.interactive = true,
 		.background_images = true,
@@ -111,6 +113,11 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	};
 
 	fb_text_font_style(widget, &fh, &padding, &font_style);
+	if (length == 0 && widget->u.text.hint != NULL) {
+		text = widget->u.text.hint;
+		length = strlen(text);
+		font_style.foreground = 0xFF776A5B;
+	}
 
 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
 		caret = true;
@@ -138,7 +145,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 				0x00000000, false, false);
 	}
 
-	if (widget->u.text.text != NULL) {
+	if (length != 0) {
 		int x = bbox.x0 + padding;
 		int y = bbox.y0 + ((fh * 3 + 2) / 4) + padding;
 
@@ -156,8 +163,7 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		ctx.plot->text(&ctx,
 			       &font_style,
 			       x, y,
-			       widget->u.text.text,
-			       widget->u.text.len);
+			       text, length);
 	}
 
 	if (caret) {
@@ -308,6 +314,7 @@ static int
 text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	int value;
+	int character;
 	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
 	char *temp;
 	plot_font_style_t font_style;
@@ -448,6 +455,10 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			break;
 		}
 
+		character = fbtk_keycode_to_ucs4(value, modifier);
+		if (character < 32 || character > 126)
+			break;
+
 		/* allow for new character and null */
 		temp = realloc(widget->u.text.text, widget->u.text.len + 2);
 		if (temp == NULL) {
@@ -458,8 +469,7 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		memmove(widget->u.text.text + widget->u.text.idx + 1,
 				widget->u.text.text + widget->u.text.idx,
 				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.text[widget->u.text.idx] =
-				fbtk_keycode_to_ucs4(value, modifier);
+		widget->u.text.text[widget->u.text.idx] = character;
 		widget->u.text.idx++;
 		widget->u.text.len++;
 		widget->u.text.text[widget->u.text.len] = '\0';
@@ -486,40 +496,30 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 #ifdef __3DS__
-/* Check whether the system keyboard applet is installed. If it is
- * missing (for example in an emulator without system titles), fall
- * back to the in-tree keyboard instead of blocking on swkbd.
- */
-static bool
-fb_swkbd_available(void)
+static void
+fb_native_keyboard(fbtk_widget_t *widget)
 {
-	FS_Archive archive;
-	Handle file;
-	FS_Path path;
-	bool available = false;
+	SwkbdState keyboard;
+	char entered[2048];
+	SwkbdButton button;
 
-	if (R_FAILED(fsInit())) {
-		return false;
+	swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, -1);
+	swkbdSetInitialText(&keyboard, widget->u.text.text);
+	if (widget->u.text.hint != NULL)
+		swkbdSetHintText(&keyboard, widget->u.text.hint);
+	swkbdSetButton(&keyboard, SWKBD_BUTTON_LEFT, "Cancel", false);
+	swkbdSetButton(&keyboard, SWKBD_BUTTON_RIGHT, "OK", true);
+	button = swkbdInputText(&keyboard, entered, sizeof(entered));
+
+	/* The applet temporarily takes ownership of the display. */
+	fbtk_request_redraw(fbtk_get_root_widget(widget));
+	if (button == SWKBD_BUTTON_RIGHT) {
+		fbtk_set_text(widget, entered);
+		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
+	} else if (button == SWKBD_BUTTON_NONE) {
+		NSLOG(netsurf, INFO, "System keyboard result: %d",
+				(int)swkbdGetResult(&keyboard));
 	}
-
-	if (R_FAILED(FSUSER_OpenArchive(&archive, ARCHIVE_NAND_CTR_FS,
-			fsMakePath(PATH_EMPTY, "")))) {
-		fsExit();
-		return false;
-	}
-
-	path = fsMakePath(PATH_ASCII,
-			"/title/00040030/0000c002/content/00000000.app");
-	if (R_SUCCEEDED(FSUSER_OpenFile(&file, archive, path,
-			FS_OPEN_READ, 0))) {
-		FSFILE_Close(file);
-		available = true;
-	}
-
-	FSUSER_CloseArchive(archive);
-	fsExit();
-
-	return available;
 }
 #endif
 
@@ -555,40 +555,8 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_request_redraw(widget); // FB_TEXTWIDGET
 
 #ifdef __3DS__
-	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
-		if (fb_swkbd_available()) {
-			static SwkbdState swkbd;
-			static char mybuf[1000];
-			static SwkbdStatusData swkbdStatus;
-			static SwkbdLearningData swkbdLearning;
-			static bool reload = false;
-			SwkbdButton button = SWKBD_BUTTON_NONE;
-
-			swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, -1);
-			swkbdSetInitialText(&swkbd, widget->u.text.text);
-			swkbdSetHintText(&swkbd, "Enter web address here");
-			swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT,
-					"Cancel", false);
-			swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, "Go!", true);
-			swkbdSetStatusData(&swkbd, &swkbdStatus, reload, true);
-			swkbdSetLearningData(&swkbd, &swkbdLearning,
-					reload, true);
-			reload = true;
-			button = swkbdInputText(&swkbd, mybuf, sizeof(mybuf));
-
-			if (button == SWKBD_BUTTON_RIGHT) {
-				free(widget->u.text.text);
-				widget->u.text.text = strdup(mybuf);
-				widget->u.text.len = strlen(mybuf);
-				widget->u.text.idx = widget->u.text.len;
-				widget->u.text.enter(widget->u.text.pw,
-						widget->u.text.text);
-			}
-		} else {
-			/* No system keyboard title available. */
-			map_osk();
-		}
-	}
+	if (cbi->event->type == NSFB_EVENT_KEY_UP)
+		fb_native_keyboard(widget);
 #endif
 
 	return 0;
@@ -654,6 +622,14 @@ fbtk_set_text(fbtk_widget_t *widget, const char *text)
 				fb_text_input_remove_caret_cb);
 	}
 
+	fbtk_request_redraw(widget);
+}
+
+/* exported function documented in fbtk.h */
+void
+fbtk_set_text_hint(fbtk_widget_t *widget, const char *hint)
+{
+	widget->u.text.hint = hint;
 	fbtk_request_redraw(widget);
 }
 

@@ -260,7 +260,7 @@ fbtk_set_caret(fbtk_widget_t *widget, bool set,
 
 	if (root->u.root.caret.owner != NULL &&
 			root->u.root.caret.remove_cb != NULL)
-		root->u.root.caret.remove_cb(widget);
+		root->u.root.caret.remove_cb(root->u.root.caret.owner);
 
 	if (set) {
 		assert(remove_caret != NULL);
@@ -631,6 +631,9 @@ do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget)
 {
 	nsfb_bbox_t plot_ctx;
 	fbtk_widget_t *cwidget; /* child widget */
+
+	if (!widget->mapped)
+		return 0;
 
 	/* check if the widget requires redrawing */
 	if (widget->redraw.needed == true) {
