@@ -22,6 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __3DS__
+#include "3ds/applets/swkbd.h"
+#include <3ds.h>
+#endif
+
 #include <libnsfb.h>
 #include <libnsfb_plot.h>
 #include <libnsfb_plot_util.h>
@@ -480,6 +485,44 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+#ifdef __3DS__
+/* Check whether the system keyboard applet is installed. If it is
+ * missing (for example in an emulator without system titles), fall
+ * back to the in-tree keyboard instead of blocking on swkbd.
+ */
+static bool
+fb_swkbd_available(void)
+{
+	FS_Archive archive;
+	Handle file;
+	FS_Path path;
+	bool available = false;
+
+	if (R_FAILED(fsInit())) {
+		return false;
+	}
+
+	if (R_FAILED(FSUSER_OpenArchive(&archive, ARCHIVE_NAND_CTR_FS,
+			fsMakePath(PATH_EMPTY, "")))) {
+		fsExit();
+		return false;
+	}
+
+	path = fsMakePath(PATH_ASCII,
+			"/title/00040030/0000c002/content/00000000.app");
+	if (R_SUCCEEDED(FSUSER_OpenFile(&file, archive, path,
+			FS_OPEN_READ, 0))) {
+		FSFILE_Close(file);
+		available = true;
+	}
+
+	FSUSER_CloseArchive(archive);
+	fsExit();
+
+	return available;
+}
+#endif
+
 /** Routine called when click events occour in writeable widget.
  *
  * @param widget The widget reciving click events.
@@ -513,10 +556,38 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 #ifdef __3DS__
 	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
-		/* Use the in-tree keyboard: it works on hardware and in
-		 * emulators that do not provide the system swkbd title.
-		 */
-		map_osk();
+		if (fb_swkbd_available()) {
+			static SwkbdState swkbd;
+			static char mybuf[1000];
+			static SwkbdStatusData swkbdStatus;
+			static SwkbdLearningData swkbdLearning;
+			static bool reload = false;
+			SwkbdButton button = SWKBD_BUTTON_NONE;
+
+			swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, -1);
+			swkbdSetInitialText(&swkbd, widget->u.text.text);
+			swkbdSetHintText(&swkbd, "Enter web address here");
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_LEFT,
+					"Cancel", false);
+			swkbdSetButton(&swkbd, SWKBD_BUTTON_RIGHT, "Go!", true);
+			swkbdSetStatusData(&swkbd, &swkbdStatus, reload, true);
+			swkbdSetLearningData(&swkbd, &swkbdLearning,
+					reload, true);
+			reload = true;
+			button = swkbdInputText(&swkbd, mybuf, sizeof(mybuf));
+
+			if (button == SWKBD_BUTTON_RIGHT) {
+				free(widget->u.text.text);
+				widget->u.text.text = strdup(mybuf);
+				widget->u.text.len = strlen(mybuf);
+				widget->u.text.idx = widget->u.text.len;
+				widget->u.text.enter(widget->u.text.pw,
+						widget->u.text.text);
+			}
+		} else {
+			/* No system keyboard title available. */
+			map_osk();
+		}
 	}
 #endif
 
