@@ -2999,30 +2999,30 @@ create_3ds_toolbar(struct gui_window *gw)
 	fbtk_widget_t *toolbar;
 	fbtk_widget_t *widget;
 
-	toolbar = fbtk_create_window(gw->window, 40, 440, 320, 40,
+	toolbar = fbtk_create_window(gw->window, 0, 440, 400, 40,
 			FB_3DS_TOOLBAR_BG);
 	gw->toolbar = toolbar;
 	fbtk_set_mapping(toolbar, true);
 
-	fbtk_create_fill(toolbar, 0, 0, 0, 1, FB_3DS_BUTTON_BORDER);
-	fbtk_create_fill(toolbar, 0, 1, 0, 1, 0xFFFFFFFF);
+	fbtk_create_fill(toolbar,0, 0,0, 1, FB_3DS_BUTTON_BORDER);
+	fbtk_create_fill(toolbar,0, 1,0, 1, 0xFFFFFFFF);
 
-	gw->back = fb_3ds_icon_button(toolbar, 4, 43,
+	gw->back = fb_3ds_icon_button(toolbar,5,54,
 			&left_arrow, fb_leftarrow_click, gw);
-	gw->forward = fb_3ds_icon_button(toolbar, 47, 43,
+	gw->forward = fb_3ds_icon_button(toolbar,59,54,
 			&right_arrow, fb_rightarrow_click, gw);
-	gw->reload = fb_3ds_icon_button(toolbar, 90, 43,
+	gw->reload = fb_3ds_icon_button(toolbar,112,54,
 			&reload, fb_reload_stop_click, gw);
-	gw->zoom_out = fb_3ds_icon_button(toolbar, 133, 43,
+	gw->zoom_out = fb_3ds_icon_button(toolbar,166,54,
 			&zoom_out, fb_zoom_out_click, gw);
-	gw->zoom_in = fb_3ds_icon_button(toolbar, 176, 43,
+	gw->zoom_in = fb_3ds_icon_button(toolbar,220,54,
 			&zoom_in, fb_zoom_in_click, gw);
 
 	/* The 3DS toolbar ends in a wide "Menu" key with a text label. */
-	fbtk_create_fill(toolbar, 221, 3, 96, 34, FB_3DS_BUTTON_BORDER);
-	fbtk_create_fill(toolbar, 222, 4, 94, 32, FB_3DS_MENU_BUTTON);
-	fbtk_create_fill(toolbar, 222, 4, 94, 1, 0xFFFFFFFF);
-	widget = fbtk_create_text_button(toolbar, 222, 4, 94, 32,
+	fbtk_create_fill(toolbar,276, 3,120, 34, FB_3DS_BUTTON_BORDER);
+	fbtk_create_fill(toolbar,278, 4,118, 32, FB_3DS_MENU_BUTTON);
+	fbtk_create_fill(toolbar,278, 4,118, 1, 0xFFFFFFFF);
+	widget = fbtk_create_text_button(toolbar,278, 4,118, 32,
 			FB_3DS_MENU_BUTTON, FB_COLOUR_BLACK,
 			fb_menu_click, gw);
 	fbtk_set_text(widget, "Menu");
@@ -3115,64 +3115,64 @@ create_3ds_menu(struct gui_window *gw)
 	fbtk_widget_t *menu;
 	fbtk_widget_t *widget;
 
-	menu = fbtk_create_window(gw->window, 40, 240, 320, 240,
+	menu = fbtk_create_window(gw->window, 0, 240, 400, 240,
 			0x00000000);
-	fbtk_create_fill(menu, 0, 0, 0, 240, FB_3DS_MENU_BG);
+	fbtk_create_fill(menu,0, 0,0, 240, FB_3DS_MENU_BG);
 	gw->menu = menu;
 
 	/* Search bar: current search engine on the left, editable
 	 * query/address box filling the rest of the row.
 	 */
-	fbtk_create_fill(menu, 6, 6, 92, 36, FB_3DS_MENU_BORDER);
-	widget = fbtk_create_fill(menu, 7, 7, 90, 34, FB_3DS_MENU_BUTTON);
+	fbtk_create_fill(menu,8, 6,115, 36, FB_3DS_MENU_BORDER);
+	widget = fbtk_create_fill(menu,9, 7,112, 34, FB_3DS_MENU_BUTTON);
 	fbtk_set_handler(widget, FBTK_CBT_CLICK, fb_search_engine_click, gw);
-	gw->search_engine_button = fbtk_create_text(menu, 7, 16, 90, 16,
+	gw->search_engine_button = fbtk_create_text(menu,9, 16,112, 16,
 			FB_3DS_MENU_BUTTON, FB_COLOUR_BLACK, false);
 	fbtk_set_text(gw->search_engine_button,
 			fb_search_names[fb_search_engine]);
 	fbtk_set_handler(gw->search_engine_button,
 			FBTK_CBT_CLICK, fb_search_engine_click, gw);
 
-	gw->menu_url = fbtk_create_writable_text(menu, 102, 6, 212, 36,
+	gw->menu_url = fbtk_create_writable_text(menu,128, 6,265, 36,
 			FB_COLOUR_WHITE, FB_COLOUR_BLACK, true,
 			fb_menu_url_enter, gw);
 	fbtk_set_handler(gw->menu_url, FBTK_CBT_POINTERENTER,
 			fb_url_move, gw);
 
 	/* Bookmarks and Add, side by side. */
-	fb_3ds_menu_button(menu, 6, 48, 151, 42,
+	fb_3ds_menu_button(menu,8, 48,189, 42,
 			&bookmark, "Bookmarks",
 			fb_menu_bookmarks_click, gw);
 
-	fb_3ds_menu_button(menu, 163, 48, 151, 42,
+	fb_3ds_menu_button(menu,204, 48,189, 42,
 			&add, "Add",
 			fb_menu_add_click, gw);
 
 	/* Settings / Page Info / URL: dark slate icon tiles, as on
 	 * the real browser menu.
 	 */
-	fb_3ds_dark_tile(menu, 6, 96, 98, 58,
+	fb_3ds_dark_tile(menu,8, 96,122, 58,
 			&settings_white, fb_menu_settings_click, gw);
-	fb_3ds_dark_tile(menu, 111, 96, 98, 58,
+	fb_3ds_dark_tile(menu,139, 96,122, 58,
 			&info_white, fb_menu_info_click, gw);
-	fb_3ds_dark_tile(menu, 216, 96, 98, 58,
+	fb_3ds_dark_tile(menu,270, 96,122, 58,
 			&url_white, fb_menu_url_click, gw);
 
 	/* Close / Manual / Hide at the bottom of the lower screen. */
-	fb_3ds_menu_button(menu, 6, 160, 98, 34,
+	fb_3ds_menu_button(menu,8, 160,122, 34,
 			&close_icon, "Close",
 			fb_menu_close_click, gw);
 
-	fb_3ds_menu_button(menu, 111, 160, 98, 34,
+	fb_3ds_menu_button(menu,139, 160,122, 34,
 			&manual, "Manual",
 			fb_menu_manual_click, gw);
 
-	fb_3ds_menu_button(menu, 216, 160, 98, 34,
+	fb_3ds_menu_button(menu,270, 160,122, 34,
 			&hide, "Hide",
 			fb_menu_hide_click, gw);
 
 	/* Small feedback line used for "Bookmark added" messages. */
-	gw->menu_status = fbtk_create_text(menu, 6, 204, 308, 20,
+	gw->menu_status = fbtk_create_text(menu,8, 204,385, 20,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(gw->menu_status, "");
 
@@ -3188,46 +3188,43 @@ create_3ds_bookmarks(struct gui_window *gw)
 	fbtk_widget_t *widget;
 	int i;
 
-	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
+	window = fbtk_create_window(gw->window, 0, 240, 400, 240,
 			FB_3DS_MENU_BG);
 	gw->bookmarks_window = window;
 
-	fbtk_create_fill(window, 0, 0, 0, 28, FB_3DS_MENU_HEADER);
-	gw->bookmarks_status = fbtk_create_text(window, 8, 2, 150, 24,
+	fbtk_create_fill(window,0, 0,0, 28, FB_3DS_MENU_HEADER);
+	gw->bookmarks_status = fbtk_create_text(window,10, 2,188, 24,
 			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(gw->bookmarks_status, "Bookmarks");
 
-	widget = fbtk_create_text_button(window, 162, 2, 44, 24,
+	widget = fbtk_create_text_button(window,202, 2,55, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_bookmarks_prev_click, gw);
 	fbtk_set_text(widget, "Prev");
 
-	widget = fbtk_create_text_button(window, 210, 2, 44, 24,
+	widget = fbtk_create_text_button(window,262, 2,55, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_bookmarks_next_click, gw);
 	fbtk_set_text(widget, "Next");
 
-	widget = fbtk_create_text_button(window, 262, 2, 52, 24,
+	widget = fbtk_create_text_button(window,328, 2,65, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_bookmarks_hide_click, gw);
 	fbtk_set_text(widget, "Back");
 
 	for (i = 0; i < FB_BOOKMARKS_PER_PAGE; i++) {
-		gw->bookmark_buttons[i] = fbtk_create_text_button(window,
-				8, 36 + (i * 32), 190, 30,
+		gw->bookmark_buttons[i] = fbtk_create_text_button(window,10, 36 + (i * 32),238, 30,
 				FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 				fb_bookmark_click, &fb_bookmarks[i]);
 		fbtk_set_text(gw->bookmark_buttons[i], " ");
 
-		gw->bookmark_edit_buttons[i] = fbtk_create_text_button(window,
-				202, 36 + (i * 32), 32, 30,
+		gw->bookmark_edit_buttons[i] = fbtk_create_text_button(window,252, 36 + (i * 32),40, 30,
 				FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 				fb_bookmark_edit_click,
 				&fb_bookmarks[i]);
 		fbtk_set_text(gw->bookmark_edit_buttons[i], "E");
 
-		gw->bookmark_delete_buttons[i] = fbtk_create_text_button(window,
-				236, 36 + (i * 32), 32, 30,
+		gw->bookmark_delete_buttons[i] = fbtk_create_text_button(window,295, 36 + (i * 32),40, 30,
 				FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 				fb_bookmark_delete_click,
 				&fb_bookmarks[i]);
@@ -3257,46 +3254,44 @@ create_3ds_bookmark_edit(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
+	window = fbtk_create_window(gw->window, 0, 240, 400, 240,
 			0x00000000);
-	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
+	fbtk_create_fill(window,0, 0,0, 240, FB_3DS_MENU_BG);
 	gw->bookmark_edit_window = window;
 
-	fbtk_create_fill(window, 0, 0, 0, 28, FB_3DS_MENU_HEADER);
-	widget = fbtk_create_text(window, 8, 2, 230, 24,
+	fbtk_create_fill(window,0, 0,0, 28, FB_3DS_MENU_HEADER);
+	widget = fbtk_create_text(window,10, 2,288, 24,
 			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Edit bookmark");
 
-	widget = fbtk_create_text_button(window, 262, 2, 52, 24,
+	widget = fbtk_create_text_button(window,328, 2,65, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_bookmark_edit_back_click, gw);
 	fbtk_set_text(widget, "Back");
 
-	widget = fbtk_create_text(window, 8, 36, 304, 14,
+	widget = fbtk_create_text(window,10, 36,380, 14,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Title");
-	gw->bookmark_edit_title = fbtk_create_writable_text(window,
-			8, 50, 304, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
+	gw->bookmark_edit_title = fbtk_create_writable_text(window,10, 50,380, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
 			true, fb_bookmark_edit_enter, gw);
 
-	widget = fbtk_create_text(window, 8, 88, 304, 14,
+	widget = fbtk_create_text(window,10, 88,380, 14,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Address");
-	gw->bookmark_edit_url = fbtk_create_writable_text(window,
-			8, 102, 304, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
+	gw->bookmark_edit_url = fbtk_create_writable_text(window,10, 102,380, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
 			true, fb_bookmark_edit_enter, gw);
 
-	widget = fbtk_create_text_button(window, 8, 150, 100, 34,
+	widget = fbtk_create_text_button(window,10, 150,125, 34,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_bookmark_edit_save_click, gw);
 	fbtk_set_text(widget, "Save");
 
-	widget = fbtk_create_text_button(window, 110, 150, 100, 34,
+	widget = fbtk_create_text_button(window,138, 150,125, 34,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_bookmark_edit_delete_click, gw);
 	fbtk_set_text(widget, "Delete");
 
-	widget = fbtk_create_text_button(window, 212, 150, 100, 34,
+	widget = fbtk_create_text_button(window,265, 150,125, 34,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_bookmark_edit_back_click, gw);
 	fbtk_set_text(widget, "Cancel");
@@ -3312,43 +3307,43 @@ create_3ds_settings(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
+	window = fbtk_create_window(gw->window, 0, 240, 400, 240,
 			0x00000000);
-	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
+	fbtk_create_fill(window,0, 0,0, 240, FB_3DS_MENU_BG);
 	gw->settings_window = window;
 
-	fbtk_create_fill(window, 0, 0, 0, 28, FB_3DS_MENU_HEADER);
-	widget = fbtk_create_text(window, 8, 2, 230, 24,
+	fbtk_create_fill(window,0, 0,0, 28, FB_3DS_MENU_HEADER);
+	widget = fbtk_create_text(window,10, 2,288, 24,
 			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Settings");
 
-	widget = fbtk_create_text_button(window, 262, 2, 52, 24,
+	widget = fbtk_create_text_button(window,328, 2,65, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_settings_hide_click, gw);
 	fbtk_set_text(widget, "Back");
 
-	gw->settings_search = fbtk_create_text_button(window, 8, 40, 304, 36,
+	gw->settings_search = fbtk_create_text_button(window,10, 40,380, 36,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_settings_search_click, gw);
 	fbtk_set_text(gw->settings_search, fb_search_names[fb_search_engine]);
 	fbtk_set_handler(gw->settings_search, FBTK_CBT_POINTERENTER,
 			set_ptr_default_move, NULL);
 
-	gw->settings_js = fbtk_create_text_button(window, 8, 84, 304, 36,
+	gw->settings_js = fbtk_create_text_button(window,10, 84,380, 36,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_settings_js_click, gw);
 	fbtk_set_text(gw->settings_js, "JavaScript: On");
 	fbtk_set_handler(gw->settings_js, FBTK_CBT_POINTERENTER,
 			set_ptr_default_move, NULL);
 
-	gw->settings_images = fbtk_create_text_button(window, 8, 128, 304, 36,
+	gw->settings_images = fbtk_create_text_button(window,10, 128,380, 36,
 			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
 			fb_settings_images_click, gw);
 	fbtk_set_text(gw->settings_images, "Images: On");
 	fbtk_set_handler(gw->settings_images, FBTK_CBT_POINTERENTER,
 			set_ptr_default_move, NULL);
 
-	widget = fbtk_create_text(window, 8, 176, 304, 40,
+	widget = fbtk_create_text(window,10, 176,380, 40,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget,
 			"Tap an option to change it. Search engine changes apply to new searches.");
@@ -3364,37 +3359,37 @@ create_3ds_info(struct gui_window *gw)
 	fbtk_widget_t *window;
 	fbtk_widget_t *widget;
 
-	window = fbtk_create_window(gw->window, 40, 240, 320, 240,
+	window = fbtk_create_window(gw->window, 0, 240, 400, 240,
 			0x00000000);
-	fbtk_create_fill(window, 0, 0, 0, 240, FB_3DS_MENU_BG);
+	fbtk_create_fill(window,0, 0,0, 240, FB_3DS_MENU_BG);
 	gw->info_window = window;
 
-	fbtk_create_fill(window, 0, 0, 0, 28, FB_3DS_MENU_HEADER);
-	widget = fbtk_create_text(window, 8, 2, 230, 24,
+	fbtk_create_fill(window,0, 0,0, 28, FB_3DS_MENU_HEADER);
+	widget = fbtk_create_text(window,10, 2,288, 24,
 			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Page info");
 
-	widget = fbtk_create_text_button(window, 262, 2, 52, 24,
+	widget = fbtk_create_text_button(window,328, 2,65, 24,
 			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
 			fb_info_hide_click, gw);
 	fbtk_set_text(widget, "Back");
 
-	widget = fbtk_create_text(window, 8, 36, 304, 14,
+	widget = fbtk_create_text(window,10, 36,380, 14,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Title");
-	gw->info_title = fbtk_create_text(window, 8, 50, 304, 24,
+	gw->info_title = fbtk_create_text(window,10, 50,380, 24,
 			FB_COLOUR_WHITE, FB_COLOUR_BLACK, true);
 
-	widget = fbtk_create_text(window, 8, 82, 304, 14,
+	widget = fbtk_create_text(window,10, 82,380, 14,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Address");
-	gw->info_url = fbtk_create_text(window, 8, 96, 304, 24,
+	gw->info_url = fbtk_create_text(window,10, 96,380, 24,
 			FB_COLOUR_WHITE, FB_COLOUR_BLACK, true);
 
-	widget = fbtk_create_text(window, 8, 128, 304, 14,
+	widget = fbtk_create_text(window,10, 128,380, 14,
 			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Security");
-	gw->info_security = fbtk_create_text(window, 8, 142, 304, 24,
+	gw->info_security = fbtk_create_text(window,10, 142,380, 24,
 			FB_COLOUR_WHITE, FB_COLOUR_BLACK, true);
 
 	fb_overlay_padding(window);
@@ -3463,12 +3458,12 @@ resize_3ds_browser_window(struct gui_window *gw, int furniture_width)
 	fbtk_set_pos_and_size(gw->status, 0, 0, 1, 1);
 	fbtk_set_pos_and_size(gw->url, 0, 0, 1, 1);
 	fbtk_set_pos_and_size(gw->throbber, 0, 0, 1, 1);
-	fbtk_set_pos_and_size(gw->toolbar, 40, 440, 320, 40);
-	fbtk_set_pos_and_size(gw->menu, 40, 240, 320, 240);
-	fbtk_set_pos_and_size(gw->bookmarks_window, 40, 240, 320, 240);
-	fbtk_set_pos_and_size(gw->bookmark_edit_window, 40, 240, 320, 240);
-	fbtk_set_pos_and_size(gw->settings_window, 40, 240, 320, 240);
-	fbtk_set_pos_and_size(gw->info_window, 40, 240, 320, 240);
+	fbtk_set_pos_and_size(gw->toolbar, 0, 440, 400, 40);
+	fbtk_set_pos_and_size(gw->menu, 0, 240, 400, 240);
+	fbtk_set_pos_and_size(gw->bookmarks_window, 0, 240, 400, 240);
+	fbtk_set_pos_and_size(gw->bookmark_edit_window, 0, 240, 400, 240);
+	fbtk_set_pos_and_size(gw->settings_window, 0, 240, 400, 240);
+	fbtk_set_pos_and_size(gw->info_window, 0, 240, 400, 240);
 	resize_browser_widget(gw, 0, 0, width, 440);
 	fbtk_request_redraw(gw->window);
 }

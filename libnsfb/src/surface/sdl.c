@@ -33,7 +33,7 @@
 /* Draw the upper half of the surface on the top screen and the lower
  * half on the bottom screen.
  */
-#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_DUALSCR)
+#define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_DUALSCR | SDL_FITWIDTH)
 #else
 #define SDL_3DS_VIDEO_FLAGS (SDL_SWSURFACE | SDL_RESIZABLE)
 #endif

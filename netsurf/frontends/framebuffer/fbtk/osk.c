@@ -145,6 +145,7 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 	int wh;
 	int screen_x = 0;
 	int screen_w;
+	int screen_h;
 	fbtk_widget_t *root = fbtk_get_root_widget(fbtk);
 	int furniture_width = 18;
 
@@ -156,29 +157,32 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 	}
 
 #ifdef __3DS__
-	/* The lower 3DS screen is the centred 320 pixels of the
-	 * 400-pixel render surface.
+	/* The 400-pixel render surface is scaled to the 320-pixel lower
+	 * screen. Use the full width so keys fill it after scaling,
+	 * while keeping the 320-pixel vertical proportions.
 	 */
-	screen_x = 40;
-	screen_w = 320;
+	screen_x = 0;
+	screen_w = 400;
+	screen_h = 320;
 #else
 	screen_w = fbtk_get_width(root);
+	screen_h = screen_w;
 #endif
 
 	ww = screen_w;
 
 	/* scale window height apropriately */
-	wh = (maxy * ww) / maxx;
+	wh = (maxy * screen_h) / maxx;
 
 	osk = fbtk_create_window(root, screen_x,
 			fbtk_get_height(root) - wh, screen_w, wh, 0xff202020);
 
 	for (kloop=0; kloop < KEYCOUNT; kloop++) {
 		widget = fbtk_create_text_button(osk,
-						 (kbdbase[kloop].x * ww) / maxx,
-						 (kbdbase[kloop].y * ww) / maxx,
-						 (kbdbase[kloop].w * ww) / maxx,
-						 (kbdbase[kloop].h *ww) / maxx,
+						 (kbdbase[kloop].x * screen_w) / maxx,
+						 (kbdbase[kloop].y * screen_h) / maxx,
+						 (kbdbase[kloop].w * screen_w) / maxx,
+						 (kbdbase[kloop].h * screen_h) / maxx,
 						 FB_FRAME_COLOUR,
 						 FB_COLOUR_BLACK,
 						 osk_click,
@@ -187,9 +191,9 @@ fbtk_enable_oskb(fbtk_widget_t *fbtk)
 	}
 
 	widget = fbtk_create_button(osk,
-			fbtk_get_width(osk) - furniture_width,
+			fbtk_get_width(osk) - 22,
 			fbtk_get_height(osk) - furniture_width,
-			furniture_width,
+			22,
 			furniture_width,
 			FB_FRAME_COLOUR,
 			&osk_image,
