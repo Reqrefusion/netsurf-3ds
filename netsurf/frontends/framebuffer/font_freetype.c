@@ -505,8 +505,10 @@ fb_font_position(const plot_font_style_t *fstyle,
                 ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
                 glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
+                if (glyph == NULL) {
+                        nxtchr = utf8_next(string, length, nxtchr);
                         continue;
+                }
 
                 *actual_x += glyph->advance.x >> 16;
                 if (*actual_x > x)

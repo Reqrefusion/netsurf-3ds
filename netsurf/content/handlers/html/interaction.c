@@ -1402,8 +1402,9 @@ mouse_action_drag_none(html_content *html,
 	}
 
 	/* fire dom click event */
-	if (mouse & BROWSER_MOUSE_CLICK_1) {
-		fire_generic_dom_event(corestring_dom_click, mas.node, true, true);
+	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL &&
+	    !fire_generic_dom_event(corestring_dom_click, mas.node, true, true)) {
+		return NSERROR_OK;
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed

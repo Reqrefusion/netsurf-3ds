@@ -1212,6 +1212,62 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 	return true;
 }
 
+/* Paint an outline outside the border box without changing its layout. */
+static bool
+html_redraw_solid_outline(const css_computed_style *style,
+		const css_unit_ctx *units, const struct rect *box,
+		const struct rect *clip, float scale,
+		const struct redraw_context *ctx)
+{
+	css_fixed length = 0;
+	css_unit unit = CSS_UNIT_PX;
+	css_color color;
+	int width;
+	struct rect sides[4];
+	plot_style_t line = { .fill_type = PLOT_OP_TYPE_SOLID };
+
+	if (css_computed_outline_style(style) != CSS_OUTLINE_STYLE_SOLID)
+		return true;
+
+	switch (css_computed_outline_width(style, &length, &unit)) {
+	case CSS_OUTLINE_WIDTH_THIN:
+		length = INTTOFIX(1);
+		break;
+	case CSS_OUTLINE_WIDTH_MEDIUM:
+		length = INTTOFIX(3);
+		break;
+	case CSS_OUTLINE_WIDTH_THICK:
+		length = INTTOFIX(5);
+		break;
+	default:
+		break;
+	}
+	if (length <= 0)
+		return true;
+
+	width = (int)(FIXTOFLT(css_unit_len2device_px(style, units,
+			length, unit)) * scale + 0.5f);
+	if (width < 1)
+		width = 1;
+
+	if (css_computed_outline_color(style, &color) != CSS_OUTLINE_COLOR_COLOR)
+		css_computed_color(style, &color);
+	line.fill_colour = nscss_color_to_ns(color);
+	sides[0] = (struct rect){box->x0 - width, box->y0 - width,
+			box->x1 + width, box->y0};
+	sides[1] = (struct rect){box->x0 - width, box->y1,
+			box->x1 + width, box->y1 + width};
+	sides[2] = (struct rect){box->x0 - width, box->y0, box->x0, box->y1};
+	sides[3] = (struct rect){box->x1, box->y0, box->x1 + width, box->y1};
+	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+		return false;
+	for (unsigned int i = 0; i < sizeof(sides) / sizeof(sides[0]); i++) {
+		if (ctx->plot->rectangle(ctx, &line, &sides[i]) != NSERROR_OK)
+			return false;
+	}
+	return true;
+}
+
 /**
  * Recursively draw a box.
  *
@@ -1923,6 +1979,20 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
 	    box->type == BOX_TABLE_CELL || box->type == BOX_INLINE) {
 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+			return false;
+	}
+
+	if (box->node != NULL && box->style != NULL &&
+	    (box->type == BOX_BLOCK || box->type == BOX_TABLE_CELL ||
+	     box->type == BOX_INLINE_BLOCK || box->object != NULL)) {
+		const struct rect border_box = {
+			x - border_left, y - border_top,
+			x + padding_width + border_right,
+			y + padding_height + border_bottom
+		};
+
+		if (!html_redraw_solid_outline(box->style, &html->unit_len_ctx,
+				&border_box, clip, scale, ctx))
 			return false;
 	}
 

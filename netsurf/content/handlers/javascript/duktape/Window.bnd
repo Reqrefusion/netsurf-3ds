@@ -14,6 +14,9 @@ class Window {
 	private struct window_schedule_s * schedule_ring;
 	private bool closed_down;
 	prologue %{
+#include <limits.h>
+#include <math.h>
+#include "content/content.h"
 #include "utils/corestrings.h"
 #include "utils/nsurl.h"
 #include "netsurf/browser_window.h"
@@ -492,6 +495,27 @@ setter Window::name()
 	const char *name;
 	name = duk_to_string(ctx, -1);
 	browser_window_set_name(priv->win, name);
+	return 0;
+%}
+
+method Window::scrollTo()
+%{
+	if (priv->htmlc != NULL && duk_get_top(ctx) >= 2) {
+		union content_msg_data msg = {0};
+		double x = duk_to_number(ctx, 0);
+		double y = duk_to_number(ctx, 1);
+
+		msg.scroll.x0 = isfinite(x) && x > 0 ? (int)fmin(x, INT_MAX) : 0;
+		msg.scroll.y0 = isfinite(y) && y > 0 ? (int)fmin(y, INT_MAX) : 0;
+		if (!priv->htmlc->had_initial_layout ||
+		    priv->htmlc->initial_scroll_pending) {
+			priv->htmlc->initial_scroll_pending = true;
+			priv->htmlc->initial_scroll_x = msg.scroll.x0;
+			priv->htmlc->initial_scroll_y = msg.scroll.y0;
+		} else {
+			content_broadcast(&priv->htmlc->base, CONTENT_MSG_SCROLL, &msg);
+		}
+	}
 	return 0;
 %}
 

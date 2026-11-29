@@ -131,6 +131,7 @@ HTMLElement implements ElementCSSInlineStyle;
 SVGElement implements ElementCSSInlineStyle;
 
 partial interface Window {
+  void scrollTo(unrestricted double x, unrestricted double y);
   [NewObject] CSSStyleDeclaration getComputedStyle(Element elt , optional DOMString? pseudoElt );
 };
 

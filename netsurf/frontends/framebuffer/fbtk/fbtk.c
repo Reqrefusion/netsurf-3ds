@@ -634,18 +634,24 @@ fbtk_get_redraw_pending(fbtk_widget_t *widget)
  * children of a node should be considered.
  */
 static int
-do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget)
+do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget, const nsfb_bbox_t *parent_clip)
 {
-	nsfb_bbox_t plot_ctx;
+	nsfb_bbox_t bounds, visible, plot_ctx;
 	fbtk_widget_t *cwidget; /* child widget */
 
 	if (!widget->mapped)
 		return 0;
 
+	fbtk_get_bbox(widget, &bounds);
+	visible = bounds;
+	if (!fbtk_clip_rect(parent_clip, &visible) ||
+	    visible.x0 >= visible.x1 || visible.y0 >= visible.y1)
+		return 0;
+
 	/* check if the widget requires redrawing */
 	if (widget->redraw.needed == true) {
-		plot_ctx.x0 = fbtk_get_absx(widget) + widget->redraw.x;
-		plot_ctx.y0 = fbtk_get_absy(widget) + widget->redraw.y;
+		plot_ctx.x0 = bounds.x0 + widget->redraw.x;
+		plot_ctx.y0 = bounds.y0 + widget->redraw.y;
 		plot_ctx.x1 = plot_ctx.x0 + widget->redraw.width;
 		plot_ctx.y1 = plot_ctx.y0 + widget->redraw.height;
 
@@ -655,7 +661,9 @@ do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget)
 		      plot_ctx.x0, plot_ctx.y0,
 		      plot_ctx.x1, plot_ctx.y1);
 
-		if (nsfb_plot_set_clip(nsfb, &plot_ctx) == true) {
+		if (fbtk_clip_rect(&visible, &plot_ctx) &&
+		    plot_ctx.x0 < plot_ctx.x1 && plot_ctx.y0 < plot_ctx.y1 &&
+		    nsfb_plot_set_clip(nsfb, &plot_ctx)) {
 			fbtk_post_callback(widget, FBTK_CBT_REDRAW);
 		}
 		widget->redraw.needed = false;
@@ -665,7 +673,7 @@ do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget)
 	if (widget->redraw.child) {
 		cwidget = widget->last_child;
 		while (cwidget != NULL) {
-			do_redraw(nsfb, cwidget);
+			do_redraw(nsfb, cwidget, &visible);
 			cwidget = cwidget->prev;
 		}
 		widget->redraw.child = false;
@@ -679,11 +687,13 @@ int
 fbtk_redraw(fbtk_widget_t *widget)
 {
 	fbtk_widget_t *root;
+	nsfb_bbox_t clip;
 
 	/* ensure we have the root widget */
 	root = fbtk_get_root_widget(widget);
 
-	return do_redraw(root->u.root.fb, root);
+	fbtk_get_bbox(root, &clip);
+	return do_redraw(root->u.root.fb, root, &clip);
 }
 
 /* exported function documented in fbtk.h */

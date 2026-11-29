@@ -27,6 +27,7 @@
 struct html_content;
 struct browser_window;
 struct box;
+struct dom_node;
 struct nsurl;
 
 /**
@@ -44,6 +45,16 @@ struct nsurl;
  * \return true on success, false on memory exhaustion
  */
 bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types, bool background);
+
+/**
+ * Fetch a new source for an image whose layout box already exists.
+ *
+ * \param html document containing the image
+ * \param node image element
+ * \param src new nonempty src attribute
+ */
+void html_object_update_image(struct html_content *html, struct dom_node *node,
+		const char *src);
 
 /**
  * release memory of content objects associated with a HTML content

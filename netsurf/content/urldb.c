@@ -2545,16 +2545,17 @@ urldb_delete_cookie_paths(const char *domain,
 			  const char *name,
 			  struct path_data *parent)
 {
-	struct cookie_internal_data *c;
+	struct cookie_internal_data *c, *next;
 	struct path_data *p = parent;
 
 	assert(parent);
 
 	do {
-		for (c = p->cookies; c; c = c->next) {
-			if (strcmp(c->domain, domain) == 0 &&
+		for (c = p->cookies; c != NULL; c = next) {
+			next = c->next;
+			if (name == NULL || (strcmp(c->domain, domain) == 0 &&
 			    strcmp(c->path, path) == 0 &&
-			    strcmp(c->name, name) == 0) {
+			    strcmp(c->name, name) == 0)) {
 				if (c->prev) {
 					c->prev->next = c->next;
 				} else {
@@ -2568,8 +2569,8 @@ urldb_delete_cookie_paths(const char *domain,
 				}
 
 				urldb_free_cookie(c);
-
-				return;
+				if (name != NULL)
+					return;
 			}
 		}
 
@@ -4283,6 +4284,12 @@ void urldb_delete_cookie(const char *domain, const char *path,
 
 
 /* exported interface documented in content/urldb.h */
+void urldb_delete_all_cookies(void)
+{
+	urldb_delete_cookie_hosts(NULL, NULL, NULL, &db_root);
+}
+
+/* exported interface documented in netsurf/cookie_db.h */
 void urldb_load_cookies(const char *filename)
 {
 	FILE *fp;

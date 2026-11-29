@@ -59,7 +59,6 @@
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
-#include "framebuffer/ui3ds/icons.h"
 #include "framebuffer/framebuffer.h"
 #include "framebuffer/schedule.h"
 #include "framebuffer/findfile.h"
@@ -77,6 +76,7 @@
 #include "content/hlcache.h"
 #include "content/urldb.h"
 #include "utils/corestrings.h"
+#include "utils/utf8.h"
 #include "fbtk/widget.h"
 #include "video_player.h"
 #endif
@@ -97,26 +97,33 @@
 #define FB_3DS_TOOLBAR_HEIGHT     28
 #define FB_3DS_TOOLBAR_Y          (2 * FB_3DS_SCREEN_HEIGHT - FB_3DS_TOOLBAR_HEIGHT)
 #define FB_3DS_PAGE_HEIGHT        480
-#define FB_3DS_TOOLBAR_BG         0xFFFFFFFF
+#define FB_3DS_TOOLBAR_BG         0xFFF4F2EF
 #define FB_3DS_BUTTON_BG          0xFFFFFFFF
-#define FB_3DS_BUTTON_BORDER      0xFFD6D6D6
+#define FB_3DS_BUTTON_BORDER      0xFFE0D8D0
 #define FB_3DS_KEY_SHADOW         0xFFE8E8E8
 #define FB_3DS_MENU_BG            0xFFFFFFFF
-#define FB_3DS_MENU_HEADER        0xFFD8D8D8
+#define FB_3DS_MENU_HEADER        0xFFF3EEE9
 #define FB_3DS_MENU_TEXT          0xFF333333
 #define FB_3DS_MENU_ROW           0xFFFFFFFF
+#define FB_3DS_PANEL_BG           0xFFF8F4EF
+#define FB_3DS_PANEL_RULE         0xFFE4DAD0
 #define FB_3DS_MENU_BUTTON        0xFFF5F5F5
 #define FB_3DS_STATUS_BG          0xFFFFFFFF
 #define FB_3DS_STATUS_PRIMARY     0xFF333333
 #define FB_3DS_STATUS_MUTED       0xFF707070
-#define FB_3DS_ACCENT             0xFFE0A82F
-#define FB_3DS_ACCENT_LIGHT       0xFFF7E8CF
-#define FB_3DS_START_ACCENT       0xFFFFBB66
+#define FB_3DS_ACCENT             0xFF89633C
+#define FB_3DS_ACCENT_LIGHT       0xFFF0E6D9
+#define FB_3DS_STATUS_BLUE        0xFF906943
+#define FB_3DS_STATUS_DIVIDER     0xFFE0D8D3
+#define FB_3DS_ICON_INK           0xFF625044
+#define FB_3DS_ICON_MUTED         0xFFC0B5AC
 #define FB_3DS_TOOL_FACE          0xFFF0F0F0
-#define FB_3DS_TOOL_EDGE          0xFFD6D6D6
+#define FB_3DS_TOOL_EDGE          0xFFE0D8D0
 #define FB_3DS_STYLUS_HOLD_MS     480
+#define FB_3DS_GLOBE_PERIOD_MS    6800
+#define FB_3DS_GLOBE_FRAME_MS      50
 #define FB_3DS_IMAGE_DIR          "sdmc:/.netsurf/images"
-#define FB_BOOKMARK_ROW_HEIGHT   31
+#define FB_BOOKMARK_ROW_HEIGHT   36
 #define FB_HISTORY_LIMIT          128
 #define FB_HISTORY_FILE           "sdmc:/.netsurf/URLs"
 #define FB_3DS_MAX_TABS          12
@@ -124,8 +131,12 @@
 #define FB_ACTION_ADDRESS_HEIGHT   42
 #define FB_ACTION_WIDTH           212
 #define FB_ACTION_ADDRESS_WIDTH   300
-#define FB_TAB_HEADER_HEIGHT      34
-#define FB_TAB_TILE_PITCH_Y       27
+#define FB_TAB_HEADER_HEIGHT      25
+#define FB_TAB_FOOTER_HEIGHT      30
+#define FB_TAB_TILE_PITCH_Y       26
+#define FB_TAB_LIST_WIDTH         290
+
+#include "framebuffer/chrome_3ds_icons.h"
 #endif
 
 fbtk_widget_t *fbtk;
@@ -144,6 +155,14 @@ struct fb_bookmark {
 
 static struct fb_bookmark fb_bookmarks[FB_MAX_BOOKMARKS];
 static int fb_bookmark_count;
+
+#define FB_UI_SOUND_CHANNEL 23
+#define FB_UI_SOUND_RATE 22050
+#define FB_UI_SOUND_SAMPLES 880
+
+static int16_t *fb_ui_sound_pcm;
+static ndspWaveBuf fb_ui_sound_buffer;
+static bool fb_ui_sound_attempted;
 static struct {
 	struct nsurl *url;
 	time_t last_visit;
@@ -166,6 +185,7 @@ static void throbber_advance(void *pw);
 static bool fb_open_url(struct gui_window *gw, const char *address);
 static bool fb_url_is_video(const char *address);
 static bool fb_video_link_at(struct gui_window *gw, int x, int y);
+static void fb_browser_force_redraw(struct gui_window *gw);
 #ifdef __3DS__
 static void fb_video_page_check(struct gui_window *gw);
 static void fb_video_page_clear(struct gui_window *gw);
@@ -174,6 +194,8 @@ static void fb_video_banner_draw(struct gui_window *gw,
 static bool fb_video_banner_at(struct gui_window *gw, int x, int y);
 static void fb_start_top_draw(struct gui_window *gw, fbtk_widget_t *widget);
 static void fb_page_top_update(struct gui_window *gw);
+static void fb_start_globe_tick(void *pw);
+static void fb_start_globe_update(struct gui_window *gw);
 static void fb_menu_show(struct gui_window *gw, bool show);
 static void fb_settings_show(struct gui_window *gw, bool show);
 static void fb_info_show(struct gui_window *gw, bool show);
@@ -187,6 +209,8 @@ static void fb_history_hide(void *pw);
 static void fb_3ds_apply_text_wrap(struct gui_window *gw);
 static int fb_3ds_layout_width(struct gui_window *gw);
 static void fb_3ds_zoom(struct gui_window *gw, int direction);
+static float fb_3ds_fit_scale(struct gui_window *gw);
+static void fb_3ds_update_zoom_buttons(struct gui_window *gw);
 static bool fb_3ds_double_tap(struct gui_window *gw, int x, int y, int doc_x,
 		int doc_y, uint64_t time);
 static void fb_minimap_show(struct gui_window *gw);
@@ -197,6 +221,8 @@ static void fb_stylus_release(struct gui_window *gw, int x, int y);
 static void fb_stylus_cancel(struct gui_window *gw);
 static void fb_start_shortcuts_refresh(struct gui_window *gw);
 static void fb_start_page_update(struct gui_window *gw);
+static void fb_start_favicon(nsfb_t *surface, int x, int y, const char *label,
+		const nsfb_bbox_t *clip);
 static void fb_tabs_show(struct gui_window *gw, bool show);
 static void fb_tabs_activate(struct gui_window *gw);
 static nserror fb_tabs_open(struct gui_window *gw, struct nsurl *url, bool foreground);
@@ -205,6 +231,8 @@ static struct fbtk_bitmap *fb_3ds_mono_icon(struct fbtk_bitmap *source);
 static struct fbtk_bitmap *fb_3ds_dark_icon(struct fbtk_bitmap *source);
 static void fb_controls_text(const struct rect *clip, int x, int y,
 		int pixels, colour foreground, const char *label);
+static void fb_fill_round_rect(nsfb_t *surface, int x, int y, int width,
+		int height, int radius, colour fill);
 
 static bool
 fb_3ds_overlay_visible(const struct gui_window *gw)
@@ -215,23 +243,23 @@ fb_3ds_overlay_visible(const struct gui_window *gw)
 	       gw->tabs_panel->mapped;
 }
 
-/* Horizontal offset that centres the laid-out page inside the 400 px
- * top-screen surface. The bottom screen shows the centre 320 px of that
- * surface, so at 100% the page exactly fills the touch screen. */
+/* Fit narrow pages to the centre of both screens. For a wider page,
+ * start at the left edge of the touch screen so both ends are reachable. */
+static int
+fb_3ds_page_offset_for_width(int width)
+{
+	return max(FB_3DS_TOUCH_X, (FB_3DS_TOP_WIDTH - width) / 2);
+}
+
 static int
 fb_3ds_page_offset_x(struct gui_window *gw)
 {
 	float scale = browser_window_get_scale(gw->bw);
 	int layout_width = gw->layout_width > 0 ? gw->layout_width :
 			FB_3DS_TOP_WIDTH;
-	int width;
-	int offset;
-
 	if (scale <= 0.0f)
 		scale = 1.0f;
-	width = (int)ceilf((float)layout_width * scale);
-	offset = (FB_3DS_TOP_WIDTH - width) / 2;
-	return offset > 0 ? offset : 0;
+	return fb_3ds_page_offset_for_width((int)ceilf(layout_width * scale));
 }
 
 static int
@@ -241,11 +269,8 @@ fb_3ds_visible_page_bottom(const struct gui_window *gw)
 	    gw->bookmark_edit_window->mapped || gw->settings_window->mapped ||
 	    gw->info_window->mapped || gw->context_panel->mapped)
 		return FB_3DS_SCREEN_HEIGHT;
-	if (gw->tabs_panel->mapped)
-		return fbtk_get_absy(gw->tabs_panel);
-	if (gw->menu->mapped)
-		return fbtk_get_absy(gw->menu);
-	return gw->toolbar->mapped ? FB_3DS_TOOLBAR_Y : 2 * FB_3DS_SCREEN_HEIGHT;
+	/* Floating panels cover a portion of the page without resizing it. */
+	return gw->toolbar->mapped ? FB_3DS_TOOLBAR_Y : FB_3DS_PAGE_HEIGHT;
 }
 
 static void
@@ -255,15 +280,22 @@ fb_3ds_update_toolbar(struct gui_window *gw)
 			(!fb_3ds_overlay_visible(gw) &&
 			 (gw->start_panel->mapped || !gw->toolbar_hidden));
 
-	if (gw->toolbar->mapped != visible)
+	if (gw->toolbar->mapped != visible) {
 		fbtk_set_mapping(gw->toolbar, visible);
+		fb_browser_force_redraw(gw);
+	}
+	fb_start_globe_update(gw);
 }
 
 static void
 fb_3ds_show_panel(struct gui_window *gw, fbtk_widget_t *panel, bool show)
 {
+	bool changed = panel->mapped != show;
+
 	fbtk_set_mapping(panel, show);
 	fb_3ds_update_toolbar(gw);
+	if (changed)
+		fb_browser_force_redraw(gw);
 }
 
 static void
@@ -422,10 +454,9 @@ widget_scroll_x(struct gui_window *gw, int x, bool abs)
 	(void)width;
 
 #ifdef __3DS__
-	/* The viewport is the full 400 px top screen. When the rendered page
-	 * is narrower it is centred and must not pan. */
+	/* The touch screen must be able to reach the whole page. */
 	bwidget->panx = max(0, min(bwidget->scrollx + bwidget->panx,
-			max(0, content_width - FB_3DS_TOP_WIDTH))) -
+			max(0, content_width - FB_3DS_TOUCH_WIDTH))) -
 			bwidget->scrollx;
 #else
 	bwidget->panx = max(0, min(bwidget->scrollx + bwidget->panx,
@@ -495,7 +526,8 @@ fb_pan(fbtk_widget_t *widget,
 	 * column. Blit that column and repaint just the newly exposed strip
 	 * instead of rerendering the whole page. The grey top-screen chrome
 	 * is outside the column, so it stays perfectly still. */
-	if (bwidget->origin_y == 240 && bwidget->panx == 0 &&
+	if (!bwidget->redraw_required && !fb_3ds_overlay_visible(gw) &&
+	    bwidget->origin_y == FB_3DS_SCREEN_HEIGHT && bwidget->panx == 0 &&
 	    gw->page_top != NULL && gw->page_top->mapped) {
 		nsfb_t *nsfb = fbtk_get_nsfb(widget);
 		float scale = browser_window_get_scale(gw->bw);
@@ -715,6 +747,7 @@ fb_redraw(fbtk_widget_t *widget,
 	int x;
 	int y;
 	int caret_x, caret_y, caret_h;
+	int content_x;
 	struct rect clip;
 	struct redraw_context ctx = {
 		.interactive = true,
@@ -723,16 +756,19 @@ fb_redraw(fbtk_widget_t *widget,
 	};
 	nsfb_t *nsfb = fbtk_get_nsfb(widget);
 
-	x = fbtk_get_absx(widget) + fb_3ds_page_offset_x(gw);
+	x = fbtk_get_absx(widget);
 	y = fbtk_get_absy(widget);
+	content_x = x + fb_3ds_page_offset_x(gw) - bwidget->scrollx;
 
-	/* adjust clipping co-ordinates according to window location */
+	/* Invalidated rectangles already include the page offset. */
 	bwidget->redraw_box.y0 += y;
 	bwidget->redraw_box.y1 += y;
 	bwidget->redraw_box.x0 += x;
 	bwidget->redraw_box.x1 += x;
 
 #ifdef __3DS__
+	bwidget->redraw_box.y0 = max(bwidget->redraw_box.y0,
+			FB_3DS_STATUS_HEIGHT);
 	bwidget->redraw_box.y1 = min(bwidget->redraw_box.y1,
 			fb_3ds_visible_page_bottom(gw));
 #endif
@@ -748,7 +784,7 @@ fb_redraw(fbtk_widget_t *widget,
 	clip.y1 = bwidget->redraw_box.y1;
 
 	browser_window_redraw(gw->bw,
-			x - bwidget->scrollx,
+			content_x,
 			y - bwidget->scrolly + bwidget->origin_y,
 			&clip, &ctx);
 
@@ -757,10 +793,10 @@ fb_redraw(fbtk_widget_t *widget,
 		nsfb_bbox_t line;
 		nsfb_plot_pen_t pen;
 
-		line.x0 = x - bwidget->scrollx + caret_x;
-		line.y0 = y - bwidget->scrolly + caret_y;
-		line.x1 = x - bwidget->scrollx + caret_x;
-		line.y1 = y - bwidget->scrolly + caret_y + caret_h;
+		line.x0 = content_x + caret_x;
+		line.y0 = y - bwidget->scrolly + bwidget->origin_y + caret_y;
+		line.x1 = line.x0;
+		line.y1 = line.y0 + caret_h;
 
 		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 		pen.stroke_width = 1;
@@ -861,6 +897,7 @@ fb_link_draw(struct gui_window *gw, fbtk_widget_t *widget)
 			rect.x1 + 2, rect.y1 + 2 };
 	fbtk_get_bbox(widget, &clip);
 #ifdef __3DS__
+	clip.y0 = max(clip.y0, FB_3DS_STATUS_HEIGHT);
 	clip.y1 = min(clip.y1, fb_3ds_visible_page_bottom(gw));
 #endif
 	if (!nsfb_plot_bbox_intersect(&clip, &halo))
@@ -905,6 +942,11 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fb_video_banner_draw(gw, widget);
 	fb_start_top_draw(gw, widget);
 	fb_page_top_update(gw);
+	/* Incremental page redraws may extend underneath these panels. */
+	if (gw->menu->mapped)
+		fbtk_request_redraw(gw->menu);
+	if (gw->tabs_panel->mapped)
+		fbtk_request_redraw(gw->tabs_panel);
 	if (gw->history_strip != NULL && gw->history_strip->mapped)
 		fbtk_request_redraw(gw->history_strip);
 	if (gw->minimap != NULL && gw->minimap->mapped)
@@ -1043,6 +1085,10 @@ process_cmdline(int argc, char** argv)
  */
 static nserror set_defaults(struct nsoption_s *defaults)
 {
+#ifdef __3DS__
+	/* Use the standard 16 CSS px default for 320 px mobile pages. */
+	nsoption_set_int(font_size, 120);
+#endif
 	/* Set defaults for absent option strings */
 	nsoption_setnull_charp(cookie_file, strdup("~/.netsurf/Cookies"));
 	nsoption_setnull_charp(cookie_jar, strdup("~/.netsurf/Cookies"));
@@ -1139,12 +1185,59 @@ static void framebuffer_run(void)
 	}
 }
 
+#ifdef __3DS__
+static void
+fb_ui_sound_play(void)
+{
+	if (!fb_ui_sound_attempted) {
+		float mix[12] = { 0.65f, 0.65f };
+		unsigned int i;
+
+		fb_ui_sound_attempted = true;
+		fb_ui_sound_pcm = linearAlloc(FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
+		if (fb_ui_sound_pcm == NULL)
+			return;
+		if (R_FAILED(ndspInit())) {
+			linearFree(fb_ui_sound_pcm);
+			fb_ui_sound_pcm = NULL;
+			return;
+		}
+
+		for (i = 0; i < FB_UI_SOUND_SAMPLES; i++) {
+			float t = (float)i / FB_UI_SOUND_SAMPLES;
+			float envelope = min(t * 10.0f, 1.0f) * (1.0f - t) * (1.0f - t);
+
+			fb_ui_sound_pcm[i] = (int16_t)(3400.0f * envelope *
+					sinf(150.0f * t + 44.0f * t * t));
+		}
+		DSP_FlushDataCache(fb_ui_sound_pcm, FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
+		ndspChnReset(FB_UI_SOUND_CHANNEL);
+		ndspChnSetInterp(FB_UI_SOUND_CHANNEL, NDSP_INTERP_LINEAR);
+		ndspChnSetRate(FB_UI_SOUND_CHANNEL, FB_UI_SOUND_RATE);
+		ndspChnSetFormat(FB_UI_SOUND_CHANNEL, NDSP_FORMAT_MONO_PCM16);
+		ndspChnSetMix(FB_UI_SOUND_CHANNEL, mix);
+		fb_ui_sound_buffer.data_pcm16 = fb_ui_sound_pcm;
+		fb_ui_sound_buffer.nsamples = FB_UI_SOUND_SAMPLES;
+	}
+
+	if (fb_ui_sound_pcm != NULL &&
+	    (fb_ui_sound_buffer.status == NDSP_WBUF_FREE ||
+	     fb_ui_sound_buffer.status == NDSP_WBUF_DONE))
+		ndspChnWaveBufAdd(FB_UI_SOUND_CHANNEL, &fb_ui_sound_buffer);
+}
+#endif
+
 static void gui_quit(void)
 {
 	NSLOG(netsurf, INFO, "gui_quit");
 
 #ifdef __3DS__
 	fb_video_close();
+	if (fb_ui_sound_pcm != NULL) {
+		ndspChnWaveBufClear(FB_UI_SOUND_CHANNEL);
+		ndspExit();
+		linearFree(fb_ui_sound_pcm);
+	}
 	urldb_save(FB_HISTORY_FILE);
 #endif
 
@@ -1384,8 +1477,6 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 /* called back when movement in browser window */
-static void fb_browser_force_redraw(struct gui_window *gw);
-
 static int
 fb_browser_window_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -1963,10 +2054,11 @@ fb_update_back_forward(struct gui_window *gw)
 	struct browser_window *bw = gw->bw;
 
 #ifdef __3DS__
-	fbtk_set_bitmap(gw->back, browser_window_back_available(bw) ?
-			&ui3ds_icon_back : &ui3ds_icon_back_disabled);
-	fbtk_set_bitmap(gw->forward, browser_window_forward_available(bw) ?
-			&ui3ds_icon_forward : &ui3ds_icon_forward_disabled);
+	fbtk_set_bitmap(gw->back, fb_3ds_chrome_icon(FB_ICON_BACK,
+			browser_window_back_available(bw)));
+	fbtk_set_bitmap(gw->forward, fb_3ds_chrome_icon(FB_ICON_FORWARD,
+			browser_window_forward_available(bw)));
+	fb_3ds_update_zoom_buttons(gw);
 #else
 	fbtk_set_bitmap(gw->back, browser_window_back_available(bw) ?
 			&left_arrow : &left_arrow_g);
@@ -2727,13 +2819,14 @@ fb_menu_show(struct gui_window *gw, bool show)
 				FB_ACTION_WIDTH;
 		int x = FB_3DS_TOUCH_X + FB_3DS_TOUCH_WIDTH - width - 6;
 		int y = FB_3DS_TOOLBAR_Y - height;
+		int actions_y = max(2, address_height);
 
 		fb_stylus_cancel(gw);
 		if (gw->tabs_panel->mapped)
 			fb_tabs_show(gw, false);
 		fbtk_set_pos_and_size(gw->menu, x, y, width, height);
-		fbtk_set_pos_and_size(gw->menu_actions, 0, address_height,
-				width, actions_height);
+		fbtk_set_pos_and_size(gw->menu_actions, 2, actions_y,
+				width - 4, height - actions_y - 2);
 		if (gw->menu_wrap_label != NULL)
 			fbtk_set_pos_and_size(gw->menu_wrap_label, 12, 35,
 					width - 72, 18);
@@ -2773,14 +2866,18 @@ fb_tabs_count(void)
 static void
 fb_tabs_activate(struct gui_window *gw)
 {
-	if (fb_active_window != NULL && fb_active_window != gw) {
-		fb_stylus_cancel(fb_active_window);
-		fbtk_set_mapping(fb_active_window->window, false);
-	}
+	struct gui_window *previous = fb_active_window;
+
 	fb_active_window = gw;
+	if (previous != NULL && previous != gw) {
+		fb_stylus_cancel(previous);
+		fbtk_set_mapping(previous->window, false);
+		fb_start_globe_update(previous);
+	}
 	fbtk_set_mapping(gw->window, true);
 	if (gw->start_panel->mapped)
 		fb_start_shortcuts_refresh(gw);
+	fb_start_globe_update(gw);
 	fbtk_set_focus(gw->browser);
 }
 
@@ -2790,19 +2887,24 @@ fb_tabs_show(struct gui_window *gw, bool show)
 	if (show) {
 		struct gui_window *tab;
 		int count = fb_tabs_count();
-		int height = FB_TAB_HEADER_HEIGHT + ((count + 1) / 2) * FB_TAB_TILE_PITCH_Y;
+		int list_height = ((count + 1) / 2) * FB_TAB_TILE_PITCH_Y;
+		int footer_y = FB_TAB_HEADER_HEIGHT + list_height;
+		int height = footer_y + FB_TAB_FOOTER_HEIGHT;
+		char label[26];
 
 		if (gw->menu_visible)
 			fb_menu_show(gw, false);
-		fbtk_set_pos_and_size(gw->tabs_panel, FB_3DS_TOUCH_X,
-				FB_3DS_TOOLBAR_Y - height, FB_3DS_TOUCH_WIDTH, height);
-		fbtk_set_pos_and_size(gw->tabs_list, 8, FB_TAB_HEADER_HEIGHT,
-				302, height - FB_TAB_HEADER_HEIGHT);
+		fbtk_set_pos_and_size(gw->tabs_panel, FB_3DS_TOUCH_X + 5,
+				FB_3DS_TOOLBAR_Y - height, FB_3DS_TOUCH_WIDTH - 10, height);
+		fbtk_set_pos_and_size(gw->tabs_list, 10, FB_TAB_HEADER_HEIGHT,
+				FB_TAB_LIST_WIDTH, list_height);
+		fbtk_set_pos_and_size(gw->tabs_add, 82, footer_y + 2, 146, 25);
 		fbtk_request_redraw(gw->window);
 		gw->tabs_focus = count - 1;
 		for (tab = window_list; tab != gw; tab = tab->next)
 			gw->tabs_focus--;
-		fbtk_set_text(gw->tabs_status, "");
+		snprintf(label, sizeof(label), count == 1 ? "%d tab" : "%d tabs", count);
+		fbtk_set_text(gw->tabs_status, label);
 	}
 	fb_3ds_show_panel(gw, gw->tabs_panel, show);
 	fbtk_set_focus(gw->browser);
@@ -2959,6 +3061,7 @@ fb_menu_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (cbi->event->type != NSFB_EVENT_KEY_UP) {
 		return 0;
 	}
+	fb_ui_sound_play();
 	fb_menu_show(gw, !gw->menu_visible);
 	return 1;
 }
@@ -3564,8 +3667,8 @@ fb_bookmarks_load(void)
 	fclose(f);
 }
 
-#define FB_BOOKMARK_LIST_HEIGHT 160
-#define FB_BOOKMARK_EDIT_X 260
+#define FB_BOOKMARK_LIST_HEIGHT 144
+#define FB_BOOKMARK_EDIT_X 256
 
 static bool
 fb_history_collect(struct nsurl *url, const struct url_data *data)
@@ -3619,6 +3722,88 @@ fb_controls_text(const struct rect *clip, int x, int y, int pixels,
 	ctx.plot->text(&ctx, &style, x, y, label, strlen(label));
 }
 
+/* Draw a single-line label with an ellipsis at the last complete glyph. */
+static void
+fb_controls_label(const struct rect *clip, int baseline, int size,
+		colour ink, const char *label, bool centered)
+{
+	static const char ellipsis[] = "…";
+	struct redraw_context ctx = { .interactive = true, .plot = &fb_plotters };
+	plot_font_style_t style = {
+		.family = PLOT_FONT_FAMILY_SANS_SERIF,
+		.size = size * PLOT_STYLE_SCALE * 72 / FBTK_DPI,
+		.weight = 400,
+		.foreground = ink
+	};
+	size_t length = strlen(label);
+	int available = clip->x1 - clip->x0;
+	int width, dots = 0, x;
+
+	if (fb_font_width(&style, label, length, &width) != NSERROR_OK)
+		return;
+	if (width > available) {
+		if (fb_font_width(&style, ellipsis, sizeof(ellipsis) - 1, &dots) != NSERROR_OK ||
+		    dots > available ||
+		    fb_font_position(&style, label, length, available - dots,
+				    &length, &width) != NSERROR_OK ||
+		    fb_font_width(&style, label, length, &width) != NSERROR_OK)
+			return;
+	}
+	x = clip->x0 + (centered ? (available - width - dots) / 2 : 0);
+	ctx.plot->clip(&ctx, clip);
+	ctx.plot->text(&ctx, &style, x, baseline, label, length);
+	if (dots != 0)
+		ctx.plot->text(&ctx, &style, x + width, baseline, ellipsis, sizeof(ellipsis) - 1);
+}
+
+/* Centre the preview title using rendered glyph widths and keep it to two lines. */
+static void
+fb_controls_title(const struct rect *clip, int x, int y, const char *title)
+{
+	struct redraw_context ctx = { .interactive = true, .plot = &fb_plotters };
+	plot_font_style_t style = {
+		.family = PLOT_FONT_FAMILY_SANS_SERIF,
+		.size = 15 * PLOT_STYLE_SCALE * 72 / FBTK_DPI,
+		.weight = 400,
+		.foreground = FB_3DS_MENU_TEXT
+	};
+	int limit = clip->x1 - clip->x0 - 32;
+	size_t length = strlen(title);
+	int line;
+
+	ctx.plot->clip(&ctx, clip);
+	for (line = 0; line < 2 && length != 0; line++) {
+		size_t cut = length;
+		int pixels = 0;
+
+		if (fb_font_width(&style, title, length, &pixels) != NSERROR_OK)
+			return;
+		if (pixels > limit) {
+			size_t space;
+
+			if (fb_font_position(&style, title, length, limit,
+					&cut, &pixels) != NSERROR_OK || cut == 0)
+				return;
+			for (space = cut; space > 0 && title[space - 1] != ' '; space--)
+				;
+			if (line == 0 && space > cut / 2) {
+				cut = space - 1;
+				if (fb_font_width(&style, title, cut, &pixels) != NSERROR_OK)
+					return;
+			}
+		}
+		if (y + line * 16 + 3 > clip->y1)
+			break;
+		ctx.plot->text(&ctx, &style, x - pixels / 2, y + line * 16, title, cut);
+		title += cut;
+		length -= cut;
+		while (length > 0 && *title == ' ') {
+			title++;
+			length--;
+		}
+	}
+}
+
 static int
 fb_bookmarks_max_scroll(const struct gui_window *gw)
 {
@@ -3629,6 +3814,14 @@ fb_bookmarks_max_scroll(const struct gui_window *gw)
 static void
 fb_bookmarks_refresh(struct gui_window *gw)
 {
+	char count[28];
+
+	if (gw->bookmark_history)
+		snprintf(count, sizeof(count), "%d recent pages", fb_saved_page_count(gw));
+	else
+		snprintf(count, sizeof(count), "%d / %d saved", fb_bookmark_count,
+				FB_MAX_BOOKMARKS);
+	fbtk_set_text(gw->bookmark_count_label, count);
 	gw->bookmark_scroll = min(gw->bookmark_scroll, fb_bookmarks_max_scroll(gw));
 	fbtk_request_redraw(gw->bookmark_list);
 }
@@ -3673,28 +3866,30 @@ fb_bookmarks_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			title = data != NULL && data->title != NULL && data->title[0] != '\0' ?
 					data->title : nsurl_access(url);
 		} else {
-			title = fb_bookmarks[row].title;
+			title = fb_bookmarks[row].title[0] != '\0' ?
+					fb_bookmarks[row].title : fb_bookmarks[row].url;
 		}
 		y = top + row * FB_BOOKMARK_ROW_HEIGHT - gw->bookmark_scroll;
 		if (y >= bounds.y1)
 			break;
-		item = (nsfb_bbox_t) { x + 2, y + 1, x + 299, y + 30 };
+		item = (nsfb_bbox_t) { x, y, x + 295, y + FB_BOOKMARK_ROW_HEIGHT };
 		nsfb_plot_set_clip(surface, &bounds);
-		nsfb_plot_rectangle_fill(surface, &item,
-				gw->bookmark_reorder && gw->bookmark_grabbed == row ?
-				FB_3DS_MENU_BUTTON : FB_3DS_BUTTON_BG);
-		nsfb_plot_rectangle(surface, &item, 1,
-				row == gw->saved_focus ? FB_3DS_ACCENT :
-				FB_3DS_BUTTON_BORDER, false, false);
-		text_clip = (struct rect) { x + 9, max(top, y),
-				x + (gw->bookmark_history ? 296 : FB_BOOKMARK_EDIT_X - 4),
-				min(bounds.y1, y + 30) };
-		fb_controls_text(&text_clip, x + 12, y + 20, 15,
-				FB_3DS_MENU_TEXT, title);
+		if ((gw->bookmark_reorder && gw->bookmark_grabbed == row) ||
+		    row == gw->saved_focus)
+			nsfb_plot_rectangle_fill(surface, &item, FB_3DS_ACCENT_LIGHT);
+		item.y0 = item.y1 - 1;
+		nsfb_plot_rectangle_fill(surface, &item, FB_3DS_PANEL_RULE);
+		fb_start_favicon(surface, x + 8, y + 7, title, &bounds);
+		text_clip = (struct rect) { x + 39, max(top, y),
+				x + (gw->bookmark_history ? 291 : FB_BOOKMARK_EDIT_X - 4),
+				min(bounds.y1, y + FB_BOOKMARK_ROW_HEIGHT) };
+		fb_controls_label(&text_clip, y + 23, 15, FB_3DS_MENU_TEXT, title, false);
 		if (gw->bookmark_history)
 			continue;
 		nsfb_plot_set_clip(surface, &bounds);
-		glyph = (nsfb_bbox_t) { x + 273, y + 6, x + 291, y + 24 };
+		fb_fill_round_rect(surface, x + 260, y + 4, 33, 28, 5,
+				FB_3DS_PANEL_BG);
+		glyph = (nsfb_bbox_t) { x + 268, y + 9, x + 286, y + 27 };
 		nsfb_plot_bitmap(surface, &glyph,
 				(const void *)wrench->pixdata,
 				wrench->width, wrench->height, wrench->width,
@@ -3711,9 +3906,9 @@ fb_bookmarks_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				(count * FB_BOOKMARK_ROW_HEIGHT));
 		int offset = (height - thumb) * gw->bookmark_scroll / max_scroll;
 		nsfb_plot_set_clip(surface, &bounds);
-		item = (nsfb_bbox_t) { x + 302, top + offset,
-				x + 306, top + offset + thumb };
-		nsfb_plot_rectangle_fill(surface, &item, FB_3DS_TOOL_FACE);
+		item = (nsfb_bbox_t) { x + 297, top + offset,
+				x + 300, top + offset + thumb };
+		nsfb_plot_rectangle_fill(surface, &item, FB_3DS_ACCENT);
 	}
 	nsfb_update(surface, &bounds);
 	return 0;
@@ -3949,8 +4144,8 @@ fb_saved_pages_select(struct gui_window *gw, bool history)
 	}
 	fbtk_set_text(gw->bookmark_action, history ? "Clear history" : "Save page");
 	fbtk_set_text(gw->bookmark_status, "");
-	gw->bookmark_tab->bg = history ? FB_3DS_BUTTON_BG : FB_3DS_MENU_BUTTON;
-	gw->history_tab->bg = history ? FB_3DS_MENU_BUTTON : FB_3DS_BUTTON_BG;
+	gw->bookmark_tab->bg = history ? FB_3DS_BUTTON_BG : FB_3DS_ACCENT_LIGHT;
+	gw->history_tab->bg = history ? FB_3DS_ACCENT_LIGHT : FB_3DS_BUTTON_BG;
 	fbtk_request_redraw(gw->bookmark_tab);
 	fbtk_request_redraw(gw->history_tab);
 	fb_bookmarks_refresh(gw);
@@ -4022,10 +4217,13 @@ fb_settings_show(struct gui_window *gw, bool show)
 			fbtk_set_text(gw->settings_images,
 					nsoption_bool(suppress_images) ?
 					"Images: Off" : "Images: On");
-		if (gw->settings_status != NULL)
-			fbtk_set_text(gw->settings_status, "");
+		fbtk_set_text(gw->settings_status, "");
+		fbtk_set_text(gw->settings_clear_cookies, "Delete cookies");
+		gw->settings_clear_pending = false;
+		gw->settings_help_topic = 0;
 		fb_menu_show(gw, false);
 	}
+	fbtk_set_mapping(gw->settings_help, show);
 	fb_3ds_show_panel(gw, gw->settings_window, show);
 }
 
@@ -4313,6 +4511,7 @@ fb_menu_bookmarks_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 	if (gw->tabs_panel->mapped)
 		fb_tabs_show(gw, false);
+	fb_ui_sound_play();
 	fb_saved_pages_select(gw, false);
 	fb_bookmarks_show(gw, true);
 	return 1;
@@ -4818,6 +5017,8 @@ fb_3ds_status_update(void *pw)
 	time_t now = time(NULL);
 	struct tm *local = localtime(&now);
 	int wifi = min(osGetWifiStrength(), 3);
+	bool connected = wifi > 0;
+	u32 status;
 	u8 level;
 	int battery = -1;
 
@@ -4828,6 +5029,18 @@ fb_3ds_status_update(void *pw)
 				local->tm_min);
 	}
 	fbtk_set_text(gw->clock, label);
+
+	if (R_SUCCEEDED(acInit())) {
+		if (R_SUCCEEDED(ACU_GetStatus(&status)))
+			connected = status == 3;
+		acExit();
+	}
+	if (connected != gw->network_connected) {
+		gw->network_connected = connected;
+		fbtk_request_redraw(gw->connection_label);
+	}
+	if (!connected)
+		wifi = 0;
 
 	if (R_SUCCEEDED(ptmuInit())) {
 		if (R_SUCCEEDED(PTMU_GetBatteryLevel(&level)))
@@ -4840,7 +5053,7 @@ fb_3ds_status_update(void *pw)
 		fbtk_request_redraw(gw->signal_bars);
 		fbtk_request_redraw(gw->status_indicators);
 	}
-	framebuffer_schedule(15000, fb_3ds_status_update, gw);
+	framebuffer_schedule(5000, fb_3ds_status_update, gw);
 }
 
 static int
@@ -4854,42 +5067,63 @@ fb_3ds_signal_bars_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_get_bbox(widget, &area);
 	nsfb_claim(nsfb, &area);
 	nsfb_plot_rectangle_fill(nsfb, &area, FB_3DS_STATUS_BG);
-	for (i = 0; i < 4; i++) {
-		int height = 4 + i * 3;
+	for (i = 0; i < 3; i++) {
+		int height = 7 + i * 4;
 
-		bar = (nsfb_bbox_t) { area.x0 + 1 + i * 4,
-				area.y1 - 3 - height,
-				area.x0 + 3 + i * 4, area.y1 - 3 };
+		bar = (nsfb_bbox_t) { area.x0 + 2 + i * 6,
+				area.y1 - 2 - height,
+				area.x0 + 6 + i * 6, area.y1 - 2 };
 		nsfb_plot_rectangle_fill(nsfb, &bar,
-				i <= gw->wifi_level ? FB_3DS_ACCENT :
-				FB_3DS_TOOL_FACE);
+				i < gw->wifi_level ? FB_3DS_STATUS_BLUE :
+				FB_3DS_STATUS_DIVIDER);
 	}
 	nsfb_update(nsfb, &area);
 	return 0;
 }
 
 static int
-fb_3ds_tab_pill_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+fb_3ds_connection_label_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
-	nsfb_t *nsfb = fbtk_get_nsfb(widget);
-	nsfb_bbox_t area, middle, end;
-	int radius;
+	struct gui_window *gw = cbi->context;
+	nsfb_t *surface = fbtk_get_nsfb(widget);
+	nsfb_bbox_t area;
+	struct rect text;
+	colour bg = gw->network_connected ? FB_3DS_ACCENT_LIGHT :
+			FB_3DS_TOOLBAR_BG;
+	const char *label = gw->network_connected ? "Internet" : "Offline";
 
-	(void)cbi;
 	fbtk_get_bbox(widget, &area);
-	nsfb_claim(nsfb, &area);
-	nsfb_plot_rectangle_fill(nsfb, &area, FB_3DS_STATUS_BG);
+	nsfb_claim(surface, &area);
+	nsfb_plot_set_clip(surface, &area);
+	nsfb_plot_rectangle_fill(surface, &area, FB_3DS_STATUS_BG);
+	fb_fill_round_rect(surface, area.x0, area.y0,
+			area.x1 - area.x0, area.y1 - area.y0, 4, bg);
+	text = (struct rect) { area.x0 + 5, area.y0, area.x1 - 5, area.y1 };
+	fb_controls_label(&text, area.y0 + 13, 12, FB_3DS_MENU_TEXT, label, true);
+	nsfb_plot_set_clip(surface, &area);
+	nsfb_update(surface, &area);
+	return 0;
+}
 
-	radius = (area.y1 - area.y0) / 2;
-	middle = (nsfb_bbox_t) { area.x0 + radius, area.y0,
-			area.x1 - radius, area.y1 };
-	nsfb_plot_rectangle_fill(nsfb, &middle, FB_3DS_ACCENT);
-	end = (nsfb_bbox_t) { area.x0, area.y0, area.x0 + 2 * radius, area.y1 };
-	nsfb_plot_ellipse_fill(nsfb, &end, FB_3DS_ACCENT);
-	end = (nsfb_bbox_t) { area.x1 - 2 * radius, area.y0, area.x1, area.y1 };
-	nsfb_plot_ellipse_fill(nsfb, &end, FB_3DS_ACCENT);
+static int
+fb_3ds_loading_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	struct gui_window *gw = cbi->context;
+	nsfb_t *surface = fbtk_get_nsfb(widget);
+	nsfb_bbox_t area;
 
-	nsfb_update(nsfb, &area);
+	fbtk_get_bbox(widget, &area);
+	nsfb_claim(surface, &area);
+	nsfb_plot_rectangle_fill(surface, &area, FB_3DS_STATUS_DIVIDER);
+	if (gw->throbber_index >= 0) {
+		const int segment = 92;
+		int offset = (area.x1 - area.x0 - segment) * gw->throbber_index / 7;
+		nsfb_bbox_t light = { area.x0 + offset, area.y0,
+				area.x0 + offset + segment, area.y1 };
+
+		nsfb_plot_rectangle_fill(surface, &light, FB_3DS_STATUS_BLUE);
+	}
+	nsfb_update(surface, &area);
 	return 0;
 }
 
@@ -4907,14 +5141,16 @@ fb_3ds_status_indicators(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	x = area.x0;
 	y = area.y0;
 
-	shape = (nsfb_bbox_t) { x + 2, y + 5, x + 20, y + 15 };
-	nsfb_plot_rectangle(nsfb, &shape, 1, FB_3DS_STATUS_PRIMARY, false, false);
-	shape = (nsfb_bbox_t) { x + 20, y + 8, x + 22, y + 12 };
+	shape = (nsfb_bbox_t) { x + 22, y + 7, x + 24, y + 12 };
 	nsfb_plot_rectangle_fill(nsfb, &shape, FB_3DS_STATUS_PRIMARY);
+	fb_fill_round_rect(nsfb, x + 1, y + 3, 21, 13, 3, FB_3DS_STATUS_PRIMARY);
+	fb_fill_round_rect(nsfb, x + 2, y + 4, 19, 11, 2, 0xfff4f0ec);
 	if (gw->battery_level > 0) {
-		shape = (nsfb_bbox_t) { x + 4, y + 7,
-				x + 4 + 4 * gw->battery_level, y + 13 };
-		nsfb_plot_rectangle_fill(nsfb, &shape, FB_3DS_ACCENT);
+		shape = (nsfb_bbox_t) { x + 4, y + 6,
+				x + 4 + gw->battery_level * 3, y + 13 };
+		nsfb_plot_rectangle_fill(nsfb, &shape, 0xff5891cb);
+		shape.y1 = shape.y0 + 2;
+		nsfb_plot_rectangle_fill(nsfb, &shape, 0xff82b5e5);
 	}
 	nsfb_update(nsfb, &area);
 	return 0;
@@ -4985,9 +5221,11 @@ fb_history_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		}
 		title = browser_window_history_entry_get_title(entries[i]);
 		label = (struct rect) { x + 4, y + 17, x + 71, y + 31 };
-		fb_controls_text(&label, x + 4, y + 28, 12,
+		if (title == NULL || strcmp(title, "about:blank") == 0)
+			title = "New page";
+		fb_controls_label(&label, y + 28, 12,
 				i == 2 ? FB_3DS_MENU_TEXT : FB_3DS_STATUS_PRIMARY,
-				title != NULL ? title : "Untitled");
+				title, false);
 	}
 	nsfb_update(surface, &bounds);
 	return 0;
@@ -5005,7 +5243,6 @@ fb_history_hide(void *pw)
 static void
 fb_history_show(struct gui_window *gw)
 {
-	gw->shown_history = browser_window_history_get_current(gw->bw);
 	fbtk_set_mapping(gw->history_strip, true);
 	framebuffer_schedule(1700, fb_history_hide, gw);
 }
@@ -5121,19 +5358,19 @@ create_3ds_status_strip(struct gui_window *gw)
 			FB_3DS_TOP_WIDTH, FB_3DS_STATUS_HEIGHT, FB_3DS_STATUS_BG);
 
 	fbtk_set_mapping(strip, true);
-	fbtk_create_fill(strip, 0, FB_3DS_STATUS_HEIGHT - 1,
-			FB_3DS_TOP_WIDTH, 1, FB_3DS_TOOL_EDGE);
+	gw->loading_strip = fbtk_create_user(strip, 0, FB_3DS_STATUS_HEIGHT - 2,
+			FB_3DS_TOP_WIDTH, 2, NULL);
+	fbtk_set_handler(gw->loading_strip, FBTK_CBT_REDRAW,
+			fb_3ds_loading_redraw, gw);
 
-	gw->signal_bars = fbtk_create_user(strip, 5, 4, 18, 17, NULL);
+	gw->signal_bars = fbtk_create_user(strip, 4, 2, 20, 20, NULL);
 	fbtk_set_handler(gw->signal_bars, FBTK_CBT_REDRAW,
 			fb_3ds_signal_bars_redraw, gw);
 
-	gw->tab_pill = fbtk_create_user(strip, 28, 3, 175, 19, NULL);
-	fbtk_set_handler(gw->tab_pill, FBTK_CBT_REDRAW,
-			fb_3ds_tab_pill_redraw, gw);
-	gw->status = fbtk_create_text(strip, 46, 3, 150, 19,
-			FB_3DS_ACCENT, FB_COLOUR_WHITE, false);
-	fbtk_set_text(gw->status, "Internet");
+	gw->connection_label = fbtk_create_user(strip, 28, 3, 77, 17, NULL);
+	fbtk_set_handler(gw->connection_label, FBTK_CBT_REDRAW,
+			fb_3ds_connection_label_redraw, gw);
+	gw->network_connected = false;
 
 	/* Reload lives in the bottom URL bar, matching the official layout. */
 	gw->security_badge = fbtk_create_user(strip, 0, 0, 1, 1, NULL);
@@ -5141,9 +5378,9 @@ create_3ds_status_strip(struct gui_window *gw)
 			fb_3ds_security_redraw, gw);
 	fbtk_set_mapping(gw->security_badge, false);
 
-	gw->clock = fbtk_create_text(strip, 248, 4, 122, 18,
+	gw->clock = fbtk_create_text(strip, 221, 2, 149, 21,
 			FB_3DS_STATUS_BG, FB_3DS_STATUS_PRIMARY, false);
-	gw->status_indicators = fbtk_create_user(strip, 374, 3, 22, 19, NULL);
+	gw->status_indicators = fbtk_create_user(strip, 373, 2, 24, 20, NULL);
 	fbtk_set_handler(gw->status_indicators, FBTK_CBT_REDRAW,
 			fb_3ds_status_indicators, gw);
 }
@@ -5178,14 +5415,15 @@ fb_3ds_url_bar_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	nsfb_t *surface = fbtk_get_nsfb(widget);
 	nsfb_bbox_t bounds, box;
-	const int left = 4;
-	const int top = 4;
 	const int width = FB_3DS_TOUCH_WIDTH - 8;
 	const int height = 28;
-	const int reload_x = left + width - 46;
+	int left, top, reload_x;
 
 	(void)cbi;
 	fbtk_get_bbox(widget, &bounds);
+	left = bounds.x0 + 4;
+	top = bounds.y0 + 4;
+	reload_x = left + width - 46;
 	nsfb_claim(surface, &bounds);
 	nsfb_plot_set_clip(surface, &bounds);
 	nsfb_plot_rectangle_fill(surface, &bounds, FB_COLOUR_WHITE);
@@ -5197,43 +5435,21 @@ fb_3ds_url_bar_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	nsfb_plot_rectangle_fill(surface,
 			&(nsfb_bbox_t) { reload_x, top + 1,
 					left + width - 1, top + height - 1 },
-			0xFFE8E8E8);
+			FB_3DS_TOOLBAR_BG);
 	/* round only the right edge of the reload cell */
 	fb_fill_round_rect(surface, left + width - 10, top + 1, 9,
-			height - 2, 4, 0xFFE8E8E8);
+			height - 2, 4, FB_3DS_TOOLBAR_BG);
 	box = (nsfb_bbox_t) { reload_x, top + 2, reload_x + 1,
 			top + height - 2 };
 	nsfb_plot_rectangle_fill(surface, &box, 0xFFB0B0B0);
 
 	/* Divider below the bar. */
 	nsfb_plot_rectangle_fill(surface,
-			&(nsfb_bbox_t) { bounds.x0, 36, bounds.x1, 37 },
+			&(nsfb_bbox_t) { bounds.x0, bounds.y1 - 2,
+					bounds.x1, bounds.y1 - 1 },
 			0xFFD0D0D0);
 	nsfb_update(surface, &bounds);
 	return 0;
-}
-
-static int
-fb_3ds_url_bar_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
-{
-	struct gui_window *gw = cbi->context;
-	struct nsurl *url;
-	const char *address;
-
-	(void)widget;
-	if (cbi->event->type != NSFB_EVENT_KEY_UP)
-		return 0;
-
-	gw->menu_address_mode = true;
-	fb_menu_show(gw, true);
-	fbtk_set_text_hint(gw->menu_url, "Enter web address");
-	fbtk_set_text(gw->search_engine_button, "Search");
-	url = browser_window_access_url(gw->bw);
-	address = url == NULL ? "" : nsurl_access(url);
-	fbtk_set_text(gw->menu_url,
-			strcmp(address, "about:blank") == 0 ? "" : address);
-	fbtk_set_focus(gw->menu_url);
-	return 1;
 }
 
 static void
@@ -5268,7 +5484,7 @@ static void
 create_3ds_url_bar(struct gui_window *gw)
 {
 	fbtk_widget_t *bar, *target;
-	const int reload_x = FB_3DS_TOUCH_WIDTH - 8 - 46;
+	const int reload_x = FB_3DS_TOUCH_WIDTH - 4 - 46;
 
 	bar = fbtk_create_window(gw->window, FB_3DS_TOUCH_X, FB_3DS_URLBAR_Y,
 			FB_3DS_TOUCH_WIDTH, FB_3DS_URLBAR_HEIGHT,
@@ -5278,24 +5494,25 @@ create_3ds_url_bar(struct gui_window *gw)
 	target = fbtk_create_user(bar, 0, 0, FB_3DS_TOUCH_WIDTH,
 			FB_3DS_URLBAR_HEIGHT, NULL);
 	fbtk_set_handler(target, FBTK_CBT_REDRAW, fb_3ds_url_bar_redraw, gw);
+	fbtk_set_handler(target, FBTK_CBT_CLICK, fb_menu_url_click, gw);
+	fbtk_set_handler(target, FBTK_CBT_POINTERENTER, fb_url_move, gw);
 
 	gw->url_bar_favicon = fbtk_create_bitmap(bar, 7, 10, 16, 16,
-			FB_COLOUR_WHITE, &ui3ds_icon_favicon);
+			FB_COLOUR_WHITE, &internet);
 	fbtk_set_mapping(gw->url_bar_favicon, false);
 
-	gw->url_bar_text = fbtk_create_text(bar, 34, 8, 232, 22,
+	gw->url_bar_text = fbtk_create_text(bar, 12, 8, 254, 22,
 			FB_COLOUR_WHITE, FB_3DS_MENU_TEXT, false);
 	fbtk_set_handler(gw->url_bar_text, FBTK_CBT_CLICK,
-			fb_3ds_url_bar_click, gw);
+			fb_menu_url_click, gw);
 	fbtk_set_handler(gw->url_bar_text, FBTK_CBT_POINTERENTER,
 			fb_url_move, gw);
 	fbtk_set_text(gw->url_bar_text, "Enter a URL or search term");
 
-	target = fbtk_create_fill(bar, reload_x, 4, 46, 28,
-			0xFFE8E8E8);
+	target = fbtk_create_fill(bar, reload_x, 4, 46, 28, 0);
 	fbtk_set_handler(target, FBTK_CBT_CLICK, fb_reload_stop_click, gw);
-	gw->reload = fbtk_create_bitmap(bar, reload_x + 11, 6, 24, 24,
-			FB_COLOUR_WHITE, &ui3ds_icon_reload);
+	gw->reload = fbtk_create_bitmap(bar, reload_x + 13, 8, 20, 20,
+			FB_3DS_TOOLBAR_BG, fb_3ds_chrome_icon(FB_ICON_RELOAD, false));
 	fbtk_set_handler(gw->reload, FBTK_CBT_CLICK, fb_reload_stop_click, gw);
 	fbtk_set_mapping(bar, true);
 }
@@ -5389,9 +5606,12 @@ static fbtk_widget_t *
 fb_3ds_icon_button(fbtk_widget_t *toolbar, int x, int width,
 		struct fbtk_bitmap *bitmap, fbtk_callback click, void *pw)
 {
-	int icon_width = min(24, bitmap->width);
-	int icon_height = min(24, bitmap->height);
+	const int icon_width = 20;
+	const int icon_height = 20;
+	fbtk_widget_t *hit = fbtk_create_fill(toolbar, x, 1, width,
+			FB_3DS_TOOLBAR_HEIGHT - 1, 0);
 
+	fbtk_set_handler(hit, FBTK_CBT_CLICK, click, pw);
 	return fbtk_create_button(toolbar,
 			x + (width - icon_width) / 2,
 			(FB_3DS_TOOLBAR_HEIGHT - icon_height) / 2,
@@ -5419,22 +5639,9 @@ fb_tabs_toggle_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
+	fb_ui_sound_play();
 	fb_tabs_show(gw, !gw->tabs_panel->mapped);
 	return 1;
-}
-
-static void
-fb_3ds_toolbar_label(fbtk_widget_t *toolbar, int x, int width,
-		const char *text, fbtk_callback click, struct gui_window *gw)
-{
-	fbtk_widget_t *label;
-
-	fb_3ds_key_face(toolbar, x, 4, width, 27, FB_3DS_MENU_BUTTON,
-			FB_3DS_BUTTON_BORDER, FB_COLOUR_WHITE, click, gw);
-	label = fbtk_create_text(toolbar, x + 3, 8, width - 6, 18,
-			FB_3DS_MENU_BUTTON, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(label, text);
-	fbtk_set_handler(label, FBTK_CBT_CLICK, click, gw);
 }
 
 static void
@@ -5448,29 +5655,30 @@ create_3ds_toolbar(struct gui_window *gw)
 	gw->toolbar = toolbar;
 	fbtk_set_mapping(toolbar, true);
 	fbtk_create_fill(toolbar, 0, 0, FB_3DS_TOUCH_WIDTH, 1,
-			FB_3DS_TOOL_EDGE);
-	/* Faint separators between the seven official cells. */
+			FB_3DS_BUTTON_BORDER);
+	fbtk_create_fill(toolbar, 0, 1, FB_3DS_TOUCH_WIDTH, 1, FB_COLOUR_WHITE);
+	/* Keep the toolbar cells distinct without narrowing their touch areas. */
 	fbtk_create_fill(toolbar, 45, 3, 1, 22, 0xFFE0E0E0);
 	fbtk_create_fill(toolbar, 91, 3, 1, 22, 0xFFE0E0E0);
 	fbtk_create_fill(toolbar, 137, 3, 1, 22, 0xFFE0E0E0);
 	fbtk_create_fill(toolbar, 183, 3, 1, 22, 0xFFE0E0E0);
 	fbtk_create_fill(toolbar, 229, 3, 1, 22, 0xFFE0E0E0);
-	fbtk_create_fill(toolbar, 274, 3, 1, 22, 0xFFE0E0E0);
+	fbtk_create_fill(toolbar, 275, 3, 1, 22, 0xFFE0E0E0);
 
-	fb_3ds_icon_button(toolbar, 0, 45, &ui3ds_icon_bookmark,
+	fb_3ds_icon_button(toolbar, 0, 45, fb_3ds_chrome_icon(FB_ICON_BOOKMARK, true),
 			fb_menu_bookmarks_click, gw);
 	gw->back = fb_3ds_icon_button(toolbar, 45, 46,
-			&ui3ds_icon_back, fb_leftarrow_click, gw);
+			fb_3ds_chrome_icon(FB_ICON_BACK, false), fb_leftarrow_click, gw);
 	gw->forward = fb_3ds_icon_button(toolbar, 91, 46,
-			&ui3ds_icon_forward, fb_rightarrow_click, gw);
+			fb_3ds_chrome_icon(FB_ICON_FORWARD, false), fb_rightarrow_click, gw);
 	gw->zoom_out = fb_3ds_icon_button(toolbar, 137, 46,
-			&ui3ds_icon_zoom_out, fb_zoom_out_click, gw);
+			fb_3ds_chrome_icon(FB_ICON_ZOOM_OUT, false), fb_zoom_out_click, gw);
 	gw->zoom_in = fb_3ds_icon_button(toolbar, 183, 46,
-			&ui3ds_icon_zoom_in, fb_zoom_in_click, gw);
+			fb_3ds_chrome_icon(FB_ICON_ZOOM_IN, false), fb_zoom_in_click, gw);
 	fb_3ds_icon_button(toolbar, 229, 46,
-			&ui3ds_icon_tabs, fb_tabs_toggle_click, gw);
-	fb_3ds_icon_button(toolbar, 274, 46,
-			&ui3ds_icon_menu, fb_menu_click, gw);
+			fb_3ds_chrome_icon(FB_ICON_TABS, true), fb_tabs_toggle_click, gw);
+	fb_3ds_icon_button(toolbar, 275, 45,
+			fb_3ds_chrome_icon(FB_ICON_MENU, true), fb_menu_click, gw);
 }
 
 static void
@@ -5534,6 +5742,25 @@ fb_3ds_menu_toggle_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+static int
+fb_3ds_menu_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	nsfb_t *surface = fbtk_get_nsfb(widget);
+	nsfb_bbox_t bounds;
+
+	(void)cbi;
+	fbtk_get_bbox(widget, &bounds);
+	nsfb_claim(surface, &bounds);
+	fb_fill_round_rect(surface, bounds.x0, bounds.y0,
+			bounds.x1 - bounds.x0, bounds.y1 - bounds.y0, 6,
+			FB_3DS_BUTTON_BORDER);
+	fb_fill_round_rect(surface, bounds.x0 + 1, bounds.y0 + 1,
+			bounds.x1 - bounds.x0 - 2, bounds.y1 - bounds.y0 - 2, 5,
+			FB_3DS_MENU_BG);
+	nsfb_update(surface, &bounds);
+	return 0;
+}
+
 static void
 create_3ds_menu(struct gui_window *gw)
 {
@@ -5544,21 +5771,13 @@ create_3ds_menu(struct gui_window *gw)
 			FB_3DS_TOOLBAR_Y - FB_ACTION_HEIGHT,
 			FB_ACTION_ADDRESS_WIDTH, FB_ACTION_HEIGHT, FB_3DS_MENU_BG);
 	gw->menu = menu;
-	fbtk_create_fill(menu, 0, 0, FB_ACTION_ADDRESS_WIDTH, FB_ACTION_HEIGHT,
-			FB_3DS_MENU_BG);
-	fbtk_create_fill(menu, 0, 0, FB_ACTION_ADDRESS_WIDTH, 1,
-			FB_3DS_BUTTON_BORDER);
-	fbtk_create_fill(menu, 0, FB_ACTION_HEIGHT - 1,
-			FB_ACTION_ADDRESS_WIDTH, 1, FB_3DS_BUTTON_BORDER);
-	fbtk_create_fill(menu, 0, 0, 1, FB_ACTION_HEIGHT, FB_3DS_BUTTON_BORDER);
-	fbtk_create_fill(menu, FB_ACTION_ADDRESS_WIDTH - 1, 0, 1,
-			FB_ACTION_HEIGHT, FB_3DS_BUTTON_BORDER);
+	fbtk_set_handler(menu, FBTK_CBT_REDRAW, fb_3ds_menu_redraw, NULL);
 
-	address = fbtk_create_window(menu, 0, 0, FB_ACTION_ADDRESS_WIDTH,
-			FB_ACTION_ADDRESS_HEIGHT, FB_3DS_MENU_HEADER);
+	address = fbtk_create_window(menu, 2, 2, FB_ACTION_ADDRESS_WIDTH - 4,
+			FB_ACTION_ADDRESS_HEIGHT - 2, FB_3DS_MENU_HEADER);
 	gw->menu_address_bar = address;
-	fbtk_create_fill(address, 0, FB_ACTION_ADDRESS_HEIGHT - 1,
-			FB_ACTION_ADDRESS_WIDTH, 1, FB_3DS_BUTTON_BORDER);
+	fbtk_create_fill(address, 0, FB_ACTION_ADDRESS_HEIGHT - 3,
+			0, 1, FB_3DS_BUTTON_BORDER);
 	fb_3ds_key_face(address, 6, 7, 62, 28, FB_3DS_BUTTON_BG,
 			FB_3DS_BUTTON_BORDER, FB_COLOUR_WHITE,
 			fb_search_engine_click, gw);
@@ -5573,9 +5792,9 @@ create_3ds_menu(struct gui_window *gw)
 	fbtk_set_text_hint(gw->menu_url, "Enter a URL or search term");
 	fbtk_set_handler(gw->menu_url, FBTK_CBT_POINTERENTER, fb_url_move, gw);
 
-	actions = fbtk_create_window(menu, 0, FB_ACTION_ADDRESS_HEIGHT,
-			FB_ACTION_ADDRESS_WIDTH,
-			FB_ACTION_HEIGHT - FB_ACTION_ADDRESS_HEIGHT, FB_3DS_MENU_BG);
+	actions = fbtk_create_window(menu, 2, FB_ACTION_ADDRESS_HEIGHT,
+			FB_ACTION_ADDRESS_WIDTH - 4,
+			FB_ACTION_HEIGHT - FB_ACTION_ADDRESS_HEIGHT - 2, 0);
 	gw->menu_actions = actions;
 	fbtk_set_mapping(actions, true);
 
@@ -5625,7 +5844,7 @@ create_3ds_menu(struct gui_window *gw)
 	y += 28;
 
 	gw->menu_status = fbtk_create_text(actions, 8, y,
-			FB_ACTION_ADDRESS_WIDTH - 16, 18, FB_3DS_MENU_BG,
+			FB_ACTION_ADDRESS_WIDTH - 16, 14, FB_3DS_MENU_BG,
 			FB_3DS_STATUS_MUTED, false);
 	fbtk_set_mapping(menu, false);
 }
@@ -5672,92 +5891,119 @@ fb_start_shortcuts_refresh(struct gui_window *gw)
 
 #define FB_SHORTCUT_HEIGHT 32
 
+static void
+fb_start_favicon(nsfb_t *surface, int x, int y, const char *label,
+		const nsfb_bbox_t *clip)
+{
+	struct rect text = { max(x, clip->x0), max(y, clip->y0),
+			min(x + 22, clip->x1), min(y + 22, clip->y1) };
+	char initial[5] = "?";
+
+	if (label != NULL && label[0] != '\0') {
+		size_t len = utf8_next(label, strlen(label), 0);
+
+		if (len < sizeof(initial)) {
+			memcpy(initial, label, len);
+			initial[len] = '\0';
+		}
+	}
+	fb_fill_round_rect(surface, x, y, 22, 22, 4, FB_3DS_ACCENT_LIGHT);
+	if (text.x0 < text.x1 && text.y0 < text.y1)
+		fb_controls_text(&text, x + 6, y + 16, 13, FB_3DS_ICON_INK, initial);
+}
+
+struct fb_globe_projection {
+	int x, y, radius;
+	float pitch_sin, pitch_cos, roll_sin, roll_cos;
+};
+
 static bool
-fb_contains_ci(const char *haystack, const char *needle)
+fb_globe_project(const struct fb_globe_projection *sphere, float lat,
+		float lon, int point[2])
 {
-	size_t len = strlen(needle);
+	float r = cosf(lat);
+	float x = r * sinf(lon);
+	float y = sinf(lat);
+	float z = r * cosf(lon);
+	float tilted_y = y * sphere->pitch_cos - z * sphere->pitch_sin;
 
-	if (haystack == NULL)
-		return false;
-	for (; *haystack != '\0'; haystack++) {
-		if (strncasecmp(haystack, needle, len) == 0)
-			return true;
+	point[0] = sphere->x + (int)roundf(sphere->radius *
+			(x * sphere->roll_cos - tilted_y * sphere->roll_sin));
+	point[1] = sphere->y + (int)roundf(sphere->radius *
+			(x * sphere->roll_sin + tilted_y * sphere->roll_cos));
+	return y * sphere->pitch_sin + z * sphere->pitch_cos >= 0;
+}
+
+/* Project a narrow band on the front of the sphere. The last two points
+ * of one quad become the first two points of its neighbour. */
+static void
+fb_globe_band(nsfb_t *surface, const struct fb_globe_projection *sphere,
+		float angle, bool meridian, float half_width, colour ink)
+{
+	const float pi = 3.14159265f;
+	float limit = meridian ? pi / 2.0f : pi;
+	int segments = meridian ? 18 : 36;
+	int edge[4], quad[8];
+	bool previous_visible = false;
+	int step;
+
+	for (step = 0; step <= segments; step++) {
+		float t = limit * (2.0f * step / segments - 1.0f);
+		float lower = angle - half_width;
+		float upper = angle + half_width;
+		bool lower_visible = fb_globe_project(sphere, meridian ? t : lower,
+				meridian ? lower : t, edge);
+		bool upper_visible = fb_globe_project(sphere, meridian ? t : upper,
+				meridian ? upper : t, edge + 2);
+		bool visible = lower_visible || upper_visible;
+
+		if (previous_visible && visible) {
+			quad[4] = edge[2];
+			quad[5] = edge[3];
+			quad[6] = edge[0];
+			quad[7] = edge[1];
+			nsfb_plot_polygon(surface, quad, 4, ink);
+		}
+		memcpy(quad, edge, sizeof(edge));
+		previous_visible = visible;
 	}
-	return false;
 }
 
 static void
-fb_start_favicon(nsfb_t *surface, int x, int y, const char *url,
-		const char *label)
+fb_globe_paint(nsfb_t *surface, int x, int y, int radius, float yaw,
+		float roll, colour fill, colour ink)
 {
-	nsfb_bbox_t box = { x, y, x + 22, y + 22 };
-	nsfb_bbox_t inner = { x + 4, y + 4, x + 18, y + 18 };
-	nsfb_bbox_t bitmap_box = { x, y, x + 16, y + 16 };
-	struct rect text = { x, y, x + 22, y + 22 };
-	struct fbtk_bitmap *icon = NULL;
-	colour tint = FB_3DS_ACCENT;
-	char letter[2] = { '?', '\0' };
-
-	if (fb_contains_ci(url, "google."))
-		icon = &ui3ds_favicon_google;
-	else if (fb_contains_ci(url, "yahoo."))
-		icon = &ui3ds_favicon_yahoo;
-	else if (fb_contains_ci(url, "youtube.") ||
-		 fb_contains_ci(url, "youtu.be"))
-		icon = &ui3ds_favicon_youtube;
-	else if (fb_contains_ci(url, "naver."))
-		icon = &ui3ds_favicon_naver;
-	else if (fb_contains_ci(url, "nintendo."))
-		icon = &ui3ds_favicon_nintendo;
-
-	if (icon != NULL) {
-		nsfb_plot_bitmap(surface, &bitmap_box,
-				(nsfb_colour_t *)icon->pixdata,
-				icon->width, icon->height, icon->width, true);
-		return;
-	}
-
-	if (label != NULL && label[0] != '\0')
-		letter[0] = label[0];
-	if (fb_contains_ci(label, "youtube"))
-		tint = 0xFF3539E5;
-	else if (fb_contains_ci(label, "google"))
-		tint = 0xFFF48542;
-	else if (fb_contains_ci(label, "yahoo"))
-		tint = 0xFFA21F7B;
-	else if (fb_contains_ci(label, "nintendo"))
-		tint = 0xFF2F2FD3;
-
-	nsfb_plot_rectangle_fill(surface, &box, FB_COLOUR_WHITE);
-	nsfb_plot_rectangle(surface, &box, 1, FB_3DS_BUTTON_BORDER, false, false);
-	nsfb_plot_rectangle_fill(surface, &inner, tint);
-	fb_controls_text(&text, x + 7, y + 17, 13, FB_COLOUR_WHITE, letter);
-}
-
-static void
-fb_start_globe(nsfb_t *surface, int cx, int cy, int radius, colour fill)
-{
-	nsfb_bbox_t ellipse = { cx - radius, cy - radius,
-			cx + radius, cy + radius };
-	nsfb_plot_pen_t pen;
+	const float pi = 3.14159265f;
+	int rim = max(1, radius / 18);
+	float half_width = max(0.036f, 0.75f / radius);
+	struct fb_globe_projection sphere = {
+		.x = x, .y = y, .radius = radius - rim,
+		.pitch_sin = -0.259f, .pitch_cos = 0.966f,
+		.roll_sin = sinf(roll), .roll_cos = cosf(roll)
+	};
+	nsfb_bbox_t disc = { x - radius, y - radius, x + radius, y + radius };
 	int i;
 
-	nsfb_plot_ellipse_fill(surface, &ellipse, fill);
-	pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
-	pen.stroke_width = 2;
-	pen.stroke_colour = FB_3DS_MENU_BG;
-	for (i = -2; i <= 2; i++) {
-		int offset = i * radius / 3;
-		int half = (int)sqrt((double)(radius * radius - offset * offset));
-		nsfb_bbox_t line = { cx - half, cy + offset,
-				cx + half, cy + offset };
+	nsfb_plot_ellipse_fill(surface, &disc, ink);
+	disc = (nsfb_bbox_t) { x - sphere.radius, y - sphere.radius,
+			x + sphere.radius, y + sphere.radius };
+	nsfb_plot_ellipse_fill(surface, &disc, fill);
+	for (i = -1; i <= 1; i++)
+		fb_globe_band(surface, &sphere, i * 0.60f, false, half_width, ink);
+	for (i = 0; i < 8; i++)
+		fb_globe_band(surface, &sphere, yaw + i * pi / 4.0f, true,
+				i == 0 ? half_width * 1.8f : half_width, ink);
+}
 
-		nsfb_plot_line(surface, &line, &pen);
-		line = (nsfb_bbox_t) { cx + offset, cy - half,
-				cx + offset, cy + half };
-		nsfb_plot_line(surface, &line, &pen);
-	}
-	nsfb_plot_ellipse(surface, &ellipse, FB_3DS_MENU_BG);
+static void
+fb_start_globe(nsfb_t *surface, int x, int y, unsigned int elapsed)
+{
+	const float turn = 6.28318531f;
+	float yaw = turn * (elapsed % FB_3DS_GLOBE_PERIOD_MS) /
+			FB_3DS_GLOBE_PERIOD_MS;
+
+	fb_globe_paint(surface, x, y, 104, yaw, -0.34f,
+			0xfffbf6ef, 0xffe1c4a5);
 }
 
 static int
@@ -5774,14 +6020,16 @@ fb_start_shortcuts_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	nsfb_plot_set_clip(surface, &bounds);
 	nsfb_plot_rectangle_fill(surface, &bounds, FB_3DS_MENU_BG);
 
-	fb_start_globe(surface, bounds.x1 - 40, bounds.y0 + 85, 70,
-			FB_3DS_ACCENT_LIGHT);
+	fb_start_globe(surface, bounds.x1 - 67, bounds.y0 + 108,
+			gw->start_globe_animating ?
+			(unsigned int)((osGetTime() - gw->start_globe_started) %
+					FB_3DS_GLOBE_PERIOD_MS) : gw->start_globe_phase);
 
-	clip = (struct rect) { bounds.x0, bounds.y0, bounds.x1, bounds.y1 };
+	clip = (struct rect) { bounds.x0 + 24, bounds.y0, bounds.x1 - 18, bounds.y1 };
 	if (gw->start_bookmarks[0] < 0) {
-		fb_controls_text(&clip, bounds.x0, bounds.y0 + 24, 14,
+		fb_controls_text(&clip, clip.x0, bounds.y0 + 24, 14,
 				FB_3DS_STATUS_MUTED,
-				"Save a page to add a shortcut here.");
+				"Save a page to add it here.");
 	}
 	for (slot = 0; slot < FB_START_SHORTCUTS &&
 			gw->start_bookmarks[slot] >= 0; slot++) {
@@ -5790,14 +6038,48 @@ fb_start_shortcuts_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		const char *label = bookmark->title[0] != '\0' ?
 				bookmark->title : bookmark->url;
 		int y = bounds.y0 + slot * FB_SHORTCUT_HEIGHT;
+		struct rect label_clip = clip;
 
-		fb_start_favicon(surface, bounds.x0, y + 4, bookmark->url,
-				label);
-		fb_controls_text(&clip, bounds.x0 + 32, y + 23, 14,
-				FB_3DS_MENU_TEXT, label);
+		nsfb_plot_set_clip(surface, &bounds);
+		fb_start_favicon(surface, clip.x0, y + 4, label, &bounds);
+		label_clip.x0 += 30;
+		fb_controls_label(&label_clip, y + 22, 14, FB_3DS_MENU_TEXT,
+				label, false);
 	}
 	nsfb_update(surface, &bounds);
 	return 0;
+}
+
+static void
+fb_start_globe_tick(void *pw)
+{
+	struct gui_window *gw = pw;
+
+	if (!gw->start_globe_animating)
+		return;
+
+	fbtk_request_redraw(gw->new_tab_shortcuts);
+	framebuffer_schedule(FB_3DS_GLOBE_FRAME_MS, fb_start_globe_tick, gw);
+}
+
+static void
+fb_start_globe_update(struct gui_window *gw)
+{
+	bool visible = gw == fb_active_window && gw->start_panel->mapped &&
+			!fb_3ds_overlay_visible(gw);
+
+	if (visible == gw->start_globe_animating)
+		return;
+
+	gw->start_globe_animating = visible;
+	if (visible) {
+		gw->start_globe_started = osGetTime() - gw->start_globe_phase;
+		fb_start_globe_tick(gw);
+	} else {
+		gw->start_globe_phase = (osGetTime() - gw->start_globe_started) %
+				FB_3DS_GLOBE_PERIOD_MS;
+		framebuffer_schedule(-1, fb_start_globe_tick, gw);
+	}
 }
 
 static int
@@ -5809,7 +6091,7 @@ fb_start_shortcuts_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP ||
 	    cbi->event->value.keycode != NSFB_KEY_MOUSE_1 ||
-	    cbi->x < 0 || cbi->y < 0 || slot < 0 ||
+	    cbi->x < 24 || cbi->y < 0 || slot < 0 ||
 	    slot >= FB_START_SHORTCUTS)
 		return 0;
 	if (fb_3ds_overlay_visible(gw)) {
@@ -5822,69 +6104,75 @@ fb_start_shortcuts_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 }
 
 static void
+fb_preview_background(nsfb_t *surface, const nsfb_bbox_t *area, int first_row)
+{
+	static colour rows[FB_3DS_SCREEN_HEIGHT - FB_3DS_STATUS_HEIGHT];
+	nsfb_bbox_t stripe;
+	int y;
+
+	if (area->x0 >= area->x1 || area->y0 >= area->y1)
+		return;
+	if (rows[0] == 0) {
+		static const uint8_t threshold[] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+		const int height = sizeof(rows) / sizeof(rows[0]);
+
+		/* Mix adjacent shades on scanlines. Match the green channel to
+		 * the red and blue steps of the RGB565 display to keep the grey
+		 * neutral instead of introducing coloured bands. */
+		for (y = 0; y < height; y++) {
+			int step = y * 16 / (height - 1);
+			colour shade = (28 - (step + threshold[y % 8]) / 8) << 3;
+
+			rows[y] = 0xff000000 | shade << 16 | (shade + 4) << 8 | shade;
+		}
+	}
+	stripe = *area;
+	for (y = area->y0; y < area->y1; y++) {
+		stripe.y0 = y;
+		stripe.y1 = y + 1;
+		nsfb_plot_rectangle_fill(surface, &stripe, rows[y - first_row]);
+	}
+}
+
+static void
+fb_preview_badge(nsfb_t *surface, int x, int y)
+{
+	nsfb_bbox_t shadow = { x - 13, y - 12, x + 13, y + 14 };
+	nsfb_bbox_t badge = { x - 13, y - 13, x + 13, y + 13 };
+
+	nsfb_plot_ellipse_fill(surface, &shadow, FB_3DS_BUTTON_BORDER);
+	nsfb_plot_ellipse_fill(surface, &badge, FB_COLOUR_WHITE);
+	fb_globe_paint(surface, x, y, 8, 0.21f, -0.27f,
+			FB_COLOUR_WHITE, FB_3DS_STATUS_BLUE);
+}
+
+static void
 fb_start_top_draw(struct gui_window *gw, fbtk_widget_t *widget)
 {
 	nsfb_t *surface;
-	nsfb_bbox_t bounds, shape, ellipse;
-	nsfb_plot_pen_t pen;
+	nsfb_bbox_t bounds;
 	struct rect clip;
-	int y, cx, cy;
+	int cx, cy;
 
 	if (gw->start_panel == NULL || !gw->start_panel->mapped)
 		return;
 	surface = fbtk_get_nsfb(widget);
 	if (surface == NULL)
 		return;
-
 	bounds = (nsfb_bbox_t) { fbtk_get_absx(widget),
 			fbtk_get_absy(widget) + FB_3DS_STATUS_HEIGHT,
 			fbtk_get_absx(widget) + fbtk_get_width(widget),
 			fbtk_get_absy(widget) + FB_3DS_SCREEN_HEIGHT };
 	nsfb_claim(surface, &bounds);
 	nsfb_plot_set_clip(surface, &bounds);
-	nsfb_plot_rectangle_fill(surface, &bounds, FB_3DS_STATUS_BG);
-
-	for (y = bounds.y0 + 4; y < bounds.y1; y += 6) {
-		shape = (nsfb_bbox_t) { bounds.x0, y, bounds.x1, y + 1 };
-		nsfb_plot_rectangle_fill(surface, &shape, 0xFFE8E8E8);
-	}
-
+	fb_preview_background(surface, &bounds, bounds.y0);
 	cx = (bounds.x0 + bounds.x1) / 2;
-	cy = (bounds.y0 + bounds.y1) / 2 - 8;
-	shape = (nsfb_bbox_t) { cx - 15, cy - 15, cx + 15, cy + 15 };
-	nsfb_plot_rectangle_fill(surface, &shape, 0xFFE2E2E2);
-	nsfb_plot_rectangle(surface, &shape, 1, 0xFF777777, false, false);
-	ellipse = (nsfb_bbox_t) { cx - 9, cy - 9, cx + 9, cy + 9 };
-	nsfb_plot_ellipse(surface, &ellipse, 0xFF777777);
-	pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
-	pen.stroke_width = 1;
-	pen.stroke_colour = 0xFF777777;
-	shape = (nsfb_bbox_t) { cx - 9, cy, cx + 9, cy };
-	nsfb_plot_line(surface, &shape, &pen);
-	shape = (nsfb_bbox_t) { cx, cy - 9, cx, cy + 9 };
-	nsfb_plot_line(surface, &shape, &pen);
+	cy = bounds.y1 - 36;
+	fb_preview_badge(surface, cx, cy);
 
 	clip = (struct rect) { bounds.x0, bounds.y0, bounds.x1, bounds.y1 };
-	fb_controls_text(&clip, cx - 38, cy + 42, 16, FB_3DS_MENU_TEXT,
-			"New page");
+	fb_controls_title(&clip, cx, bounds.y1 - 8, "New page");
 	nsfb_update(surface, &bounds);
-}
-
-static void
-fb_page_top_area(nsfb_t *surface, nsfb_bbox_t *area, int phase_y)
-{
-	nsfb_bbox_t line;
-	int y;
-
-	if (area->x0 >= area->x1 || area->y0 >= area->y1)
-		return;
-	nsfb_plot_rectangle_fill(surface, area, 0xFFF2F2F2);
-	for (y = phase_y; y < area->y1; y += 6) {
-		if (y < area->y0)
-			continue;
-		line = (nsfb_bbox_t) { area->x0, y, area->x1, y + 1 };
-		nsfb_plot_rectangle_fill(surface, &line, 0xFFE8E8E8);
-	}
 }
 
 static int
@@ -5893,7 +6181,7 @@ fb_page_top_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct gui_window *gw = cbi->context;
 	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
 	nsfb_t *surface = fbtk_get_nsfb(widget);
-	nsfb_bbox_t bounds, top, left, right, shape, ellipse;
+	nsfb_bbox_t bounds, top, left, right;
 	struct rect clip;
 	const char *title;
 	int page_y, page_x0, page_x1, content_w, cx, cy;
@@ -5931,86 +6219,57 @@ fb_page_top_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	 * column has not reached, plus the margins beside the 320 px column.
 	 * It therefore stays still while the page slides over it. */
 	top = (nsfb_bbox_t) { bounds.x0, bounds.y0, bounds.x1, page_y };
-	fb_page_top_area(surface, &top, bounds.y0 + 4);
+	fb_preview_background(surface, &top, bounds.y0);
 	if (page_y < bounds.y1) {
 		left = (nsfb_bbox_t) { bounds.x0, page_y,
 				page_x0, bounds.y1 };
 		right = (nsfb_bbox_t) { page_x1, page_y,
 				bounds.x1, bounds.y1 };
-		fb_page_top_area(surface, &left, bounds.y0 + 4);
-		fb_page_top_area(surface, &right, bounds.y0 + 4);
+		fb_preview_background(surface, &left, bounds.y0);
+		fb_preview_background(surface, &right, bounds.y0);
 	}
 
 	if (page_y > bounds.y0) {
 		cx = (bounds.x0 + bounds.x1) / 2;
-		cy = bounds.y0 + 150;
+		cy = bounds.y1 - 56;
 		clip = (struct rect) { bounds.x0, bounds.y0,
 				bounds.x1, page_y };
 		nsfb_plot_set_clip(surface, &top);
 
-		ellipse = (nsfb_bbox_t) { cx - 14, cy - 14,
-				cx + 14, cy + 14 };
-		nsfb_plot_ellipse_fill(surface, &ellipse, 0xFFDCDCDC);
-		nsfb_plot_ellipse(surface, &ellipse, 0xFF777777);
-		shape = (nsfb_bbox_t) { cx - 9, cy, cx + 9, cy };
-		nsfb_plot_rectangle_fill(surface, &shape, 0xFFFFFFFF);
-		shape = (nsfb_bbox_t) { cx, cy - 9, cx, cy + 9 };
-		nsfb_plot_rectangle_fill(surface, &shape, 0xFFFFFFFF);
-		shape = (nsfb_bbox_t) { cx - 12, cy - 5, cx + 12, cy - 3 };
-		nsfb_plot_rectangle_fill(surface, &shape, 0xFFFFFFFF);
-		shape = (nsfb_bbox_t) { cx - 12, cy + 3, cx + 12, cy + 5 };
-		nsfb_plot_rectangle_fill(surface, &shape, 0xFFFFFFFF);
+		if (cy + 14 <= page_y)
+			fb_preview_badge(surface, cx, cy);
 
 		title = browser_window_get_title(gw->bw);
-		if (title == NULL || title[0] == '\0')
-			title = "Internet";
-		{
-			char first[96], second[96];
-			const char *space = NULL;
-			size_t len = strlen(title);
-			size_t cut = len;
-			size_t i;
-			first[0] = '\0';
-			second[0] = '\0';
-			if (len > 34) {
-				for (i = 34; i > 0; i--) {
-					if (title[i] == ' ') {
-						space = title + i;
-						break;
-					}
-				}
-				cut = space != NULL ?
-						(size_t)(space - title) : 34;
-			}
-			if (cut > sizeof(first) - 1)
-				cut = sizeof(first) - 1;
-			memcpy(first, title, cut);
-			first[cut] = '\0';
-			if (title[cut] != '\0') {
-				const char *rest = title + cut;
-				while (*rest == ' ')
-					rest++;
-				snprintf(second, sizeof(second), "%s", rest);
-			}
-			fb_controls_text(&clip, cx - (int)strlen(first) * 4,
-					cy + 28, 15, FB_3DS_MENU_TEXT, first);
-			if (second[0] != '\0')
-				fb_controls_text(&clip,
-						cx - (int)strlen(second) * 4,
-						cy + 44, 15,
-						FB_3DS_MENU_TEXT, second);
+		if (title == NULL || title[0] == '\0' || strcmp(title, "about:blank") == 0)
+			title = gw->throbber_index >= 0 ? "Loading page" : "New page";
+		fb_controls_title(&clip, cx, cy + 29, title);
+	}
+	if (bwidget != NULL) {
+		int content_height;
+		int viewport = gw->toolbar_hidden ? FB_3DS_PAGE_HEIGHT :
+				FB_3DS_TOOLBAR_Y;
+
+		if (browser_window_get_extents(gw->bw, true, &content_w,
+				&content_height) == NSERROR_OK &&
+		    content_height + bwidget->origin_y > viewport) {
+			int scroll_extent = content_height + bwidget->origin_y;
+			nsfb_bbox_t track = { bounds.x1 - 7, bounds.y0 + 4,
+					bounds.x1 - 3, bounds.y1 - 4 };
+			int track_height = track.y1 - track.y0;
+			int thumb_height = max(12, (int)((int64_t)track_height *
+					viewport / scroll_extent));
+			int scroll_range = scroll_extent - viewport;
+			int position = min(bwidget->scrolly, scroll_range);
+			nsfb_bbox_t thumb = track;
+
+			thumb.y0 += (int)((int64_t)(track_height - thumb_height) *
+					position / scroll_range);
+			thumb.y1 = thumb.y0 + thumb_height;
+			nsfb_plot_set_clip(surface, &bounds);
+			nsfb_plot_rectangle_fill(surface, &track, FB_3DS_ACCENT_LIGHT);
+			nsfb_plot_rectangle_fill(surface, &thumb, FB_3DS_ACCENT);
 		}
 	}
-	/* Thin scrollbar on the right, mirroring the official preview. */
-	nsfb_plot_set_clip(surface, &bounds);
-	nsfb_plot_rectangle_fill(surface,
-			&(nsfb_bbox_t) { bounds.x1 - 7, bounds.y0 + 4,
-					bounds.x1 - 3, bounds.y1 - 4 },
-			0xFFD8D8D8);
-	nsfb_plot_rectangle_fill(surface,
-			&(nsfb_bbox_t) { bounds.x1 - 7, bounds.y0 + 4,
-					bounds.x1 - 3, bounds.y0 + 24 },
-			0xFF7FE6E6);
 	nsfb_plot_set_clip(surface, NULL);
 	nsfb_update(surface, &bounds);
 	return 0;
@@ -6029,8 +6288,7 @@ fb_page_top_update(struct gui_window *gw)
 	if (bwidget->origin_y == 240) {
 		if (!gw->page_top->mapped) {
 			fbtk_set_mapping(gw->page_top, true);
-		} else if (bwidget->scrolly <= 0) {
-			/* Keep the title fresh while the page is at rest. */
+		} else {
 			fbtk_request_redraw(gw->page_top);
 		}
 	} else if (gw->page_top->mapped) {
@@ -6050,11 +6308,12 @@ create_3ds_start_page(struct gui_window *gw)
 			FB_3DS_MENU_BG);
 	gw->start_panel = panel;
 
-	widget = fbtk_create_text(panel, 36, 16, 270, 22, FB_3DS_MENU_BG,
-			FB_3DS_START_ACCENT, false);
-	fbtk_set_text(widget, "Most Visited Bookmarks");
+	widget = fbtk_create_text(panel, 24, 13, 250, 22, FB_3DS_MENU_BG,
+			FB_3DS_ACCENT, false);
+	fbtk_set_text(widget, "Frequently visited");
 
-	gw->new_tab_shortcuts = fbtk_create_user(panel, 36, 42, 276, 132, NULL);
+	gw->new_tab_shortcuts = fbtk_create_user(panel, 0, 41,
+			FB_3DS_TOUCH_WIDTH, 132, NULL);
 	fbtk_set_handler(gw->new_tab_shortcuts, FBTK_CBT_REDRAW,
 			fb_start_shortcuts_redraw, gw);
 	fbtk_set_handler(gw->new_tab_shortcuts, FBTK_CBT_CLICK,
@@ -6089,19 +6348,17 @@ create_3ds_bookmarks(struct gui_window *gw)
 	fbtk_widget_t *window, *widget;
 
 	window = fbtk_create_window(gw->window, FB_3DS_TOUCH_X, FB_3DS_SCREEN_HEIGHT,
-			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_3DS_MENU_BG);
+			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_3DS_PANEL_BG);
 	gw->bookmarks_window = window;
-	fbtk_create_fill(window, 0, 0, 0, 34, FB_3DS_MENU_HEADER);
-	gw->bookmark_tab = fbtk_create_text_button(window, 7, 4, 113, 25,
-			FB_3DS_MENU_BUTTON, FB_3DS_MENU_TEXT, fb_saved_pages_tab_click, gw);
+	gw->bookmark_tab = fbtk_create_text_button(window, 8, 7, 149, 29,
+			FB_3DS_ACCENT_LIGHT, FB_3DS_MENU_TEXT, fb_saved_pages_tab_click, gw);
 	fbtk_set_text(gw->bookmark_tab, "Bookmarks");
-	gw->history_tab = fbtk_create_text_button(window, 125, 4, 100, 25,
+	gw->history_tab = fbtk_create_text_button(window, 163, 7, 149, 29,
 			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, fb_saved_pages_tab_click, gw);
 	fbtk_set_text(gw->history_tab, "History");
-	widget = fbtk_create_text_button(window, 250, 4, 63, 25,
-			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, fb_bookmarks_hide_click, gw);
-	fbtk_set_text(widget, "Back");
-	gw->bookmark_list = fbtk_create_user(window, 7, 34, 306,
+	gw->bookmark_count_label = fbtk_create_text(window, 12, 39, 136, 17,
+			FB_3DS_PANEL_BG, FB_3DS_STATUS_MUTED, false);
+	gw->bookmark_list = fbtk_create_user(window, 10, 57, 300,
 			FB_BOOKMARK_LIST_HEIGHT, NULL);
 	fbtk_set_handler(gw->bookmark_list, FBTK_CBT_REDRAW,
 			fb_bookmarks_redraw, gw);
@@ -6109,11 +6366,15 @@ create_3ds_bookmarks(struct gui_window *gw)
 			fb_bookmarks_click, gw);
 	fbtk_set_handler(gw->bookmark_list, FBTK_CBT_POINTERMOVE,
 			fb_bookmarks_move, gw);
-	fbtk_create_fill(window, 0, 199, 0, 41, FB_3DS_MENU_HEADER);
-	gw->bookmark_action = fbtk_create_text_button(window, 7, 205, 126, 28,
-			FB_3DS_MENU_BUTTON, FB_3DS_MENU_TEXT, fb_saved_pages_action_click, gw);
-	gw->bookmark_status = fbtk_create_text(window, 140, 208, 171, 21,
-			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
+	fbtk_create_fill(window, 0, 203, FB_3DS_TOUCH_WIDTH, 37, FB_3DS_MENU_BG);
+	fbtk_create_fill(window, 0, 203, FB_3DS_TOUCH_WIDTH, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text_button(window, 8, 208, 66, 26,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_bookmarks_hide_click, gw);
+	fbtk_set_text(widget, "Back");
+	gw->bookmark_status = fbtk_create_text(window, 150, 39, 157, 17,
+			FB_3DS_PANEL_BG, FB_3DS_STATUS_MUTED, false);
+	gw->bookmark_action = fbtk_create_text_button(window, 198, 208, 114, 26,
+			FB_3DS_ACCENT_LIGHT, FB_3DS_MENU_TEXT, fb_saved_pages_action_click, gw);
 	fbtk_set_mapping(window, false);
 }
 
@@ -6128,53 +6389,40 @@ fb_bookmark_edit_enter(void *pw, char *text)
 static void
 create_3ds_bookmark_edit(struct gui_window *gw)
 {
-	fbtk_widget_t *window;
-	fbtk_widget_t *widget;
+	fbtk_widget_t *window, *widget;
 
 	window = fbtk_create_window(gw->window, FB_3DS_TOUCH_X, FB_3DS_SCREEN_HEIGHT,
-			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT,
-			0x00000000);
-	fbtk_create_fill(window,0, 0,0, 240, FB_3DS_MENU_BG);
+			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_3DS_PANEL_BG);
 	gw->bookmark_edit_window = window;
-
-	fbtk_create_fill(window,0, 0,0, 28, FB_3DS_MENU_HEADER);
-	widget = fbtk_create_text(window,8, 2,230, 24,
-			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
+	fbtk_create_fill(window, 0, 0, FB_3DS_TOUCH_WIDTH, 36, FB_3DS_MENU_BG);
+	fbtk_create_fill(window, 0, 35, FB_3DS_TOUCH_WIDTH, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text(window, 12, 5, 296, 24,
+			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Edit bookmark");
 
-	widget = fbtk_create_text_button(window,262, 2,52, 24,
-			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
-			fb_bookmark_edit_back_click, gw);
-	fbtk_set_text(widget, "Back");
-
-	widget = fbtk_create_text(window,8, 36,304, 14,
-			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
+	widget = fbtk_create_text(window, 12, 46, 296, 18,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Title");
-	gw->bookmark_edit_title = fbtk_create_writable_text(window,8, 50,304, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
-			true, fb_bookmark_edit_enter, gw);
+	gw->bookmark_edit_title = fbtk_create_writable_text(window, 12, 66, 296, 32,
+			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, true, fb_bookmark_edit_enter, gw);
 
-	widget = fbtk_create_text(window,8, 88,304, 14,
-			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
+	widget = fbtk_create_text(window, 12, 112, 296, 18,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(widget, "Address");
-	gw->bookmark_edit_url = fbtk_create_writable_text(window,8, 102,304, 30, FB_COLOUR_WHITE, FB_COLOUR_BLACK,
-			true, fb_bookmark_edit_enter, gw);
+	gw->bookmark_edit_url = fbtk_create_writable_text(window, 12, 132, 296, 32,
+			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, true, fb_bookmark_edit_enter, gw);
 
-	widget = fbtk_create_text_button(window,8, 150,100, 34,
-			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
-			fb_bookmark_edit_save_click, gw);
-	fbtk_set_text(widget, "Save");
-
-	widget = fbtk_create_text_button(window,110, 150,100, 34,
-			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
-			fb_bookmark_edit_delete_click, gw);
-	fbtk_set_text(widget, "Delete");
-
-	widget = fbtk_create_text_button(window,212, 150,100, 34,
-			FB_3DS_MENU_ROW, FB_COLOUR_BLACK,
-			fb_bookmark_edit_back_click, gw);
+	fbtk_create_fill(window, 0, 199, FB_3DS_TOUCH_WIDTH, 41, FB_3DS_MENU_BG);
+	fbtk_create_fill(window, 0, 199, FB_3DS_TOUCH_WIDTH, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text_button(window, 12, 206, 90, 28,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_bookmark_edit_back_click, gw);
 	fbtk_set_text(widget, "Cancel");
-
-
+	widget = fbtk_create_text_button(window, 115, 206, 90, 28,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_bookmark_edit_delete_click, gw);
+	fbtk_set_text(widget, "Delete");
+	widget = fbtk_create_text_button(window, 218, 206, 90, 28,
+			FB_3DS_ACCENT_LIGHT, FB_3DS_MENU_TEXT, fb_bookmark_edit_save_click, gw);
+	fbtk_set_text(widget, "Save");
 	fbtk_set_mapping(window, false);
 }
 
@@ -6183,30 +6431,30 @@ fb_settings_engine_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	nsfb_t *surface = fbtk_get_nsfb(widget);
 	nsfb_bbox_t bounds;
-	int half;
+	const int count = sizeof(fb_search_names) / sizeof(fb_search_names[0]);
+	int width, i;
 
 	(void)cbi;
 	fbtk_get_bbox(widget, &bounds);
 	nsfb_claim(surface, &bounds);
 	nsfb_plot_set_clip(surface, &bounds);
-	nsfb_plot_rectangle_fill(surface, &bounds, 0xFFE8E8E8);
-	half = (bounds.x1 - bounds.x0) / 2;
-	fb_fill_round_rect(surface, bounds.x0, bounds.y0, half,
-			bounds.y1 - bounds.y0, 6,
-			fb_search_engine == 0 ? FB_3DS_ACCENT : 0xFFF8F8F8);
-	fb_fill_round_rect(surface, bounds.x0 + half, bounds.y0, half,
-			bounds.y1 - bounds.y0, 6,
-			fb_search_engine == 1 ? FB_3DS_ACCENT : 0xFFF8F8F8);
-	nsfb_plot_rectangle(surface, &bounds, 1, 0xFFB0B0B0, false, false);
-	{
-		struct rect clip = { bounds.x0, bounds.y0, bounds.x1, bounds.y1 };
-		fb_controls_text(&clip, bounds.x0 + 34, bounds.y0 + 9, 15,
-				fb_search_engine == 0 ? FB_COLOUR_WHITE :
-				0xFF333333, "Google");
-		fb_controls_text(&clip, bounds.x0 + half + 40, bounds.y0 + 9,
-				15, fb_search_engine == 1 ? FB_COLOUR_WHITE :
-				0xFF8A1F78, "YAHOO!");
+	nsfb_plot_rectangle_fill(surface, &bounds, FB_3DS_BUTTON_BG);
+	width = bounds.x1 - bounds.x0;
+	for (i = 0; i < count; i++) {
+		int left = bounds.x0 + width * i / count;
+		int right = bounds.x0 + width * (i + 1) / count;
+		struct rect text = { left + 1, bounds.y0, right - 1, bounds.y1 };
+		bool selected = fb_search_engine == i;
+
+		nsfb_plot_set_clip(surface, &bounds);
+		fb_fill_round_rect(surface, left + 1, bounds.y0, right - left - 2,
+				bounds.y1 - bounds.y0, 5,
+				selected ? FB_3DS_ACCENT : FB_3DS_PANEL_BG);
+		fb_controls_label(&text, (bounds.y0 + bounds.y1) / 2 + 5, 13,
+				selected ? FB_COLOUR_WHITE : FB_3DS_MENU_TEXT,
+				fb_search_names[i], true);
 	}
+	nsfb_plot_set_clip(surface, &bounds);
 	nsfb_update(surface, &bounds);
 	return 0;
 }
@@ -6215,16 +6463,17 @@ static int
 fb_settings_engine_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct gui_window *gw = cbi->context;
+	const int count = sizeof(fb_search_names) / sizeof(fb_search_names[0]);
+	int width = fbtk_get_width(widget);
 
-	if (cbi->event->type != NSFB_EVENT_KEY_UP)
+	if (cbi->event->type != NSFB_EVENT_KEY_UP || cbi->x < 0 || cbi->x >= width)
 		return 0;
-	fb_search_engine = cbi->x >= fbtk_get_width(widget) / 2 ? 1 : 0;
+
+	fb_search_engine = cbi->x * count / width;
 	fb_search_engine_save();
 	if (gw->search_engine_button != NULL)
-		fbtk_set_text(gw->search_engine_button,
-				fb_search_names[fb_search_engine]);
-	if (gw->settings_engine != NULL)
-		fbtk_request_redraw(gw->settings_engine);
+		fbtk_set_text(gw->search_engine_button, fb_search_names[fb_search_engine]);
+	fbtk_request_redraw(widget);
 	return 1;
 }
 
@@ -6233,93 +6482,117 @@ fb_settings_delete_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct gui_window *gw = cbi->context;
 
-	(void)widget;
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	if (gw->settings_status != NULL)
-		fbtk_set_text(gw->settings_status, "Cookies deleted");
+
+	if (!gw->settings_clear_pending) {
+		gw->settings_clear_pending = true;
+		fbtk_set_text(widget, "Confirm deletion");
+		fbtk_set_text(gw->settings_status, "This can sign you out of websites.");
+		return 1;
+	}
+	urldb_delete_all_cookies();
+	urldb_save_cookies(nsoption_charp(cookie_jar));
+	gw->settings_clear_pending = false;
+	fbtk_set_text(widget, "Delete cookies");
+	fbtk_set_text(gw->settings_status, "Cookies deleted");
 	return 1;
 }
 
 static int
-fb_settings_return_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+fb_settings_help_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+	static const char *const messages[][3] = {
+		{NULL, "Tap a ? beside an option",
+				"to read about it here."},
+		{"Search engine", "Used for searches from the address field.",
+				"You can change it at any time."},
+		{"Cookies", "Deleting cookies clears saved site sessions.",
+				"Bookmarks and browsing history stay available."}
+	};
+	struct gui_window *gw = cbi->context;
+	nsfb_t *surface = fbtk_get_nsfb(widget);
+	nsfb_bbox_t area, header;
+	struct rect text;
+	int topic = gw->settings_help_topic;
+
+	fbtk_get_bbox(widget, &area);
+	nsfb_claim(surface, &area);
+	nsfb_plot_set_clip(surface, &area);
+	nsfb_plot_rectangle_fill(surface, &area, FB_3DS_PANEL_BG);
+	header = (nsfb_bbox_t){area.x0, area.y0, area.x1, area.y0 + 36};
+	nsfb_plot_rectangle_fill(surface, &header, FB_3DS_ACCENT);
+	text = (struct rect){area.x0 + 19, area.y0,
+			area.x1 - 19, area.y0 + 35};
+	fb_controls_text(&text, text.x0, area.y0 + 24, 17, FB_COLOUR_WHITE, "Settings");
+	text = (struct rect){area.x0 + 25, area.y0 + 63, area.x1 - 25, area.y1 - 6};
+	if (messages[topic][0] != NULL)
+		fb_controls_label(&text, area.y0 + 90, 18, FB_3DS_MENU_TEXT,
+				messages[topic][0], true);
+	fb_controls_label(&text, area.y0 + 117, 14, FB_3DS_STATUS_MUTED, messages[topic][1], true);
+	fb_controls_label(&text, area.y0 + 139, 14, FB_3DS_STATUS_MUTED, messages[topic][2], true);
+	nsfb_plot_set_clip(surface, &area);
+	nsfb_update(surface, &area);
+	return 0;
+}
+
+static int
+fb_settings_help_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct gui_window *gw = cbi->context;
 
-	(void)widget;
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	fb_settings_show(gw, false);
+
+	gw->settings_help_topic = widget == gw->settings_engine_help ? 1 : 2;
+	fbtk_request_redraw(gw->settings_help);
 	return 1;
 }
 
 static void
 create_3ds_settings(struct gui_window *gw)
 {
-	fbtk_widget_t *window;
-	fbtk_widget_t *widget;
+	fbtk_widget_t *window, *widget;
 
-	window = fbtk_create_window(gw->window, FB_3DS_TOUCH_X,
-			FB_3DS_SCREEN_HEIGHT, FB_3DS_TOUCH_WIDTH,
-			FB_3DS_SCREEN_HEIGHT, 0xFFE8E8E8);
-	fbtk_create_fill(window, 0, 0, FB_3DS_TOUCH_WIDTH,
-			FB_3DS_SCREEN_HEIGHT, 0xFFE8E8E8);
+	gw->settings_help = fbtk_create_user(gw->window, 0, FB_3DS_STATUS_HEIGHT,
+			FB_3DS_TOP_WIDTH, FB_3DS_SCREEN_HEIGHT - FB_3DS_STATUS_HEIGHT, NULL);
+	fbtk_set_handler(gw->settings_help, FBTK_CBT_REDRAW, fb_settings_help_redraw, gw);
+	fbtk_set_mapping(gw->settings_help, false);
+
+	window = fbtk_create_window(gw->window, FB_3DS_TOUCH_X, FB_3DS_SCREEN_HEIGHT,
+			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_3DS_PANEL_BG);
 	gw->settings_window = window;
+	fbtk_create_fill(window, 12, 12, 296, 79, FB_3DS_BUTTON_BG);
+	fbtk_create_fill(window, 12, 90, 296, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text(window, 24, 19, 210, 21,
+			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, false);
+	fbtk_set_text(widget, "Search engine");
+	gw->settings_engine_help = fbtk_create_text_button(window, 266, 17, 30, 26,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_settings_help_click, gw);
+	fbtk_set_text(gw->settings_engine_help, "?");
+	gw->settings_engine = fbtk_create_user(window, 25, 48, 270, 32, NULL);
+	fbtk_set_handler(gw->settings_engine, FBTK_CBT_REDRAW, fb_settings_engine_redraw, gw);
+	fbtk_set_handler(gw->settings_engine, FBTK_CBT_CLICK, fb_settings_engine_click, gw);
 
-	fbtk_create_fill(window, 0, 0, FB_3DS_TOUCH_WIDTH, 28,
-			0xFFD0D0D0);
-	widget = fbtk_create_text(window, 12, 4, 200, 22,
-			0xFFD0D0D0, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(widget, "Settings");
-	widget = fbtk_create_text_button(window, 266, 4, 46, 20,
-			FB_3DS_BUTTON_BG, FB_COLOUR_BLACK,
-			fb_settings_hide_click, gw);
+	fbtk_create_fill(window, 12, 103, 296, 79, FB_3DS_BUTTON_BG);
+	fbtk_create_fill(window, 12, 181, 296, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text(window, 24, 110, 210, 21,
+			FB_3DS_BUTTON_BG, FB_3DS_MENU_TEXT, false);
+	fbtk_set_text(widget, "Site data");
+	widget = fbtk_create_text_button(window, 266, 108, 30, 26,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_settings_help_click, gw);
+	fbtk_set_text(widget, "?");
+	gw->settings_clear_cookies = fbtk_create_text_button(window, 25, 139, 270, 30,
+			FB_3DS_PANEL_BG, FB_3DS_MENU_TEXT, fb_settings_delete_click, gw);
+	fbtk_set_text(gw->settings_clear_cookies, "Delete cookies");
+
+	gw->settings_status = fbtk_create_text(window, 12, 185, 296, 20,
+			FB_3DS_PANEL_BG, FB_3DS_STATUS_MUTED, false);
+	fbtk_create_fill(window, 0, 207, FB_3DS_TOUCH_WIDTH, 33, FB_3DS_MENU_BG);
+	fbtk_create_fill(window, 0, 207, FB_3DS_TOUCH_WIDTH, 1, FB_3DS_PANEL_RULE);
+	widget = fbtk_create_text_button(window, 105, 211, 110, 25,
+			FB_3DS_ACCENT_LIGHT, FB_3DS_MENU_TEXT, fb_settings_hide_click, gw);
 	fbtk_set_text(widget, "Back");
-
-	widget = fbtk_create_text(window, 12, 36, 180, 18,
-			0xFFE8E8E8, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(widget, "Search Engine");
-	widget = fbtk_create_text(window, 290, 36, 18, 18,
-			0xFFE8E8E8, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(widget, "?");
-
-	gw->settings_engine = fbtk_create_user(window, 12, 58, 288, 36, NULL);
-	fbtk_set_handler(gw->settings_engine, FBTK_CBT_REDRAW,
-			fb_settings_engine_redraw, gw);
-	fbtk_set_handler(gw->settings_engine, FBTK_CBT_CLICK,
-			fb_settings_engine_click, gw);
-
-	fbtk_create_fill(window, 12, 102, 288, 26, 0xFFF4F4F4);
-	fbtk_create_fill(window, 12, 102, 288, 1, 0xFFB0B0B0);
-	fbtk_create_fill(window, 12, 127, 288, 1, 0xFFB0B0B0);
-	widget = fbtk_create_text(window, 20, 106, 220, 18,
-			0xFFF4F4F4, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(widget, "Related Search Terms");
-	widget = fbtk_create_text(window, 258, 106, 36, 18,
-			0xFFF4F4F4, FB_3DS_STATUS_MUTED, false);
-	fbtk_set_text(widget, "Off");
-
-	widget = fbtk_create_text_button(window, 30, 140, 220, 36,
-			0xFFF8F8F8, FB_3DS_MENU_TEXT,
-			fb_settings_delete_click, gw);
-	fbtk_set_text(widget, "Delete Cookies");
-	widget = fbtk_create_text(window, 266, 146, 18, 18,
-			0xFFE8E8E8, FB_3DS_MENU_TEXT, false);
-	fbtk_set_text(widget, "?");
-
-	gw->settings_status = fbtk_create_text(window, 30, 182, 260, 18,
-			0xFFE8E8E8, FB_3DS_STATUS_MUTED, false);
-	fbtk_set_text(gw->settings_status, "");
-
-	widget = fbtk_create_text_button(window, 90, 208, 140, 26,
-			0xFFE8E8E8, FB_3DS_MENU_TEXT,
-			fb_settings_return_click, gw);
-	fbtk_set_text(widget, "B  Return");
-
-	gw->settings_search = NULL;
-	gw->settings_js = NULL;
-	gw->settings_images = NULL;
-	gw->settings_wrap = NULL;
 	fbtk_set_mapping(window, false);
 }
 
@@ -6368,10 +6641,10 @@ create_3ds_info(struct gui_window *gw)
 }
 
 /* Two columns leave enough room for a separate close target on every tile. */
-#define FB_TAB_TILE_PITCH_X 154
-#define FB_TAB_TILE_WIDTH   148
-#define FB_TAB_TILE_HEIGHT  25
-#define FB_TAB_CLOSE_WIDTH   26
+#define FB_TAB_TILE_PITCH_X 148
+#define FB_TAB_TILE_WIDTH   142
+#define FB_TAB_TILE_HEIGHT   24
+#define FB_TAB_CLOSE_WIDTH   27
 
 static struct gui_window *
 fb_tab_at(int index, int count)
@@ -6391,6 +6664,7 @@ fb_tabs_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	nsfb_t *surface = fbtk_get_nsfb(widget);
 	nsfb_bbox_t bounds;
 	int count = fb_tabs_count();
+	int tile_width = count == 1 ? FB_TAB_LIST_WIDTH : FB_TAB_TILE_WIDTH;
 	int i;
 
 	fbtk_get_bbox(widget, &bounds);
@@ -6402,20 +6676,21 @@ fb_tabs_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		const char *title = browser_window_get_title(tab->bw);
 		int x = bounds.x0 + (i % 2) * FB_TAB_TILE_PITCH_X;
 		int y = bounds.y0 + (i / 2) * FB_TAB_TILE_PITCH_Y;
-		int right = x + FB_TAB_TILE_WIDTH;
+		int right = x + tile_width;
 		int close_x = right - (count > 1 ? FB_TAB_CLOSE_WIDTH : 0);
 		nsfb_bbox_t tile = { x, y, right, y + FB_TAB_TILE_HEIGHT };
-		struct rect text = { x + 5, y + 3, close_x - 3, tile.y1 - 2 };
+		struct rect text = { x + 31, y + 2, close_x - 3, tile.y1 - 2 };
 
+		if (title == NULL || title[0] == '\0' || strcmp(title, "about:blank") == 0)
+			title = "New tab";
 		nsfb_plot_set_clip(surface, &bounds);
 		nsfb_plot_rectangle_fill(surface, &tile,
-				tab == gw ? FB_3DS_MENU_BUTTON : FB_3DS_BUTTON_BG);
+				tab == gw ? FB_3DS_ACCENT_LIGHT : FB_3DS_BUTTON_BG);
 		nsfb_plot_rectangle(surface, &tile, 1,
 				i == gw->tabs_focus ? FB_3DS_ACCENT : FB_3DS_BUTTON_BORDER,
 				false, false);
-		fb_controls_text(&text, x + 5, y + 17, 13, FB_3DS_MENU_TEXT,
-				title != NULL && *title != '\0' && strcmp(title, "about:blank") != 0 ?
-				title : "New tab");
+		fb_start_favicon(surface, x + 4, y + 1, title, &bounds);
+		fb_controls_label(&text, y + 17, 13, FB_3DS_MENU_TEXT, title, false);
 		if (count > 1) {
 			nsfb_bbox_t divider = { close_x, y + 4, close_x + 1, tile.y1 - 4 };
 			struct rect close = { close_x + 1, y + 3, right - 2, tile.y1 - 2 };
@@ -6435,20 +6710,21 @@ fb_tabs_list_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	struct gui_window *gw = cbi->context;
 	int count = fb_tabs_count();
-	int column = cbi->x / FB_TAB_TILE_PITCH_X;
-	int x = cbi->x % FB_TAB_TILE_PITCH_X;
+	int column = count == 1 ? 0 : cbi->x / FB_TAB_TILE_PITCH_X;
+	int x = cbi->x - column * FB_TAB_TILE_PITCH_X;
+	int tile_width = count == 1 ? FB_TAB_LIST_WIDTH : FB_TAB_TILE_WIDTH;
 	int index = 2 * (cbi->y / FB_TAB_TILE_PITCH_Y) + column;
 	struct gui_window *tab;
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP ||
 	    cbi->event->value.keycode != NSFB_KEY_MOUSE_1 ||
 	    cbi->x < 0 || cbi->y < 0 || column >= 2 ||
-	    x >= FB_TAB_TILE_WIDTH || cbi->y % FB_TAB_TILE_PITCH_Y >= FB_TAB_TILE_HEIGHT ||
+	    x >= tile_width || cbi->y % FB_TAB_TILE_PITCH_Y >= FB_TAB_TILE_HEIGHT ||
 	    index >= count)
 		return 0;
 
 	tab = fb_tab_at(index, count);
-	if (count > 1 && x >= FB_TAB_TILE_WIDTH - FB_TAB_CLOSE_WIDTH) {
+	if (count > 1 && x >= tile_width - FB_TAB_CLOSE_WIDTH) {
 		browser_window_destroy(tab->bw);
 		if (fb_active_window != NULL)
 			fb_tabs_show(fb_active_window, true);
@@ -6467,8 +6743,9 @@ fb_tabs_add_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
 	if (fb_tabs_open(gw, NULL, true) == NSERROR_OK) {
+		fb_ui_sound_play();
 		fb_tabs_show(gw, false);
-		fb_tabs_show(fb_active_window, true);
+		fbtk_set_focus(fb_active_window->browser);
 	} else {
 		fbtk_set_text(gw->tabs_status, fb_tabs_count() >= FB_3DS_MAX_TABS ?
 				"12 tabs max" : "Cannot add");
@@ -6482,20 +6759,21 @@ create_3ds_tabs(struct gui_window *gw)
 	fbtk_widget_t *panel, *button;
 
 	panel = fbtk_create_window(gw->window, FB_3DS_TOUCH_X, FB_3DS_SCREEN_HEIGHT,
-			FB_3DS_TOUCH_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_3DS_MENU_BG);
+			FB_3DS_TOUCH_WIDTH - 10, FB_3DS_SCREEN_HEIGHT, FB_3DS_MENU_BG);
 	gw->tabs_panel = panel;
-	fbtk_create_fill(panel, 0, 0, 320, 36, FB_3DS_MENU_HEADER);
-	gw->tabs_status = fbtk_create_text(panel, 125, 7, 118, 20,
-			FB_3DS_MENU_HEADER, FB_3DS_MENU_TEXT, false);
-	button = fbtk_create_text_button(panel, 8, 4, 113, 28, FB_3DS_MENU_BUTTON,
-			FB_3DS_MENU_TEXT, fb_tabs_add_click, gw);
-	fbtk_set_text(button, "+ New tab");
-	button = fbtk_create_text_button(panel, 247, 4, 65, 28, FB_3DS_BUTTON_BG,
+	fbtk_set_handler(panel, FBTK_CBT_REDRAW, fb_3ds_menu_redraw, NULL);
+	gw->tabs_status = fbtk_create_text(panel, 12, 3, 185, 19,
+			FB_3DS_MENU_BG, FB_3DS_MENU_TEXT, false);
+	button = fbtk_create_text_button(panel, 238, 3, 62, 20, FB_3DS_PANEL_BG,
 			FB_3DS_MENU_TEXT, fb_tabs_toggle_click, gw);
 	fbtk_set_text(button, "Back");
-	gw->tabs_list = fbtk_create_user(panel, 8, 39, 302, 174, NULL);
+	gw->tabs_list = fbtk_create_user(panel, 10, FB_TAB_HEADER_HEIGHT,
+			FB_TAB_LIST_WIDTH, 1, NULL);
 	fbtk_set_handler(gw->tabs_list, FBTK_CBT_REDRAW, fb_tabs_redraw, gw);
 	fbtk_set_handler(gw->tabs_list, FBTK_CBT_CLICK, fb_tabs_list_click, gw);
+	gw->tabs_add = fbtk_create_text_button(panel, 82, 55, 146, 25,
+			FB_3DS_ACCENT_LIGHT, FB_3DS_MENU_TEXT, fb_tabs_add_click, gw);
+	fbtk_set_text(gw->tabs_add, "+ New tab");
 	fbtk_set_mapping(panel, false);
 }
 
@@ -6536,13 +6814,32 @@ fb_3ds_fit_scale(struct gui_window *gw)
 	return min(1.0f, (float)FB_3DS_TOUCH_WIDTH / layout_width);
 }
 
+static float
+fb_3ds_min_scale(struct gui_window *gw)
+{
+	return min(0.5f, fb_3ds_fit_scale(gw));
+}
+
+static void
+fb_3ds_update_zoom_buttons(struct gui_window *gw)
+{
+	float scale = browser_window_get_scale(gw->bw);
+	bool has_page = !gw->start_panel->mapped &&
+			browser_window_get_content(gw->bw) != NULL;
+
+	fbtk_set_bitmap(gw->zoom_out, fb_3ds_chrome_icon(FB_ICON_ZOOM_OUT,
+			has_page && scale > fb_3ds_min_scale(gw) + 0.001f));
+	fbtk_set_bitmap(gw->zoom_in, fb_3ds_chrome_icon(FB_ICON_ZOOM_IN,
+			has_page && scale < 2.5f - 0.001f));
+}
+
 static bool
 fb_3ds_zoom_at(struct gui_window *gw, float target, int x, int y)
 {
 	struct browser_widget_s *browser = fbtk_get_userpw(gw->browser);
 	float current = browser_window_get_scale(gw->bw);
 
-	if (fabsf(target - current) < 0.001f ||
+	if (gw->start_panel->mapped || fabsf(target - current) < 0.001f ||
 	    browser_window_get_content(gw->bw) == NULL)
 		return false;
 
@@ -6551,17 +6848,13 @@ fb_3ds_zoom_at(struct gui_window *gw, float target, int x, int y)
 		int layout_width = gw->layout_width > 0 ? gw->layout_width :
 				FB_3DS_TOP_WIDTH;
 		int old_off = fb_3ds_page_offset_x(gw);
-		int new_off = (FB_3DS_TOP_WIDTH -
-				(int)ceilf((float)layout_width * target)) / 2;
-		int cx = x - old_off;
+		int new_off = fb_3ds_page_offset_for_width(
+				(int)ceilf(layout_width * target));
+		int cx = x - old_off + browser->scrollx + browser->panx;
 
-		if (new_off < 0)
-			new_off = 0;
-		gw->zoom_scroll_x = (int)roundf(
-				new_off - old_off + browser->scrollx +
-				browser->panx +
-				cx * target / current - cx);
+		gw->zoom_scroll_x = (int)roundf(new_off + cx * target / current - x);
 	}
+	y -= browser->origin_y;
 	gw->zoom_scroll_y = (int)roundf(
 			(browser->scrolly + browser->pany + y) * target / current - y);
 	gw->zoom_scroll_pending = true;
@@ -6571,6 +6864,7 @@ fb_3ds_zoom_at(struct gui_window *gw, float target, int x, int y)
 	}
 	if (gw->page_top != NULL && gw->page_top->mapped)
 		fbtk_request_redraw(gw->page_top);
+	fb_3ds_update_zoom_buttons(gw);
 	fb_minimap_show(gw);
 	return true;
 }
@@ -6578,16 +6872,35 @@ fb_3ds_zoom_at(struct gui_window *gw, float target, int x, int y)
 static void
 fb_3ds_zoom(struct gui_window *gw, int direction)
 {
+	struct browser_widget_s *browser = fbtk_get_userpw(gw->browser);
 	float current = browser_window_get_scale(gw->bw);
 	float target = gw->page_default_scale > 0 ? gw->page_default_scale : 1.0f;
+	int page_top = max(FB_3DS_STATUS_HEIGHT,
+			browser->origin_y - browser->scrolly - browser->pany);
 
 	gw->last_tap_time = 0;
-	if (direction != 0) {
-		target = direction > 0 ? current * 1.25f : current / 1.25f;
-		target = max(fb_3ds_fit_scale(gw), min(target, 2.5f));
+	if (direction < 0) {
+		float fit = fb_3ds_fit_scale(gw);
+		float minimum = fb_3ds_min_scale(gw);
+
+		if (current > fit + 0.001f) {
+			target = max(fit, current / 1.25f);
+		} else {
+			/* Two steps from a touch-width page to a half-size view. */
+			float middle = (fit + minimum) * 0.5f;
+			target = current > middle + 0.001f ? middle : minimum;
+		}
+	} else if (direction > 0) {
+		float fit = fb_3ds_fit_scale(gw);
+		float middle = (fit + fb_3ds_min_scale(gw)) * 0.5f;
+
+		if (current < fit - 0.001f)
+			target = current < middle - 0.001f ? middle : fit;
+		else
+			target = min(current * 1.25f, 2.5f);
 	}
 	fb_3ds_zoom_at(gw, target, fbtk_get_width(gw->browser) / 2,
-			(FB_3DS_SCREEN_HEIGHT - FB_3DS_STATUS_HEIGHT) / 2);
+			(page_top + fb_3ds_visible_page_bottom(gw)) / 2);
 }
 
 static bool
@@ -6719,6 +7032,7 @@ fb_3ds_refresh_layout(struct gui_window *gw, bool reset_zoom)
 		gw->zoom_scroll_pending = false;
 		browser_window_set_scale(gw->bw, base, true);
 	}
+	fb_3ds_update_zoom_buttons(gw);
 	if (gw->page_top != NULL && gw->page_top->mapped)
 		fbtk_request_redraw(gw->page_top);
 }
@@ -6744,7 +7058,7 @@ create_3ds_browser_window(struct gui_window *gw, int furniture_width)
 		gw->text_wrap = fgetc(options) == '1';
 		fclose(options);
 	}
-	gw->window = fbtk_create_window(fbtk, 0, 0, 0, 0, FB_COLOUR_WHITE);
+	gw->window = fbtk_create_window(fbtk, 0, 0, 0, 0, 0);
 	/* Make sure the window covers the whole 400x480 framebuffer so
 	 * that the lower-screen overlays really get 240 pixels of height.
 	 */
@@ -6752,10 +7066,12 @@ create_3ds_browser_window(struct gui_window *gw, int furniture_width)
 			fbtk_get_width(fbtk), fbtk_get_height(fbtk));
 
 	create_3ds_hidden_widgets(gw);
-	/* White backing so the 320 px page column does not expose black
-	 * framebuffer margins on the 400 px top screen. */
+	/* Queue the two screen backings with the other widgets. Claiming the
+	 * whole framebuffer here would present a blank tab before its chrome. */
 	fbtk_create_fill(gw->window, 0, 0, FB_3DS_TOP_WIDTH,
 			FB_3DS_SCREEN_HEIGHT, FB_COLOUR_WHITE);
+	fbtk_create_fill(gw->window, 0, FB_3DS_SCREEN_HEIGHT,
+			FB_3DS_TOP_WIDTH, FB_3DS_SCREEN_HEIGHT, FB_COLOUR_WHITE);
 	/* SDL presents the centre 320 pixels of the same page on the
 	 * touch screen. Keep the render and stylus coordinates native.
 	 */
@@ -7044,6 +7360,7 @@ gui_window_create(struct browser_window *bw,
 		return NULL;
 
 	gw->link_index = -1;
+	gw->throbber_index = -1;
 	gw->mobile_versions = true;
 
 	/* associate the gui window with the underlying browser window
@@ -7083,6 +7400,7 @@ gui_window_destroy(struct gui_window *gw)
 	gui_window_remove_from_window_list(gw);
 	framebuffer_schedule(-1, throbber_advance, gw);
 #ifdef __3DS__
+	framebuffer_schedule(-1, fb_start_globe_tick, gw);
 	framebuffer_schedule(-1, fb_3ds_status_update, gw);
 	framebuffer_schedule(-1, fb_history_hide, gw);
 	framebuffer_schedule(-1, fb_minimap_hide, gw);
@@ -7358,6 +7676,9 @@ throbber_advance(void *pw)
 
 	if (g->throbber_index >= 0) {
 		fbtk_set_bitmap(g->throbber, image);
+#ifdef __3DS__
+		fbtk_request_redraw(g->loading_strip);
+#endif
 		framebuffer_schedule(100, throbber_advance, g);
 	}
 }
@@ -7368,9 +7689,9 @@ gui_window_start_throbber(struct gui_window *g)
 	g->throbber_index = 0;
 #ifdef __3DS__
 	fb_video_page_clear(g);
-	fbtk_set_text(g->status, "Loading...");
+	fbtk_request_redraw(g->loading_strip);
 	if (g->reload != NULL) {
-		fbtk_set_bitmap(g->reload, &ui3ds_icon_stop);
+		fbtk_set_bitmap(g->reload, fb_3ds_chrome_icon(FB_ICON_STOP, true));
 	}
 #endif
 	framebuffer_schedule(100, throbber_advance, g);
@@ -7383,12 +7704,10 @@ gui_window_stop_throbber(struct gui_window *gw)
 	fbtk_set_bitmap(gw->throbber, &throbber0);
 
 #ifdef __3DS__
-	const char *title = browser_window_get_title(gw->bw);
-	fbtk_set_text(gw->status,
-			title != NULL && title[0] != '\0' &&
-			strcmp(title, "about:blank") != 0 ? title : "Internet");
+	fbtk_request_redraw(gw->loading_strip);
 	if (gw->reload != NULL) {
-		fbtk_set_bitmap(gw->reload, &ui3ds_icon_reload);
+		fbtk_set_bitmap(gw->reload, fb_3ds_chrome_icon(FB_ICON_RELOAD,
+				!gw->start_panel->mapped));
 	}
 	fbtk_request_redraw(gw->security_badge);
 	if (fb_active_window != NULL && fb_active_window->tabs_panel->mapped)
@@ -7458,23 +7777,16 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 {
 	switch (event) {
 #ifdef __3DS__
-	case GW_EVENT_NEW_CONTENT: {
-		const struct history_entry *current =
-				browser_window_history_get_current(gw->bw);
-
+	case GW_EVENT_NEW_CONTENT:
 		gw->zoom_scroll_pending = false;
 		gw->last_tap_time = 0;
 		fb_minimap_hide(gw);
 		fb_stylus_cancel(gw);
 		fb_link_clear(gw);
 		fb_start_page_update(gw);
-		fb_3ds_refresh_layout(gw, false);
-		if (current != NULL && current != gw->shown_history &&
-		    browser_window_back_available(gw->bw))
-			fb_history_show(gw);
+		fb_3ds_refresh_layout(gw, true);
 		fb_video_page_check(gw);
 		break;
-	}
 
 	case GW_EVENT_PAGE_INFO_CHANGE:
 		fbtk_request_redraw(gw->security_badge);

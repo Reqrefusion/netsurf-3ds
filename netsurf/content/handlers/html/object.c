@@ -45,6 +45,7 @@
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/box_construct.h"
 #include "html/object.h"
 
 /* break reference loop */
@@ -481,7 +482,7 @@ html_object_callback(hlcache_handle *object,
 		/* all objects have arrived */
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
-		content_set_done(&c->base);
+		html_proceed_to_done(c);
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
 		   box != NULL &&
@@ -567,6 +568,42 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
 	}
 
 	return true;
+}
+
+/* exported interface documented in html/object.h */
+void
+html_object_update_image(html_content *html, dom_node *node, const char *src)
+{
+	struct content_html_object *object;
+	struct box *box;
+	nsurl *url;
+
+	if (!html->had_initial_layout || html->aborted ||
+	    !nsoption_bool(foreground_images))
+		return;
+
+	box = box_for_node(node);
+	if (box == NULL || nsurl_join(html->base_url, src, &url) != NSERROR_OK)
+		return;
+
+	for (object = html->object_list; object != NULL; object = object->next) {
+		if (object->box == box && !object->background)
+			break;
+	}
+
+	if (object == NULL) {
+		unsigned int previous_count = html->num_objects;
+
+		if (html_fetch_object(html, url, box, CONTENT_IMAGE, false) &&
+		    html->num_objects != previous_count) {
+			html->base.status = CONTENT_STATUS_READY;
+		}
+	} else if (object->content == NULL ||
+		   !nsurl_compare(hlcache_handle_get_url(object->content), url,
+				   NSURL_COMPLETE)) {
+		html_replace_object(object, url);
+	}
+	nsurl_unref(url);
 }
 
 /**

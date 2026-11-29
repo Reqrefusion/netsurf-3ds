@@ -79,6 +79,9 @@ void urldb_iterate_cookies(bool (*callback)(const struct cookie_data *cookie));
  */
 void urldb_delete_cookie(const char *domain, const char *path, const char *name);
 
+/** Delete all cookies in the database. */
+void urldb_delete_all_cookies(void);
+
 /**
  * Load a cookie file into the database
  *

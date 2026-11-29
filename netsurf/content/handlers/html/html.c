@@ -288,6 +288,14 @@ html_proceed_to_done(html_content *html)
 	case CONTENT_STATUS_READY:
 		if (html->base.active == 0) {
 			content_set_done(&html->base);
+			if (html->initial_scroll_pending) {
+				union content_msg_data msg = {0};
+
+				msg.scroll.x0 = html->initial_scroll_x;
+				msg.scroll.y0 = html->initial_scroll_y;
+				html->initial_scroll_pending = false;
+				content_broadcast(&html->base, CONTENT_MSG_SCROLL, &msg);
+			}
 			return NSERROR_OK;
 		}
 		break;

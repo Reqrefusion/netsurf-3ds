@@ -1020,7 +1020,12 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
 		/* if the text is just a space, combine it with the preceding
 		 * text node, if any */
 		if (text[0] == ' ' && text[1] == 0) {
-			if (props.inline_container != NULL) {
+			css_fixed font_size = 0;
+			css_unit font_unit;
+
+			/* A collapsed space has no advance at an authored size of zero. */
+			css_computed_font_size(props.parent_style, &font_size, &font_unit);
+			if (font_size != 0 && props.inline_container != NULL) {
 				assert(props.inline_container->last != NULL);
 
 				props.inline_container->last->space =

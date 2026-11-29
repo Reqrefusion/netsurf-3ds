@@ -115,6 +115,11 @@ typedef struct html_content {
 	/** Content has been aborted in the LOADING state */
 	bool aborted;
 
+	/** Scroll requested by script before the initial layout completed. */
+	bool initial_scroll_pending;
+	int initial_scroll_x;
+	int initial_scroll_y;
+
 	/** Whether a meta refresh has been handled */
 	bool refresh;
 

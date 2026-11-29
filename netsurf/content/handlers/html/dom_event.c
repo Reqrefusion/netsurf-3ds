@@ -578,6 +578,31 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
 
 
 /**
+ * Update a rendered image when a script changes its source attribute.
+ */
+static void
+dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+{
+	dom_string *name = NULL;
+	dom_string *value = NULL;
+	dom_event_target *node = NULL;
+	dom_html_element_type tag;
+
+	if (dom_mutation_event_get_attr_name(evt, &name) == DOM_NO_ERR &&
+	    name != NULL && dom_string_isequal(name, corestring_dom_src) &&
+	    dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL &&
+	    dom_html_element_get_tag_type(node, &tag) == DOM_NO_ERR &&
+	    tag == DOM_HTML_ELEMENT_TYPE_IMG &&
+	    dom_mutation_event_get_new_value(evt, &value) == DOM_NO_ERR &&
+	    value != NULL && dom_string_length(value) != 0) {
+		html_object_update_image(pw, (dom_node *)node, dom_string_data(value));
+	}
+	dom_string_unref(value);
+	dom_node_unref(node);
+	dom_string_unref(name);
+}
+
+/**
  * callback for DOMNodeInserted end type
  */
 static void
@@ -772,7 +797,9 @@ html_dom_event_fetcher(dom_string *type,
 	      "phase:%d type:%s", phase, dom_string_data(type));
 
 	if (phase == DOM_DEFAULT_ACTION_END) {
-		if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
+		if (dom_string_isequal(type, corestring_dom_DOMAttrModified)) {
+			return dom_default_action_DOMAttrModified_cb;
+		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
 			return dom_default_action_DOMNodeInserted_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInsertedIntoDocument)) {
 			return dom_default_action_DOMNodeInsertedIntoDocument_cb;
