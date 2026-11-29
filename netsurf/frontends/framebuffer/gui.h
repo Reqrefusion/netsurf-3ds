@@ -55,6 +55,7 @@ struct gui_window {
 	struct fbtk_widget_s *url_bar;
 	struct fbtk_widget_s *url_bar_text;
 	struct fbtk_widget_s *url_bar_favicon;
+	struct fbtk_widget_s *page_top;
 	struct fbtk_widget_s *bottom_right;
 
 	struct fbtk_widget_s *menu;
@@ -96,6 +97,8 @@ struct gui_window {
 	struct fbtk_widget_s *settings_search;
 	struct fbtk_widget_s *settings_js;
 	struct fbtk_widget_s *settings_images;
+	struct fbtk_widget_s *settings_engine;
+	struct fbtk_widget_s *settings_status;
 	struct fbtk_widget_s *info_window;
 	struct fbtk_widget_s *info_title;
 	struct fbtk_widget_s *info_url;
@@ -130,6 +133,7 @@ struct gui_window {
 	bool mobile_versions;
 	const struct history_entry *shown_history;
 	float page_default_scale;
+	int layout_width;
 	int zoom_scroll_x;
 	int zoom_scroll_y;
 	bool zoom_scroll_pending;
