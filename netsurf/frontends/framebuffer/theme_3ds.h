@@ -1,0 +1,22 @@
+#ifndef NETSURF_FB_THEME_3DS_H
+#define NETSURF_FB_THEME_3DS_H
+
+/* libnsfb represents colours in ABGR order. */
+#define FB_3DS_TOOLBAR_BG       0xFFF1ECE6
+#define FB_3DS_BUTTON_BG        0xFFFCFAF7
+#define FB_3DS_BUTTON_BORDER    0xFFC5B9AC
+#define FB_3DS_KEY_SHADOW       0xFFE9E0D6
+#define FB_3DS_MENU_BG          0xFFF6F2ED
+#define FB_3DS_MENU_HEADER      0xFFECE5DB
+#define FB_3DS_MENU_TEXT        0xFF352D24
+#define FB_3DS_MENU_ROW         0xFFFFFFFF
+#define FB_3DS_MENU_BUTTON      0xFFE0EDE2
+#define FB_3DS_STATUS_BG        0xFF4A3B2B
+#define FB_3DS_STATUS_PRIMARY   0xFFF9F6F0
+#define FB_3DS_STATUS_MUTED     0xFF776C5E
+#define FB_3DS_ACCENT           0xFF6C8060
+#define FB_3DS_ACCENT_LIGHT     0xFFC4D6AD
+#define FB_3DS_TOOL_FACE        0xFF63513E
+#define FB_3DS_TOOL_EDGE        0xFFAC9B88
+
+#endif

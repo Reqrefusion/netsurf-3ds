@@ -124,7 +124,8 @@ static void skip_scaling_list(Bits *r, int size) {
     }
 }
 /* 1 = parsed: coded size and crop (left/top in pixels) of the first SPS in avcC */
-static int sps_coded(const uint8_t *avcc, int len, int *cw, int *ch, int *cl, int *ct) {
+static int sps_coded(const uint8_t *avcc, int len, int *cw, int *ch,
+        int *cl, int *ct, int *level) {
     if (len < 8 || avcc[0] != 1 || (avcc[5] & 0x1F) < 1) return 0;
     int sl = (avcc[6] << 8) | avcc[7];
     if (sl < 4 || 8 + sl > len) return 0;
@@ -135,6 +136,8 @@ static int sps_coded(const uint8_t *avcc, int len, int *cw, int *ch, int *cl, in
     }
     Bits r = { rb, n, 0 };
     int profile = rb[0]; r.pos = 24;                  /* profile, constraints, level */
+    if (level != NULL)
+        *level = rb[2];
     if (ue(&r) < 0) return 0;                         /* seq_parameter_set_id */
     int chroma = 1;
     if (profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 ||
@@ -173,18 +176,32 @@ static int sps_coded(const uint8_t *avcc, int len, int *cw, int *ch, int *cl, in
 }
 
 int mp4_mvd_init(int w, int h, const uint8_t *avcc, int avcc_len, int nal_len_size) {
+    int level = 0;
+
+    /* SKATER's documented MVD envelope is H.264 up to 854x480 at level 3.2.
+     * Staying inside it avoids feeding the MVD sysmodule streams it does not
+     * support; the dispatcher will fall back to the software backend. */
+    if (w <= 0 || h <= 0 || w > 854 || h > 480) {
+        mvd_log("STEP 0: reject %dx%d (SKATER MVD limit 854x480)", w, h);
+        return 0;
+    }
+
     g_first = 1;
     g_nal_len = (nal_len_size == 1 || nal_len_size == 2 || nal_len_size == 4) ? nal_len_size : 4;
     g_w = w; g_h = h;
     g_cw = (w + 15) & ~15; g_ch = (h + 15) & ~15;
     g_off = 0;
     {   int sw = 0, sh = 0, cl = 0, ct = 0;          /* the stream's real coded size, if larger */
-        if (avcc && sps_coded(avcc, avcc_len, &sw, &sh, &cl, &ct) && sw >= w && sh >= h &&
+        if (avcc && sps_coded(avcc, avcc_len, &sw, &sh, &cl, &ct, &level) && sw >= w && sh >= h &&
             sw <= 1920 + 64 && sh <= 1088 + 64) {
             if (sw > g_cw) g_cw = sw;
             if (sh > g_ch) g_ch = sh;
             if (cl + w <= g_cw && ct + h <= g_ch) g_off = ct * g_cw + cl;
         }
+    }
+    if (level > 32) {
+        mvd_log("STEP 0: reject H.264 level %d (SKATER max 3.2)", level);
+        return 0;
     }
     g_avcc_len = (avcc && avcc_len > 0 && avcc_len <= (int)sizeof g_avcc) ? avcc_len : 0;
     if (g_avcc_len) memcpy(g_avcc, avcc, g_avcc_len);

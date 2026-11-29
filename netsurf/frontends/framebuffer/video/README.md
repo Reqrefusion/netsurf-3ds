@@ -61,11 +61,14 @@ Top screen: video. Bottom screen: title, close, seek bar, play/pause,
 - Up/Down: volume
 - B / Escape / Menu: close the player
 
-Only MP4/M4V/MOV with H.264 video is handled by the MVD backend. The
-software backend also decodes WebM/MKV with VP8/VP9 video and Opus/AAC
-audio, but high-resolution WebM can be slower than real time on Old 3DS and
-in Azahar; H.264 remains the recommended format. HLS is not part of this
-build. The overlay is 2D; side-by-side 3D is not composed.
+Only MP4/M4V/MOV with H.264 video is handled by the MVD backend. The MVD path
+follows the New 3DS Internet Browser envelope: H.264 up to 854x480 at level
+3.2; larger or higher-level streams are handed to the software backend. The
+software backend also decodes AVI/MJPEG, MPEG-TS, and WebM/MKV with VP8/VP9
+video and Opus/AAC audio, but high-resolution software video can be slower
+than real time on Old 3DS and in Azahar; H.264 remains the recommended
+format. HLS is not part of this build. The overlay is 2D; side-by-side 3D is
+not composed.
 
 Tap the progress bar to seek and the volume bar to set the level; the
 transport buttons remain available for button-only use.

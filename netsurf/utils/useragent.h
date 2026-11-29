@@ -20,6 +20,8 @@
 #ifndef _NETSURF_UTILS_USERAGENT_H_
 #define _NETSURF_UTILS_USERAGENT_H_
 
+#include <stdbool.h>
+
 /** Retrieve the core user agent for this release.
  *
  * The string returned can be relied upon to exist for the duration of
@@ -33,5 +35,8 @@ const char * user_agent_string(void);
  * is to be considered invalid.
  */
 void free_user_agent_string(void);
+
+/** Select the mobile or desktop variant of the 3DS user agent. */
+void user_agent_set_mobile(bool mobile);
 
 #endif

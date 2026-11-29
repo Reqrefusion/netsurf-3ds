@@ -8,6 +8,9 @@ compile_commands.json
 netsurf/nsfb.cfa
 netsurf/nsfb.cia
 netsurf/nsfb.cxi
+# Local reference dumps and captures used to measure the 3DS interface
+/netsurf/*.cxi
+/netsurf/frontends/framebuffer/ui3ds/
 
 # build outputs
 /inst-*/

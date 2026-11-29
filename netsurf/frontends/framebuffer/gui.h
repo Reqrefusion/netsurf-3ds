@@ -52,15 +52,21 @@ struct gui_window {
 	struct fbtk_widget_s *vscroll;
 	struct fbtk_widget_s *browser;
 	struct fbtk_widget_s *toolbar;
+	struct fbtk_widget_s *url_bar;
+	struct fbtk_widget_s *url_bar_text;
+	struct fbtk_widget_s *url_bar_favicon;
 	struct fbtk_widget_s *bottom_right;
 
 	struct fbtk_widget_s *menu;
 	struct fbtk_widget_s *menu_url;
 	struct fbtk_widget_s *menu_status;
+	struct fbtk_widget_s *menu_wrap_label;
+	struct fbtk_widget_s *menu_mobile_label;
+	struct fbtk_widget_s *menu_wrap_toggle;
+	struct fbtk_widget_s *menu_mobile_toggle;
 	struct fbtk_widget_s *menu_address_bar;
 	struct fbtk_widget_s *menu_actions;
 	struct fbtk_widget_s *start_panel;
-	struct fbtk_widget_s *start_url;
 	struct fbtk_widget_s *new_tab_shortcuts;
 	struct fbtk_widget_s *menu_button;
 	struct fbtk_widget_s *zoom_in;
@@ -95,6 +101,7 @@ struct gui_window {
 	struct fbtk_widget_s *info_url;
 	struct fbtk_widget_s *info_security;
 	struct fbtk_widget_s *clock;
+	struct fbtk_widget_s *signal_bars;
 	struct fbtk_widget_s *history_strip;
 	struct fbtk_widget_s *minimap;
 	struct fbtk_widget_s *security_badge;
@@ -119,6 +126,7 @@ struct gui_window {
 	int last_tap_y;
 	bool stylus_down;
 	bool text_wrap;
+	bool mobile_versions;
 	const struct history_entry *shown_history;
 	float page_default_scale;
 	int zoom_scroll_x;

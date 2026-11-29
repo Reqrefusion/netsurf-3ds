@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 extern void fb_video_log(const char *fmt, ...);
 
@@ -85,6 +86,30 @@ backend_choice(void)
     return 0;
 }
 
+/* The MVD backend demuxes MP4/M4V/MOV itself and feeds H.264 NAL units to
+ * mvd:STD.  Other containers (AVI, MPEG-TS, WebM/MKV) must use FFmpeg even
+ * on a New 3DS. */
+static bool
+path_is_mp4(const char *path)
+{
+    const char *end;
+    const char *dot;
+
+    if (path == NULL)
+        return false;
+    end = strpbrk(path, "?#");
+    if (end == NULL)
+        end = path + strlen(path);
+    dot = end;
+    while (dot > path && dot[-1] != '/' && dot[-1] != '.')
+        dot--;
+    if (dot <= path || dot[-1] != '.')
+        return false;
+    return (end - dot == 3 && strncasecmp(dot, "mp4", 3) == 0) ||
+           (end - dot == 3 && strncasecmp(dot, "m4v", 3) == 0) ||
+           (end - dot == 3 && strncasecmp(dot, "mov", 3) == 0);
+}
+
 VideoModule *
 video_module_open(const char *path)
 {
@@ -100,7 +125,8 @@ video_module_open(const char *path)
     mode = backend_choice();
     APT_CheckNew3DS(&isnew);
 
-    if (mode == 2 || (!isnew && mode != 1)) {
+    if (mode == 2 || (!isnew && mode != 1) ||
+        (mode == 0 && !path_is_mp4(path))) {
         vm->backend = 2;
         vm->impl = sw_video_module_open(path);
     } else {
