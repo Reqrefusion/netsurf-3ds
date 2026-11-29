@@ -79,6 +79,9 @@ enum fb_face_e {
 #define FB_FACE_DEFAULT 0
 
 static fb_faceid_t *fb_faces[FB_FACE_COUNT];
+/* Optional fallback face for scripts the DejaVu family does not cover
+ * (Japanese/Chinese in the Nintendo NTLG face). */
+static fb_faceid_t *fb_fallback_face;
 
 /**
  * map cache manager handle to face id
@@ -156,12 +159,39 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
         return newf;
 }
 
+static fb_faceid_t *
+fb_new_face_path(const char *path)
+{
+	fb_faceid_t *newf;
+	FT_Face aface;
+
+	if (path == NULL || path[0] == '\0')
+		return NULL;
+
+	newf = calloc(1, sizeof(fb_faceid_t));
+	if (newf == NULL)
+		return NULL;
+	newf->fontfile = strdup(path);
+	if (newf->fontfile == NULL) {
+		free(newf);
+		return NULL;
+	}
+	if (FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)newf,
+			&aface) != 0) {
+		free(newf->fontfile);
+		free(newf);
+		return NULL;
+	}
+	NSLOG(netsurf, INFO, "Loaded fallback font %s", path);
+	return newf;
+}
+
 /* exported interface documented in framebuffer/font.h */
 bool fb_font_init(void)
 {
         FT_Error error;
         FT_ULong max_cache_size;
-        FT_UInt max_faces = 6;
+        FT_UInt max_faces = 16;
 	fb_faceid_t *fb_face;
 
         /* freetype library initialise */
@@ -315,6 +345,14 @@ bool fb_font_init(void)
 		fb_faces[FB_FACE_FANTASY] = fb_face;
 	}
 
+	/* Optional wide-script fallback. */
+	{
+		char buf[PATH_MAX];
+
+		if (filepath_sfind(respaths, buf, "fallback.ttf") != NULL)
+			fb_fallback_face = fb_new_face_path(buf);
+	}
+
         
         /* set the default render mode */
         if (nsoption_bool(fb_font_monochrome) == true)
@@ -349,6 +387,12 @@ bool fb_font_finalise(void)
 		free(fb_faces[i]);
 
 		fb_faces[i] = NULL;
+	}
+
+	if (fb_fallback_face != NULL) {
+		free(fb_fallback_face->fontfile);
+		free(fb_fallback_face);
+		fb_fallback_face = NULL;
 	}
 
         return true;
@@ -429,7 +473,20 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 
         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
 			fb_face->cidx, ucs4);
-        
+
+	if (glyph_index == 0 && fb_fallback_face != NULL) {
+		FT_UInt fallback_index;
+
+		fallback_index = FTC_CMapCache_Lookup(ft_cmap_cache,
+				(FTC_FaceID)fb_fallback_face,
+				fb_fallback_face->cidx, ucs4);
+		if (fallback_index != 0) {
+			glyph_index = fallback_index;
+			srec.face_id = (FTC_FaceID)fb_fallback_face;
+			fb_face = fb_fallback_face;
+		}
+	}
+
         // 3DS has problem here...
         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
                                             &srec, 

@@ -1,0 +1,67 @@
+/*
+ * User stylesheet applied by the framebuffer frontend.
+ *
+ * Mobile Wikipedia (Minerva) wraps the article in a fixed-height
+ * viewport element.  NetSurf does not scroll nested overflow containers,
+ * so the page reports no scroll range and dragging does nothing.  Let the
+ * wrapper grow with its content instead; the document itself then scrolls.
+ */
+#mw-mf-viewport {
+	height: auto !important;
+	min-height: 100% !important;
+	overflow: visible !important;
+}
+
+#mw-mf-page-center {
+	min-height: 0 !important;
+}
+
+body.skin-minerva {
+	overflow-y: visible !important;
+}
+
+/*
+ * The Wikipedia portal positions its top-ten language boxes absolutely for
+ * a 546 px column.  At 320 px they overlap each other.  Stack them and let
+ * the page grow instead.
+ */
+.central-featured {
+	height: auto !important;
+	width: auto !important;
+	max-width: 100% !important;
+	display: block !important;
+	text-align: left !important;
+}
+
+.central-featured-lang {
+	position: static !important;
+	width: auto !important;
+	display: block !important;
+	margin: 0 0 6px 0 !important;
+}
+
+.central-featured-lang .link-box {
+	display: block !important;
+}
+
+.central-featured-lang strong {
+	display: block !important;
+	font-size: 16px !important;
+	line-height: 1.45 !important;
+}
+
+.central-featured-lang small {
+	display: block !important;
+	font-size: 12px !important;
+	line-height: 1.45 !important;
+}
+
+.langlist > ul {
+	-webkit-column-width: auto !important;
+	column-width: auto !important;
+}
+
+.langlist > ul > li {
+	display: block !important;
+	line-height: 1.6 !important;
+}

@@ -6988,11 +6988,13 @@ fb_3ds_layout_width(struct gui_window *gw)
 	document = html_get_document(content);
 	if (document == NULL ||
 	    dom_string_create((const uint8_t *)"meta", 4, &tag) != DOM_NO_ERR)
-		return FB_3DS_DESKTOP_WIDTH;
+		return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH :
+				FB_3DS_DESKTOP_WIDTH;
 	dom_document_get_elements_by_tag_name(document, tag, &meta);
 	dom_string_unref(tag);
 	if (meta == NULL)
-		return FB_3DS_DESKTOP_WIDTH;
+		return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH :
+				FB_3DS_DESKTOP_WIDTH;
 	dom_nodelist_get_length(meta, &count);
 	for (i = 0; i < count && width == 0; i++) {
 		dom_node *node = NULL;
@@ -7011,7 +7013,12 @@ fb_3ds_layout_width(struct gui_window *gw)
 		dom_node_unref(node);
 	}
 	dom_nodelist_unref(meta);
-	return width != 0 ? width : FB_3DS_DESKTOP_WIDTH;
+	if (width != 0)
+		return width;
+	/* Pages without a viewport declaration (Wikipedia's portal is one)
+	 * use a desktop width by default. In mobile mode lay them out at the
+	 * touch width so their text and links stay readable and tappable. */
+	return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH : FB_3DS_DESKTOP_WIDTH;
 }
 
 static void
