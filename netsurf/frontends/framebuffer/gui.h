@@ -101,6 +101,7 @@ struct gui_window {
 	struct fbtk_widget_s *info_url;
 	struct fbtk_widget_s *info_security;
 	struct fbtk_widget_s *clock;
+	struct fbtk_widget_s *tab_pill;
 	struct fbtk_widget_s *signal_bars;
 	struct fbtk_widget_s *history_strip;
 	struct fbtk_widget_s *minimap;

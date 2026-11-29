@@ -29,6 +29,7 @@
 #include "framebuffer/fbtk/widget.h"
 #include "framebuffer/framebuffer.h"
 #include "framebuffer/schedule.h"
+#include "framebuffer/theme_3ds.h"
 #include "video_module.h"
 #include "video_player.h"
 
@@ -41,16 +42,16 @@
 #define VP_BOT_H 240
 
 #define VP_BG 0xFF101010
-#define VP_PANEL 0xFFEBE5DE
-#define VP_PANEL_DARK 0xFFDED6CD
-#define VP_ACCENT 0xFFFF8A3D
-#define VP_TEXT 0xFF32281E
-#define VP_MUTED 0xFF745539
-#define VP_BUTTON 0xFFF9F5F0
-#define VP_BUTTON_EDGE 0xFF9C8C79
-#define VP_TOOL_FACE 0xFF745539
-#define VP_TOOL_INK 0xFFFFBA78
-#define VP_TRACK 0xFFC9BEB2
+#define VP_PANEL FB_3DS_MENU_BG
+#define VP_PANEL_DARK FB_3DS_MENU_HEADER
+#define VP_ACCENT FB_3DS_ACCENT
+#define VP_TEXT FB_3DS_MENU_TEXT
+#define VP_MUTED FB_3DS_STATUS_MUTED
+#define VP_BUTTON FB_3DS_BUTTON_BG
+#define VP_BUTTON_EDGE FB_3DS_BUTTON_BORDER
+#define VP_TOOL_FACE FB_3DS_STATUS_BG
+#define VP_TOOL_INK FB_3DS_STATUS_PRIMARY
+#define VP_TRACK FB_3DS_BUTTON_BORDER
 #define VP_WHITE 0xFFFFFFFF
 
 #define VP_CACHE_PATH "sdmc:/3ds/video/.netsurf-cache.mp4"
@@ -292,7 +293,7 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     if (kind == VP_ICON_PLAYPAUSE || kind == VP_ICON_BACK10 ||
             kind == VP_ICON_FWD10) {
         face = VP_TOOL_FACE;
-        edge = 0xFF4A3524;
+        edge = FB_3DS_TOOL_FACE;
         ink = VP_TOOL_INK;
     } else if (kind == VP_ICON_CLOSE) {
         face = VP_PANEL_DARK;
@@ -304,10 +305,15 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
         ink = VP_TEXT;
     }
 
-    vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1,
-            bb.x1 - bb.x0 - 2, bb.y1 - bb.y0 - 2, 7, edge);
-    vp_fill_round(nsfb, bb.x0 + 2, bb.y0 + 2,
-            bb.x1 - bb.x0 - 4, bb.y1 - bb.y0 - 6, 6, face);
+    if (kind == VP_ICON_PLAYPAUSE) {
+        nsfb_bbox_t circle = { bb.x0 + 2, bb.y0 + 2, bb.x1 - 2, bb.y1 - 2 };
+        nsfb_plot_ellipse_fill(nsfb, &circle, face);
+    } else {
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1,
+                bb.x1 - bb.x0 - 2, bb.y1 - bb.y0 - 2, 7, edge);
+        vp_fill_round(nsfb, bb.x0 + 2, bb.y0 + 2,
+                bb.x1 - bb.x0 - 4, bb.y1 - bb.y0 - 6, 6, face);
+    }
 
     vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
             (bb.y0 + bb.y1) / 2 - 1, ink);
@@ -759,7 +765,7 @@ vp_update_volume_bar(void)
     if (w == v_vol_width)
         return;
     v_vol_width = w;
-    fbtk_set_pos_and_size(v_vol_fill, VP_BOT_X + 92, VP_BOT_Y + 147,
+    fbtk_set_pos_and_size(v_vol_fill, VP_BOT_X + 92, VP_BOT_Y + 168,
             w, 4);
 }
 
@@ -929,7 +935,7 @@ vp_build_overlay(struct gui_window *gw)
     v_view = fbtk_create_user(v_window, 0, 0, VP_W, VP_TOP_H, NULL);
     fbtk_set_handler(v_view, FBTK_CBT_REDRAW, vp_render_view, NULL);
 
-    /* Bottom-screen panel in the same beige/brown language as the browser. */
+    /* The lower screen holds the transport controls. */
     fill = fbtk_create_fill(v_window, VP_BOT_X, VP_BOT_Y,
             VP_BOT_W, VP_BOT_H, VP_PANEL);
     (void)fill;
@@ -957,32 +963,32 @@ vp_build_overlay(struct gui_window *gw)
 
     v_btn_back = vp_icon_button(v_window, VP_BOT_X + 48,
             VP_BOT_Y + 78, 56, 48, &v_icon_back, vp_back_click);
-    v_play = vp_icon_button(v_window, VP_BOT_X + 130,
-            VP_BOT_Y + 74, 60, 56, &v_icon_play, vp_play_click);
+    v_play = vp_icon_button(v_window, VP_BOT_X + 116,
+            VP_BOT_Y + 70, 88, 88, &v_icon_play, vp_play_click);
     v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 216,
             VP_BOT_Y + 78, 56, 48, &v_icon_fwd, vp_forward_click);
 
     v_vol_label = fbtk_create_text(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 142, 72, 18, VP_PANEL, VP_MUTED, false);
+            VP_BOT_Y + 163, 72, 18, VP_PANEL, VP_MUTED, false);
     fbtk_set_text(v_vol_label, "Volume");
 
     v_vol_track = fbtk_create_fill(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 146, 150, 6, VP_TRACK);
+            VP_BOT_Y + 167, 150, 6, VP_TRACK);
     v_vol_fill = fbtk_create_fill(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 147, 1, 4, VP_ACCENT);
+            VP_BOT_Y + 168, 1, 4, VP_ACCENT);
     fbtk_set_mapping(v_vol_fill, false);
 
     v_vol_hot = fbtk_create_user(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 142, 150, 14, NULL);
+            VP_BOT_Y + 163, 150, 14, NULL);
     fbtk_set_handler(v_vol_hot, FBTK_CBT_CLICK, vp_vol_hot_click, NULL);
 
     v_btn_voldn = vp_icon_button(v_window, VP_BOT_X + 248,
-            VP_BOT_Y + 138, 28, 24, &v_icon_voldn, vp_vol_down_click);
+            VP_BOT_Y + 159, 28, 24, &v_icon_voldn, vp_vol_down_click);
     v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 280,
-            VP_BOT_Y + 138, 28, 24, &v_icon_volup, vp_vol_up_click);
+            VP_BOT_Y + 159, 28, 24, &v_icon_volup, vp_vol_up_click);
 
     v_status = fbtk_create_text(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 170, VP_BOT_W - 32, 32, VP_PANEL, VP_TEXT, false);
+            VP_BOT_Y + 187, VP_BOT_W - 32, 22, VP_PANEL, VP_TEXT, false);
     fbtk_set_text(v_status, "Opening video...");
 
     v_hint = fbtk_create_text(v_window, VP_BOT_X + 16,
