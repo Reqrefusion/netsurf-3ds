@@ -202,6 +202,14 @@ S_FRONTEND += $(addprefix fbtk/,$(S_FRAMEBUFFER_FBTK))
 
 # Standalone video module: MVD hardware H.264 on New 3DS, FFmpeg software
 # decode on Azahar / Old 3DS. The dispatcher selects at runtime.
+#
+# NETSURF_3DS_LITE=YES builds the identical browser UI without the video
+# decoder.  The resulting 3DSX stays within the loader's code-segment
+# limit; the full build remains available for a CIA/video build.
+ifeq ($(NETSURF_3DS_LITE),YES)
+S_FRONTEND += video/src/video_stub.c
+INCLUDE_DIRS += $(FRONTEND_SOURCE_DIR)/video/include
+else
 S_FRONTEND += video/src/video_module_dispatch.c video/src/video_module_sw.c \
 	video/src/video_module.c video/src/mp4_demux.c video/src/mp4_mvd.c \
 	video/src/mp4_aac.c video/src/video_player.c video/src/ffmpeg_compat.c
@@ -215,6 +223,7 @@ INCLUDE_DIRS += $(FRONTEND_SOURCE_DIR)/video/include \
 LDFLAGS += -L$(FRONTEND_SOURCE_DIR)/video/ffmpeg/lib \
 	-lavformat -lavcodec -lswscale -lswresample -lavutil \
 	-ldav1d -lx264 -lmp3lame -lz -lctru -lm
+endif
 
 # This is the final source build list
 # Note this is deliberately *not* expanded here as common and image
