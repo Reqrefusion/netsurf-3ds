@@ -78,10 +78,16 @@ struct gui_window {
 	struct fbtk_widget_s *history_tab;
 	struct fbtk_widget_s *bookmark_status;
 	struct fbtk_widget_s *bookmark_action;
+	struct fbtk_widget_s *bookmark_fade_layer;
+	uint32_t *bookmark_fade_pixels;
+	uint64_t bookmark_fade_started;
+	unsigned int bookmark_fade_ms;
+	bool bookmark_fade_target_ready;
 	int start_bookmarks[FB_START_SHORTCUTS];
 	int bookmark_scroll;
 	int saved_focus;
 	int bookmark_grabbed;
+	int bookmark_start_x;
 	int bookmark_start_y;
 	int bookmark_last_y;
 	bool bookmark_tracking;
@@ -89,7 +95,6 @@ struct gui_window {
 	bool bookmark_reorder;
 	bool bookmark_edit_tap;
 	bool bookmark_history;
-	struct fbtk_widget_s *bookmark_count_label;
 	bool history_clear_pending;
 	struct fbtk_widget_s *bookmark_edit_window;
 	struct fbtk_widget_s *bookmark_edit_title;
@@ -102,6 +107,7 @@ struct gui_window {
 	struct fbtk_widget_s *settings_status;
 	struct fbtk_widget_s *settings_help;
 	struct fbtk_widget_s *settings_engine_help;
+	struct fbtk_widget_s *settings_js_help;
 	struct fbtk_widget_s *settings_clear_cookies;
 	int settings_help_topic;
 	bool settings_clear_pending;
@@ -122,10 +128,15 @@ struct gui_window {
 	struct fbtk_widget_s *context_status;
 	struct fbtk_widget_s *image_preview;
 	struct fbtk_widget_s *tabs_panel;
+	struct fbtk_widget_s *tabs_popup;
 	struct fbtk_widget_s *tabs_list;
 	struct fbtk_widget_s *tabs_status;
 	struct fbtk_widget_s *tabs_add;
 	int tabs_focus;
+	int tabs_pressed;
+	int tabs_press_x;
+	int tabs_press_y;
+	bool tabs_pressed_close;
 	char *page_video_url;
 	int page_video_count;
 	struct nsurl *context_image_url;

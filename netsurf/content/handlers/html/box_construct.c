@@ -36,12 +36,14 @@
 #include "utils/ascii.h"
 #include "utils/nsurl.h"
 #include "netsurf/misc.h"
+#include "content/content_protected.h"
 #include "css/select.h"
 #include "desktop/gui_internal.h"
 
 #include "html/private.h"
 #include "html/object.h"
 #include "html/box.h"
+#include "html/box_inspect.h"
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
 #include "html/box_special.h"
@@ -241,37 +243,26 @@ box_extract_properties(dom_node *n, struct box_construct_props *props)
  * \param  parent_style    style at this point in xml tree, or NULL for root
  * \param  root_style      root node's style, or NULL for root
  * \param  n               node in xml tree
+ * \param  s               inline declaration text, if any
  * \return  the new style, or NULL on memory exhaustion
  */
 static css_select_results *
-box_get_style(html_content *c,
+box_select_style(html_content *c,
 	      const css_computed_style *parent_style,
 	      const css_computed_style *root_style,
-	      dom_node *n)
+	      dom_node *n, dom_string *s)
 {
-	dom_string *s = NULL;
 	css_stylesheet *inline_style = NULL;
 	css_select_results *styles;
 	nscss_select_ctx ctx;
 
-	/* Firstly, construct inline stylesheet, if any */
-	if (nsoption_bool(author_level_css)) {
-		dom_exception err;
-		err = dom_element_get_attribute(n, corestring_dom_style, &s);
-		if (err != DOM_NO_ERR) {
-			return NULL;
-		}
-	}
-
-	if (s != NULL) {
+	if (s != NULL && dom_string_byte_length(s) != 0) {
 		inline_style = nscss_create_inline_style(
 				(const uint8_t *) dom_string_data(s),
 				dom_string_byte_length(s),
 				c->encoding,
 				nsurl_access(c->base_url),
 				c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE);
-
-		dom_string_unref(s);
 
 		if (inline_style == NULL)
 			return NULL;
@@ -294,6 +285,68 @@ box_get_style(html_content *c,
 		css_stylesheet_destroy(inline_style);
 
 	return styles;
+}
+
+
+static css_select_results *
+box_get_style(html_content *c, const css_computed_style *parent_style,
+		const css_computed_style *root_style, dom_node *n)
+{
+	dom_string *inline_style = NULL;
+	css_select_results *styles;
+
+	if (nsoption_bool(author_level_css) &&
+	    dom_element_get_attribute(n, corestring_dom_style, &inline_style) != DOM_NO_ERR)
+		return NULL;
+
+	styles = box_select_style(c, parent_style, root_style, n, inline_style);
+	dom_string_unref(inline_style);
+	return styles;
+}
+
+/* A style attribute can change paint without rebuilding the layout tree. */
+void html_box_update_paint_style(html_content *html, dom_node *node,
+		dom_string *inline_style)
+{
+	struct box_construct_props props;
+	struct box *box;
+	css_select_results *styles;
+	const css_computed_style *style;
+	css_color background;
+	uint8_t visibility;
+
+	if (!html->had_initial_layout || html->aborted ||
+	    !nsoption_bool(author_level_css))
+		return;
+
+	box = box_for_node(node);
+	if (box == NULL || box->style == NULL || !nscss_invalidate_node_style(node))
+		return;
+
+	box_extract_properties(node, &props);
+	styles = box_select_style(html, props.parent_style,
+			props.node_is_root ? NULL : html->layout->style,
+			node, inline_style);
+	if (styles == NULL)
+		return;
+
+	style = styles->styles[CSS_PSEUDO_ELEMENT_NONE];
+	css_computed_background_color(style, &background);
+	visibility = css_computed_visibility(style);
+	css_select_results_destroy(styles);
+
+	if (background == box_background_colour(box) &&
+	    visibility == box_visibility(box))
+		return;
+
+	box->paint_background = background;
+	box->paint_visibility = visibility;
+	box->flags |= PAINT_STYLE_OVERRIDE;
+	if (box == html->layout || box->parent == html->layout)
+		content__request_redraw(&html->base, 0, 0,
+				html->base.width, html->base.height);
+	else
+		html__redraw_a_box(html, box);
 }
 
 

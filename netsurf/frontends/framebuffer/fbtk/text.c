@@ -235,11 +235,17 @@ fb_redraw_text_button(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		.plot = &fb_plotters
 	};
 
+	colour face = widget->bg;
+#ifdef __3DS__
+	if (root->u.root.pressed == widget)
+		face = darken_colour(face);
+#endif
+
 	fb_text_font_style(widget, &fh, &border, &font_style);
 
 	pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
 	pen.stroke_width = 1;
-	pen.stroke_colour = brighten_colour(widget->bg);
+	pen.stroke_colour = brighten_colour(face);
 
 	fbtk_get_bbox(widget, &bbox);
 
@@ -250,9 +256,9 @@ fb_redraw_text_button(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	nsfb_claim(root->u.root.fb, &bbox);
 
 	/* clear background */
-	if ((widget->bg & 0xFF000000) != 0) {
+	if ((face & 0xFF000000) != 0) {
 		/* transparent polygon filling isnt working so fake it */
-		nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
+		nsfb_plot_rectangle_fill(root->u.root.fb, &rect, face);
 	}
 
 	if (widget->u.text.outline) {
@@ -266,7 +272,7 @@ fb_redraw_text_button(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 		line.x1 = rect.x1;
 		line.y1 = rect.y0;
 		nsfb_plot_line(root->u.root.fb, &line, &pen);
-		pen.stroke_colour = darken_colour(widget->bg);
+		pen.stroke_colour = darken_colour(face);
 		line.x0 = rect.x0;
 		line.y0 = rect.y1;
 		line.x1 = rect.x1;
@@ -721,6 +727,9 @@ fbtk_create_text_button(fbtk_widget_t *parent,
 	neww->mapped = true;
 
 	neww->u.text.outline = true;
+#ifdef __3DS__
+	neww->u.text.button = true;
+#endif
 
 	fbtk_set_handler(neww, FBTK_CBT_REDRAW, fb_redraw_text_button, NULL);
 	fbtk_set_handler(neww, FBTK_CBT_DESTROY, fb_destroy_text, NULL);

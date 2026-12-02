@@ -154,7 +154,14 @@ setter HTMLElement::onwheel();
 
 getter HTMLElement::style()
 %{
-	/* Minimal implementation to avoid infinite-loop in Modernizr (c.f. #2413) */
+	if (duk_get_global_string(ctx, "__nsGetInlineStyle") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_push_this(ctx);
+		duk_call(ctx, 1);
+		return 1;
+	}
+	duk_pop(ctx);
+	/* Keep the fallback for contexts where the inline style shim is unavailable. */
 	if (dukky_create_object(ctx, PROTO_NAME(CSSSTYLEDECLARATION), 0) != DUK_EXEC_SUCCESS) {
 		return 0;
 	}

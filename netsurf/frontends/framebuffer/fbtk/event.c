@@ -83,6 +83,26 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 #endif
 		clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
+#ifdef __3DS__
+	if (event->value.keycode == NSFB_KEY_MOUSE_1) {
+		bool text_button = clicked != NULL && clicked->type == FB_WIDGET_TYPE_TEXT &&
+				clicked->u.text.button;
+		fbtk_widget_t *pressed = root->u.root.pressed;
+
+		if (event->type == NSFB_EVENT_KEY_DOWN)
+			root->u.root.pressed = text_button ? clicked : NULL;
+		else
+			root->u.root.pressed = NULL;
+		if (pressed != NULL)
+			fbtk_request_redraw(pressed);
+		if (text_button) {
+			fbtk_request_redraw(clicked);
+			if (event->type == NSFB_EVENT_KEY_UP && clicked != pressed)
+				return;
+		}
+	}
+#endif
+
 	if (clicked == NULL)
 		return;
 
@@ -160,6 +180,12 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 		x = fbtk_get_absx(moved);
 		y = fbtk_get_absy(moved);
 
+#ifdef __3DS__
+		if (root->u.root.pressed != NULL && moved != root->u.root.pressed) {
+			fbtk_request_redraw(root->u.root.pressed);
+			root->u.root.pressed = NULL;
+		}
+#endif
 		/* post enter and leaving messages */
 		if (moved != root->u.root.prev) {
 			fbtk_post_callback(root->u.root.prev, FBTK_CBT_POINTERLEAVE);

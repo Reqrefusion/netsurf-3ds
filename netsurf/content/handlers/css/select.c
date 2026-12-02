@@ -239,6 +239,26 @@ static void nscss_dom_user_data_handler(dom_node_operation operation,
 	}
 }
 
+/*
+ * Drop the node's cached style and selector data before selecting again.
+ */
+bool nscss_invalidate_node_style(dom_node *node)
+{
+	void *data;
+
+	if (dom_node_get_user_data(node, corestring_dom___ns_key_libcss_node_data,
+			&data) != DOM_NO_ERR)
+		return false;
+	if (data == NULL)
+		return true;
+	if (dom_node_set_user_data(node, corestring_dom___ns_key_libcss_node_data,
+			NULL, NULL, &data) != DOM_NO_ERR)
+		return false;
+
+	return css_libcss_node_data_handler(&selection_handler, CSS_NODE_DELETED,
+			NULL, node, NULL, data) == CSS_OK;
+}
+
 /**
  * Get style selection results for an element
  *

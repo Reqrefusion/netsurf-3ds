@@ -232,6 +232,8 @@ extern bool html_redraw_debug;
  * \param box The box to redraw.
  */
 void html__redraw_a_box(html_content *htmlc, struct box *box);
+void html_box_update_paint_style(html_content *html, dom_node *node,
+		dom_string *inline_style);
 
 
 /**

@@ -634,13 +634,26 @@ struct box *box_find_by_id(struct box *box, lwc_string *id)
 /* Exported function documented in html/box.h */
 bool box_visible(struct box *box)
 {
-	/* visibility: hidden */
-	if (box->style &&
-	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN) {
-		return false;
-	}
+	return box_visibility(box) != CSS_VISIBILITY_HIDDEN;
+}
 
-	return true;
+css_color box_background_colour(const struct box *box)
+{
+	css_color value = 0;
+
+	if (box->flags & PAINT_STYLE_OVERRIDE)
+		return box->paint_background;
+	if (box->style != NULL)
+		css_computed_background_color(box->style, &value);
+	return value;
+}
+
+uint8_t box_visibility(const struct box *box)
+{
+	if (box->flags & PAINT_STYLE_OVERRIDE)
+		return box->paint_visibility;
+	return box->style != NULL ? css_computed_visibility(box->style) :
+			CSS_VISIBILITY_VISIBLE;
 }
 
 

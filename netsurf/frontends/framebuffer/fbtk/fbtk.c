@@ -127,6 +127,19 @@ int
 fbtk_set_mapping(fbtk_widget_t *widget, bool map)
 {
 	NSLOG(netsurf, INFO, "setting mapping on %p to %d", widget, map);
+#ifdef __3DS__
+	if (!map) {
+		fbtk_widget_t *root = fbtk_get_root_widget(widget);
+		fbtk_widget_t *pressed = root->u.root.pressed;
+
+		for (; pressed != NULL; pressed = pressed->parent) {
+			if (pressed == widget) {
+				root->u.root.pressed = NULL;
+				break;
+			}
+		}
+	}
+#endif
 	widget->mapped = map;
 	if (map) {
 		fbtk_request_redraw(widget);
@@ -292,6 +305,10 @@ fbtk_destroy_widget(fbtk_widget_t *widget)
 		root->u.root.prev = NULL;
 	if (root->u.root.grabbed == widget)
 		root->u.root.grabbed = NULL;
+#ifdef __3DS__
+	if (root->u.root.pressed == widget)
+		root->u.root.pressed = NULL;
+#endif
 
 	while (widget->first_child != NULL) {
 		fbtk_destroy_widget(widget->first_child);

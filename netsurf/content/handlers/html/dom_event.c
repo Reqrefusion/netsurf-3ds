@@ -577,9 +577,7 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
 }
 
 
-/**
- * Update a rendered image when a script changes its source attribute.
- */
+/** Update paint or image content after an attribute mutation. */
 static void
 dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 {
@@ -588,15 +586,23 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 	dom_event_target *node = NULL;
 	dom_html_element_type tag;
 
-	if (dom_mutation_event_get_attr_name(evt, &name) == DOM_NO_ERR &&
-	    name != NULL && dom_string_isequal(name, corestring_dom_src) &&
-	    dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL &&
-	    dom_html_element_get_tag_type(node, &tag) == DOM_NO_ERR &&
-	    tag == DOM_HTML_ELEMENT_TYPE_IMG &&
-	    dom_mutation_event_get_new_value(evt, &value) == DOM_NO_ERR &&
-	    value != NULL && dom_string_length(value) != 0) {
+	if (dom_mutation_event_get_attr_name(evt, &name) != DOM_NO_ERR ||
+	    name == NULL ||
+	    (!dom_string_isequal(name, corestring_dom_style) &&
+	     !dom_string_isequal(name, corestring_dom_src)) ||
+	    dom_event_get_target(evt, &node) != DOM_NO_ERR || node == NULL ||
+	    dom_mutation_event_get_new_value(evt, &value) != DOM_NO_ERR)
+		goto done;
+
+	if (dom_string_isequal(name, corestring_dom_style)) {
+		html_box_update_paint_style(pw, (dom_node *)node, value);
+	} else if (value != NULL && dom_string_length(value) != 0 &&
+		   dom_html_element_get_tag_type(node, &tag) == DOM_NO_ERR &&
+		   tag == DOM_HTML_ELEMENT_TYPE_IMG) {
 		html_object_update_image(pw, (dom_node *)node, dom_string_data(value));
 	}
+
+done:
 	dom_string_unref(value);
 	dom_node_unref(node);
 	dom_string_unref(name);

@@ -161,6 +161,9 @@ struct fbtk_widget_s {
 			struct fbtk_widget_s *prev; /* previous widget pointer wasin */
 			struct fbtk_widget_s *grabbed; /* widget that has grabbed pointer movement. */
 			struct fbtk_widget_s *input;
+#ifdef __3DS__
+			struct fbtk_widget_s *pressed; /* text button held by the stylus */
+#endif
 
 			/* caret */
 			struct {
@@ -182,6 +185,9 @@ struct fbtk_widget_s {
 			char* text;
 			const char *hint;
 			bool outline;
+#ifdef __3DS__
+			bool button;
+#endif
 			fbtk_enter_t enter;
 			void *pw;
 			int idx; /* caret pos in text */

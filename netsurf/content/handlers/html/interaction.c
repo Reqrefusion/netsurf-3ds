@@ -59,6 +59,143 @@
 #include "html/imagemap.h"
 #include "html/interaction.h"
 
+static bool
+html_get_tag_type(dom_node *node, dom_html_element_type *tag)
+{
+	dom_node_type type;
+	dom_string *namespace = NULL;
+	bool html = false;
+
+	if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+	    type == DOM_ELEMENT_NODE &&
+	    dom_node_get_namespace(node, &namespace) == DOM_NO_ERR) {
+		html = (namespace == NULL ||
+				dom_string_isequal(namespace, corestring_dom_html_namespace)) &&
+				dom_html_element_get_tag_type(node, tag) == DOM_NO_ERR;
+	}
+	dom_string_unref(namespace);
+	return html;
+}
+
+/* Radio controls hidden with CSS still belong to their DOM radio group. */
+static void
+html_clear_radio_group(html_content *html, dom_html_input_element *input)
+{
+	dom_html_form_element *form = NULL;
+	dom_nodelist *inputs = NULL;
+	dom_string *name = NULL;
+	uint32_t count;
+
+	if (dom_html_input_element_get_name(input, &name) != DOM_NO_ERR ||
+	    name == NULL || dom_string_length(name) == 0 ||
+	    dom_html_input_element_get_form(input, &form) != DOM_NO_ERR ||
+	    dom_document_get_elements_by_tag_name(html->document,
+			corestring_dom_input, &inputs) != DOM_NO_ERR ||
+	    dom_nodelist_get_length(inputs, &count) != DOM_NO_ERR)
+		goto done;
+
+	for (uint32_t i = 0; i < count; i++) {
+		dom_node *node = NULL;
+		dom_html_input_element *other;
+		dom_html_form_element *other_form = NULL;
+		dom_string *other_name = NULL;
+		dom_string *type = NULL;
+		bool checked;
+		dom_html_element_type tag;
+
+		if (dom_nodelist_item(inputs, i, &node) != DOM_NO_ERR || node == NULL)
+			continue;
+		other = (dom_html_input_element *)node;
+		if (other != input && html_get_tag_type(node, &tag) &&
+		    tag == DOM_HTML_ELEMENT_TYPE_INPUT &&
+		    dom_html_input_element_get_checked(other, &checked) == DOM_NO_ERR &&
+		    checked &&
+		    dom_html_input_element_get_type(other, &type) == DOM_NO_ERR &&
+		    type != NULL && dom_string_caseless_isequal(type, corestring_dom_radio) &&
+		    dom_html_input_element_get_name(other, &other_name) == DOM_NO_ERR &&
+		    other_name != NULL && dom_string_isequal(name, other_name) &&
+		    dom_html_input_element_get_form(other, &other_form) == DOM_NO_ERR &&
+		    form == other_form)
+			dom_html_input_element_set_checked(other, false);
+		dom_node_unref(other_form);
+		dom_string_unref(other_name);
+		dom_string_unref(type);
+		dom_node_unref(node);
+	}
+
+done:
+	dom_nodelist_unref(inputs);
+	dom_node_unref(form);
+	dom_string_unref(name);
+}
+
+/* Forward an explicit label click to its radio button or checkbox. */
+static void
+html_activate_input_label(html_content *html, dom_node *target)
+{
+	dom_node *label = dom_node_ref(target);
+	dom_element *control = NULL;
+	dom_html_input_element *input;
+	dom_string *id = NULL;
+	dom_string *type = NULL;
+	dom_html_element_type tag;
+	bool disabled, checked, radio;
+
+	while (label != NULL) {
+		dom_node *parent = NULL;
+
+		if (html_get_tag_type(label, &tag)) {
+			if (tag == DOM_HTML_ELEMENT_TYPE_LABEL)
+				break;
+			if (tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
+			    tag == DOM_HTML_ELEMENT_TYPE_BUTTON ||
+			    tag == DOM_HTML_ELEMENT_TYPE_SELECT ||
+			    tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA)
+				goto done;
+		}
+		dom_node_get_parent_node(label, &parent);
+		dom_node_unref(label);
+		label = parent;
+	}
+	if (label == NULL ||
+	    dom_html_label_element_get_html_for((dom_html_label_element *)label, &id) != DOM_NO_ERR ||
+	    id == NULL || dom_string_length(id) == 0 ||
+	    dom_document_get_element_by_id(html->document, id, &control) != DOM_NO_ERR ||
+	    control == NULL ||
+	    !html_get_tag_type((dom_node *)control, &tag) ||
+	    tag != DOM_HTML_ELEMENT_TYPE_INPUT)
+		goto done;
+
+	input = (dom_html_input_element *)control;
+	if (dom_html_input_element_get_type(input, &type) != DOM_NO_ERR ||
+	    type == NULL ||
+	    dom_html_input_element_get_disabled(input, &disabled) != DOM_NO_ERR ||
+	    disabled ||
+	    dom_html_input_element_get_checked(input, &checked) != DOM_NO_ERR)
+		goto done;
+
+	radio = dom_string_caseless_isequal(type, corestring_dom_radio);
+	if (radio || dom_string_caseless_isequal(type, corestring_dom_checkbox)) {
+		if (!fire_generic_dom_event(corestring_dom_click,
+				(dom_node *)control, true, true))
+			goto done;
+		if (radio && checked)
+			goto done;
+		if (dom_html_input_element_set_checked(input, !checked) != DOM_NO_ERR)
+			goto done;
+		if (radio)
+			html_clear_radio_group(html, input);
+		fire_generic_dom_event(corestring_dom_input, (dom_node *)control, true, false);
+		fire_generic_dom_event(corestring_dom_change, (dom_node *)control, true, false);
+	}
+
+done:
+	dom_string_unref(type);
+	dom_string_unref(id);
+	dom_node_unref(control);
+	dom_node_unref(label);
+}
+
 /**
  * Get pointer shape for given box
  *
@@ -1402,9 +1539,11 @@ mouse_action_drag_none(html_content *html,
 	}
 
 	/* fire dom click event */
-	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL &&
-	    !fire_generic_dom_event(corestring_dom_click, mas.node, true, true)) {
-		return NSERROR_OK;
+	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL) {
+		if (!fire_generic_dom_event(corestring_dom_click, mas.node, true, true))
+			return NSERROR_OK;
+		if (mas.iframe == NULL && mas.link.url == NULL)
+			html_activate_input_label(html, mas.node);
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed

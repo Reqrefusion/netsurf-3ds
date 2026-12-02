@@ -87,6 +87,8 @@ struct box *box_find_by_id(struct box *box, lwc_string *id);
  * \return  true iff the box is rendered
  */
 bool box_visible(struct box *box);
+css_color box_background_colour(const struct box *box);
+uint8_t box_visibility(const struct box *box);
 
 
 /**

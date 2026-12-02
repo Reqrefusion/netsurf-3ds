@@ -9,12 +9,9 @@
     try { doc = document; } catch (e) { return; }
     if (!doc) return;
 
-    var styleSheet = null;
-    var styleSeq = 0;
-    var styled = [];
-
     function eachElement(root, tag, out) {
-        var child = root ? root.firstChild : null;
+        // Start at the root element because the DOCTYPE has no JS wrapper.
+        var child = root === doc ? doc.documentElement : (root ? root.firstChild : null);
         tag = tag ? String(tag).toLowerCase() : '';
         while (child) {
             if (child.nodeType === 1) {
@@ -59,90 +56,65 @@
         });
     }
 
-    function syncStyles() {
-        if (!styleSheet) {
-            var parent = doc.head || doc.documentElement;
-            if (!parent) return;
-            try {
-                styleSheet = doc.createElement('style');
-                styleSheet.setAttribute('type', 'text/css');
-                styleSheet.id = '__ns_js_style';
-                parent.appendChild(styleSheet);
-            } catch (e) {
-                styleSheet = null;
-                return;
+    function declarations(el) {
+        var text = el.getAttribute('style') || '';
+        var tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\\[\s\S]|[();{}\[\]]/g;
+        var result = [], start = 0, depth = 0, token;
+        while ((token = tokens.exec(text)) !== null) {
+            if ('([{'.indexOf(token[0]) >= 0) depth++;
+            if (')]}'.indexOf(token[0]) >= 0 && depth) depth--;
+            if (token[0] === ';' && depth === 0) {
+                result.push(text.slice(start, token.index));
+                start = tokens.lastIndex;
             }
         }
-        var css = '';
-        for (var i = 0; i < styled.length; i++) {
-            var item = styled[i];
-            var el = item.el;
-            var body = '';
-            for (var key in item.values) {
-                if (Object.prototype.hasOwnProperty.call(item.values, key)) {
-                    body += key + ':' + item.values[key] + ' !important;';
-                }
-            }
-            if (!body) continue;
-            if (!el.id) el.id = '__nsjs' + (++styleSeq);
-            css += '#' + el.id + '{' + body + '}\n';
-        }
-        try {
-            styleSheet.textContent = css;
-        } catch (e) {
-            try { styleSheet.innerHTML = css; } catch (e2) {}
-        }
+        result.push(text.slice(start));
+        return result.filter(function (part) { return /\S/.test(part); });
+    }
+
+    function declarationName(part) {
+        var match = /^\s*([-\w]+)\s*:/.exec(
+            part.replace(/^\s*(?:\/\*[\s\S]*?\*\/\s*)*/, ''));
+        return match ? match[1] : '';
     }
 
     function getStyle(el) {
         if (el.__nsStyleObj) return el.__nsStyleObj;
-        var values = {};
         var obj = {
-            setProperty: function (name, value) {
-                if (value === null || value === undefined || value === '') {
-                    delete values[name];
-                } else {
-                    values[name] = String(value);
+            setProperty: function (name, value, priority) {
+                name = String(name).trim();
+                if (!/^[-\w]+$/.test(name)) return;
+                if (name.slice(0, 2) !== '--') name = name.toLowerCase();
+                if (priority && String(priority).toLowerCase() !== 'important') return;
+                var parts = declarations(el).filter(function (part) {
+                    var key = declarationName(part);
+                    return (key.slice(0, 2) === '--' ? key : key.toLowerCase()) !== name;
+                });
+                if (value !== null && value !== undefined && value !== '') {
+                    parts.push(name + ':' + String(value) + (priority ? ' !important' : ''));
                 }
-                syncStyles();
+                var cssText = parts.join(';');
+                if (cssText !== (el.getAttribute('style') || ''))
+                    el.setAttribute('style', cssText);
             },
             removeProperty: function (name) {
-                delete values[name];
-                syncStyles();
-                return '';
+                var previous = this.getPropertyValue(name);
+                this.setProperty(name, '');
+                return previous;
             },
             getPropertyValue: function (name) {
-                return values[name] || '';
-            },
-            get cssText() {
-                var s = '';
-                for (var k in values) {
-                    if (Object.prototype.hasOwnProperty.call(values, k))
-                        s += k + ':' + values[k] + ';';
-                }
-                return s;
-            },
-            set cssText(v) {
-                values = {};
-                var parts = String(v || '').split(';');
-                for (var i = 0; i < parts.length; i++) {
-                    var p = parts[i].split(':');
-                    if (p.length >= 2)
-                        values[String(p[0]).replace(/^\s+|\s+$/g, '')] =
-                            String(p.slice(1).join(':')).replace(/^\s+|\s+$/g, '');
-                }
-                syncStyles();
-            },
-            item: function (i) {
-                var n = 0;
-                for (var k in values) {
-                    if (Object.prototype.hasOwnProperty.call(values, k)) {
-                        if (n === i) return k;
-                        n++;
+                var parts = declarations(el);
+                for (var i = parts.length - 1; i >= 0; i--) {
+                    if (declarationName(parts[i]) === name) {
+                        return parts[i].replace(/^\s*(?:\/\*[\s\S]*?\*\/\s*)*[-\w]+\s*:/, '')
+                            .replace(/\s*!important\s*$/i, '').trim();
                     }
                 }
                 return '';
-            }
+            },
+            get cssText() { return el.getAttribute('style') || ''; },
+            set cssText(value) { el.setAttribute('style', String(value)); },
+            item: function (i) { return declarationName(declarations(el)[i] || ''); }
         };
 
         var props = ['visibility', 'display', 'backgroundColor', 'color',
@@ -150,44 +122,20 @@
             'fontSize', 'fontWeight', 'fontFamily', 'textAlign', 'opacity',
             'margin', 'padding', 'border', 'overflow', 'zIndex', 'cursor',
             'background', 'textDecoration', 'lineHeight'];
-        for (var pi = 0; pi < props.length; pi++) {
-            (function (prop) {
-                try {
-                    Object.defineProperty(obj, prop, {
-                        get: function () { return values[kebab(prop)] || ''; },
-                        set: function (v) {
-                            if (v === null || v === undefined || v === '')
-                                delete values[kebab(prop)];
-                            else
-                                values[kebab(prop)] = String(v);
-                            syncStyles();
-                        }
-                    });
-                } catch (e) {}
-            })(props[pi]);
-        }
+        props.forEach(function (prop) {
+            var key = kebab(prop);
+            Object.defineProperty(obj, prop, {
+                get: function () { return obj.getPropertyValue(key); },
+                set: function (value) { obj.setProperty(key, value); }
+            });
+        });
 
-        styled.push({ el: el, values: values });
-        try { el.__nsStyleObj = obj; } catch (e) {}
+        el.__nsStyleObj = obj;
         return obj;
     }
 
-    /* Replace the stub style getter with a backed style object. */
-    try {
-        var testEl = doc.createElement('div');
-        var proto = Object.getPrototypeOf(testEl);
-        while (proto) {
-            var desc = Object.getOwnPropertyDescriptor(proto, 'style');
-            if (desc && desc.get) {
-                Object.defineProperty(proto, 'style', {
-                    get: function () { return getStyle(this); },
-                    configurable: true
-                });
-                break;
-            }
-            proto = Object.getPrototypeOf(proto);
-        }
-    } catch (e) {}
+    // HTMLElement's native accessor is non-configurable.
+    Object.defineProperty(window, '__nsGetInlineStyle', { value: getStyle });
 
     /* Simple selector engine covering the forms used by froxot games. */
     function matches(el, selector) {
@@ -241,8 +189,17 @@
         return all.length ? all[0] : null;
     }
 
-    try { doc.querySelector = function (s) { return queryOne(doc, s); }; } catch (e) {}
-    try { doc.querySelectorAll = function (s) { return makeCollection(queryAll(doc, s)); }; } catch (e) {}
+    // The generated prototype methods are read-only stubs.
+    Object.defineProperties(doc, {
+        querySelector: {
+            value: function (s) { return queryOne(this, s); },
+            writable: true, configurable: true, enumerable: true
+        },
+        querySelectorAll: {
+            value: function (s) { return makeCollection(queryAll(this, s)); },
+            writable: true, configurable: true, enumerable: true
+        }
+    });
 
     function elementProto() {
         try {

@@ -78,16 +78,7 @@ static bool html_redraw_box_has_background(struct box *box)
 	if (box->background != NULL)
 		return true;
 
-	if (box->style != NULL) {
-		css_color colour;
-
-		css_computed_background_color(box->style, &colour);
-
-		if (nscss_color_is_transparent(colour) == false)
-			return true;
-	}
-
-	return false;
+	return !nscss_color_is_transparent(box_background_colour(box));
 }
 
 /**
@@ -727,7 +718,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 			if (r.x1 > clip->x1) r.x1 = clip->x1;
 			if (r.y1 > clip->y1) r.y1 = clip->y1;
 
-			css_computed_background_color(clip_box->style, &bgcol);
+			bgcol = box_background_colour(clip_box);
 
 			/* <td> attributes override <tr> */
 			/* if the background content is opaque there
@@ -742,7 +733,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 
 		/* plot the background colour */
-		css_computed_background_color(background->style, &bgcol);
+		bgcol = box_background_colour(background);
 
 		if (nscss_color_is_transparent(bgcol) == false) {
 			*background_colour = nscss_color_to_ns(bgcol);
@@ -902,7 +893,7 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
 	}
 
 	/* plot the background colour */
-	css_computed_background_color(box->style, &bgcol);
+	bgcol = box_background_colour(box);
 
 	if (nscss_color_is_transparent(bgcol) == false) {
 		*background_colour = nscss_color_to_ns(bgcol);
@@ -1442,8 +1433,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	}
 
 	/* if visibility is hidden render children only */
-	if (box->style && css_computed_visibility(box->style) ==
-			CSS_VISIBILITY_HIDDEN) {
+	if (!box_visible(box)) {
 		if ((ctx->plot->group_start) &&
 		    (ctx->plot->group_start(ctx, "hidden box") != NSERROR_OK))
 			return false;
