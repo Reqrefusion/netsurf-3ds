@@ -22,6 +22,7 @@
  * Implementation of HTML content DOM event handling.
  */
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "utils/config.h"
@@ -608,6 +609,52 @@ done:
 	dom_string_unref(name);
 }
 
+/*
+ * Inspect inserted subtrees as well as directly inserted scripts.
+ * Keep a snapshot of the matching nodes because executing a script can
+ * change the live DOM list.
+ */
+static void
+html_process_inserted_script_children(html_content *htmlc, dom_element *root)
+{
+	dom_nodelist *list = NULL;
+	dom_node **scripts;
+	uint32_t count, collected;
+	bool has_children;
+
+	if (!htmlc->enable_scripting ||
+	    dom_node_has_child_nodes(root, &has_children) != DOM_NO_ERR || !has_children)
+		return;
+
+	if (dom_element_get_elements_by_tag_name_ns(root, corestring_dom_html_namespace,
+			corestring_dom_script, &list) != DOM_NO_ERR)
+		return;
+
+	if (dom_nodelist_get_length(list, &count) != DOM_NO_ERR || count == 0) {
+		dom_nodelist_unref(list);
+		return;
+	}
+
+	scripts = calloc(count, sizeof(*scripts));
+	if (scripts == NULL) {
+		dom_nodelist_unref(list);
+		return;
+	}
+
+	for (collected = 0; collected < count; collected++) {
+		if (dom_nodelist_item(list, collected, &scripts[collected]) != DOM_NO_ERR ||
+		    scripts[collected] == NULL)
+			break;
+	}
+	dom_nodelist_unref(list);
+
+	for (uint32_t i = 0; i < collected; i++) {
+		dom_SCRIPT_showed_up(htmlc, (dom_html_script_element *)scripts[i]);
+		dom_node_unref(scripts[i]);
+	}
+	free(scripts);
+}
+
 /**
  * callback for DOMNodeInserted end type
  */
@@ -671,6 +718,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 			break;
 		}
 
+		html_process_inserted_script_children(htmlc, (dom_element *)node);
+
 		if (htmlc->enable_scripting) {
 			/* ensure javascript context is available */
 			if (htmlc->jsthread == NULL) {
@@ -692,42 +741,6 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 		}
 	}
 	dom_node_unref(node);
-}
-
-
-/**
- * callback for DOMNodeInsertedIntoDocument end type
- */
-static void
-dom_default_action_DOMNodeInsertedIntoDocument_cb(struct dom_event *evt,
-						  void *pw)
-{
-	html_content *htmlc = pw;
-	dom_event_target *node;
-	dom_node_type type;
-	dom_exception exc;
-
-	exc = dom_event_get_target(evt, &node);
-	if ((exc == DOM_NO_ERR) && (node != NULL)) {
-		exc = dom_node_get_node_type(node, &type);
-		if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
-			/* an element node has been modified */
-			dom_html_element_type tag_type;
-
-			exc = dom_html_element_get_tag_type(node, &tag_type);
-			if (exc != DOM_NO_ERR) {
-				tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
-			}
-
-			switch (tag_type) {
-			case DOM_HTML_ELEMENT_TYPE_SCRIPT:
-				dom_SCRIPT_showed_up(htmlc, (dom_html_script_element *) node);
-			default:
-				break;
-			}
-		}
-		dom_node_unref(node);
-	}
 }
 
 
@@ -807,8 +820,6 @@ html_dom_event_fetcher(dom_string *type,
 			return dom_default_action_DOMAttrModified_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
 			return dom_default_action_DOMNodeInserted_cb;
-		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInsertedIntoDocument)) {
-			return dom_default_action_DOMNodeInsertedIntoDocument_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
 			return dom_default_action_DOMSubtreeModified_cb;
 		}
