@@ -22,37 +22,33 @@ extern "C"
 /* type for fixed point numbers */
 typedef int32_t css_fixed;
 
+#define F_MIN INT32_MIN /**< Smallest possible value (-2097152) */
+#define F_MAX INT32_MAX /**< Largest possible value (2097151.999) */
+
 static inline css_fixed
 css_add_fixed(const css_fixed x, const css_fixed y) {
-	int32_t ux = x;
-	int32_t uy = y;
-	int32_t res = ux + uy;
+	int64_t xx = (int64_t)x + (int64_t)y;
 
-	/* Calculate overflowed result. (Don't change the sign bit of ux) */
-	ux = (ux >> 31) + INT_MAX;
+	if (xx < F_MIN)
+		xx = F_MIN;
 
-	/* Force compiler to use cmovns instruction */
-	if ((int32_t) ((ux ^ uy) | ~(uy ^ res)) >= 0) {
-		res = ux;
-	}
+	if (xx > F_MAX)
+		xx = F_MAX;
 
-	return res;
+	return xx;
 }
 
 static inline css_fixed
 css_subtract_fixed(const css_fixed x, const css_fixed y) {
-	int32_t ux = x;
-	int32_t uy = y;
-	int32_t res = ux - uy;
+	int64_t xx = (int64_t)x - (int64_t)y;
 
-	ux = (ux >> 31) + INT_MAX;
+	if (xx < F_MIN)
+		xx = F_MIN;
 
-	/* Force compiler to use cmovns instruction */
-	if ((int32_t)((ux ^ uy) & (ux ^ res)) < 0) {
-		res = ux;
-	}
+	if (xx > F_MAX)
+		xx = F_MAX;
 
-	return res;
+	return xx;
 }
 
 static inline css_fixed
@@ -129,9 +125,9 @@ css_float_to_fixed(const float a) {
 #define FIXTOINT(a) ((a) >> CSS_RADIX_POINT)
 
 /* truncate a fixed point value */
-#define TRUNCATEFIX(a) (a & ~((1 << CSS_RADIX_POINT)- 1 ))
+#define TRUNCATEFIX(a) ((a) & ~((1 << CSS_RADIX_POINT) - 1))
 /* get fractional component of a fixed point value */
-#define FIXFRAC(a) (a & ((1 << CSS_RADIX_POINT)- 1 ))
+#define FIXFRAC(a) ((a) & ((1 << CSS_RADIX_POINT) - 1))
 
 /* Useful values */
 #define F_PI_2	0x00000648	/* 1.5708 (PI/2) */
@@ -154,6 +150,28 @@ css_float_to_fixed(const float a) {
 #define F_255	0x0003FC00	/* 255 */
 #define F_300	0x0004b000	/* 300 */
 #define F_400	0x00064000	/* 400 */
+
+/* Fixed point percentage `p` of integer `i`, to an integer */
+#define FPCT_OF_INT_TOINT(p, i) (FIXTOINT(FDIV(((p) * (i)), F_100)))
+
+/**
+ * Round a css_fixed value to the nearest whole number.
+ *
+ * Values within 0.5 of F_MAX are rounded down to avoid overflow.
+ *
+ * \param[in] value  Value to be rounded.
+ * \return The value rounded to a whole number.
+ */
+static inline css_fixed css_round_fixed(css_fixed value)
+{
+	if (value > F_MAX - F_0_5) {
+		return TRUNCATEFIX(value);
+	}
+	return TRUNCATEFIX(value + F_0_5);
+}
+
+/* Round a fixed point value to nearest whole number */
+#define FROUND(a) (css_round_fixed((a)))
 
 #ifdef __cplusplus
 }

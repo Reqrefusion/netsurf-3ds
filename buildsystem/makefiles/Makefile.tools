@@ -135,7 +135,7 @@ else
   endif
 
   # Search the path for the compiler
-  toolpath_ := $(shell /bin/which $(CC__))
+  toolpath_ := $(shell command -v $(CC__))
   ifeq ($(toolpath_),)
     toolpath_ := /opt/netsurf/$(HOST)/cross/bin/
     CC__  := $(toolpath_)$(HOST)-gcc
@@ -195,8 +195,8 @@ else
     PREFIX ?= $(GCCSDK_INSTALL_ENV)
   endif
 
-  ifeq ($(HOST),i686-w64-mingw32)
-    # Cross compiling for Windows -- assumes mingw toolchain
+  ifeq ($(findstring -mingw32,$(HOST)),-mingw32)
+    # Cross compiling for Windows using mingw toolchain (either i686 or x86_64)
     GENHTML ?= echo
     LCOV ?= echo
     PKGCONFIG ?= PKG_CONFIG_LIBDIR="$(PREFIX)/lib/pkgconfig:$(GCCSDK_INSTALL_ENV)/lib/pkgconfig:$(GCCSDK_INSTALL_ENV)/share/pkgconfig" pkg-config
@@ -221,7 +221,7 @@ else
     LDFLAGS := $(LDFLAGS) -L$(GCCSDK_INSTALL_ENV)/lib
 
     ifeq ($(HOST),m68k-unknown-amigaos)
-        CFLAGS += -fomit-frame-pointer -m68020
+        CFLAGS += -fomit-frame-pointer -m68020-60 -msoft-float
     endif
 
     PREFIX ?= $(GCCSDK_INSTALL_ENV)

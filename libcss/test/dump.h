@@ -131,7 +131,7 @@ void dump_rule_media(css_rule_media *s, char **buf, size_t *buflen)
 	char *ptr = *buf;
 	css_rule *rule;
 
-	ptr += sprintf(ptr, "| @media %s%03lx",
+	ptr += sprintf(ptr, "| @media %s%03" PRIx64,
 			s->media->negate_type ? "not " : "",
 			s->media->type);
 
@@ -493,6 +493,7 @@ static const char *opcode_names[] = {
 	"order",
 	"fill-opacity",
 	"stroke-opacity",
+	"row-gap",
 };
 
 static void dump_css_fixed(css_fixed f, char **ptr)
@@ -641,6 +642,12 @@ static void dump_unit(css_fixed val, uint32_t unit, char **ptr)
 		break;
 	case UNIT_KHZ:
 		*ptr += sprintf(*ptr, "kHz");
+		break;
+	case UNIT_CALC_ANY:
+		*ptr += sprintf(*ptr, "any");
+		break;
+	case UNIT_CALC_NUMBER:
+		*ptr += sprintf(*ptr, "number");
 		break;
 	}
 }
@@ -798,6 +805,59 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 			*ptr += sprintf(*ptr, "revert");
 		} else if (getFlagValue(opv) == FLAG_VALUE_UNSET) {
 			*ptr += sprintf(*ptr, "unset");
+		} else if (isCalc(opv)) {
+			lwc_string *calc_expr = NULL;
+			const uint8_t *codeptr = NULL;
+			css_code_t calc_opcode;
+			uint32_t unit, snum;
+			/* First entry is a unit */
+			unit = *((uint32_t *)bytecode);
+			ADVANCE(sizeof(unit));
+			/* Second entry is an lwc_string of the expression */
+			snum = *((uint32_t *)bytecode);
+			ADVANCE(sizeof(snum));
+			css__stylesheet_string_get(style->sheet, snum, &calc_expr);
+			codeptr = (const uint8_t *)lwc_string_data(calc_expr);
+			*ptr += sprintf(*ptr, "/* -> ");
+			dump_unit(0, unit, ptr);
+			*ptr += sprintf(*ptr, " */ calc(");
+			while ((calc_opcode = *((css_code_t *)(void *)codeptr)) != CALC_FINISH) {
+				codeptr += sizeof(calc_opcode);
+				switch (calc_opcode) {
+				case CALC_ADD:
+					*ptr += sprintf(*ptr, "+ ");
+					break;
+				case CALC_SUBTRACT:
+					*ptr += sprintf(*ptr, "- ");
+					break;
+				case CALC_MULTIPLY:
+					*ptr += sprintf(*ptr, "* ");
+					break;
+				case CALC_DIVIDE:
+					*ptr += sprintf(*ptr, "/ ");
+					break;
+				case CALC_PUSH_VALUE: {
+					css_fixed num = *((css_fixed *)(void *)codeptr);
+					codeptr += sizeof(num);
+					uint32_t unit = *((uint32_t *)(void *)codeptr);
+					codeptr += sizeof(unit);
+					dump_unit(num, unit, ptr);
+					*ptr += sprintf(*ptr, " ");
+					break;
+				}
+				case CALC_PUSH_NUMBER: {
+					css_fixed num = *((css_fixed *)(void *)codeptr);
+					codeptr += sizeof(num);
+					dump_number(num, ptr);
+					*ptr += sprintf(*ptr, " ");
+					break;
+				}
+				default:
+					*ptr += sprintf(*ptr, "??%d ", calc_opcode);
+					break;
+				}
+			}
+			*ptr += sprintf(*ptr, "=)");
 		} else {
 			value = getValue(opv);
 
@@ -1515,6 +1575,41 @@ void dump_bytecode(css_style *style, char **ptr, uint32_t depth)
 					break;
 				case COLUMN_GAP_NORMAL:
 					*ptr += sprintf(*ptr, "normal");
+					break;
+				case COLUMN_GAP_THIN:
+					*ptr += sprintf(*ptr, "thin");
+					break;
+				case COLUMN_GAP_MEDIUM:
+					*ptr += sprintf(*ptr, "medium");
+					break;
+				case COLUMN_GAP_THICK:
+					*ptr += sprintf(*ptr, "thick");
+					break;
+				}
+				break;
+			case CSS_PROP_ROW_GAP:
+				switch (value) {
+				case ROW_GAP_SET:
+				{
+					uint32_t unit;
+					css_fixed val = *((css_fixed *) bytecode);
+					ADVANCE(sizeof(val));
+					unit = *((uint32_t *) bytecode);
+					ADVANCE(sizeof(unit));
+					dump_unit(val, unit, ptr);
+				}
+					break;
+				case ROW_GAP_NORMAL:
+					*ptr += sprintf(*ptr, "normal");
+					break;
+				case ROW_GAP_THIN:
+					*ptr += sprintf(*ptr, "thin");
+					break;
+				case ROW_GAP_MEDIUM:
+					*ptr += sprintf(*ptr, "medium");
+					break;
+				case ROW_GAP_THICK:
+					*ptr += sprintf(*ptr, "thick");
 					break;
 				}
 				break;

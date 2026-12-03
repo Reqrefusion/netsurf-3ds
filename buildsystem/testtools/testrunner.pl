@@ -1,11 +1,11 @@
 #!/bin/perl
 #
-# Testcase runner for libhubbub
+# Testcase runner for netsurf libraries
 #
 # Usage: testrunner <builddir> <testdir> <prefix> [<executable extension>]
 #
 # Operates upon INDEX files described in the README.
-# Locates and executes testcases, feeding data files to programs 
+# Locates and executes testcases, feeding data files to programs
 # as appropriate.
 # Logs testcase output to file.
 # Aborts test sequence on detection of error.
@@ -32,8 +32,11 @@ my $prefix = shift @ARGV;
 my $exeext = "";
 $exeext = shift @ARGV if (@ARGV > 0);
 
+# log file name
+my $logfilename = $builddir . "/test.log";
+
 # Open log file and /dev/null
-open(LOG, ">$builddir/testlog") or die "Failed opening test log";
+open(LOG, ">$logfilename") or die "Failed opening test log";
 open(NULL, "+<", File::Spec->devnull) or die "Failed opening /dev/null";
 
 # Open testcase index
@@ -60,7 +63,7 @@ while (my $line = <TINDEX>) {
 		# Testcase has external data files
 
 		# Open datafile index
-		open(DINDEX, "<$directory/data/$data/INDEX") or 
+		open(DINDEX, "<$directory/data/$data/INDEX") or
 			die "Failed opening $directory/data/$data/INDEX";
 
 		# Parse datafile index, looking for datafiles
@@ -84,7 +87,7 @@ while (my $line = <TINDEX>) {
 			print $msg;
 
 			# Run testcase
-			run_test("$builddir/$test", 
+			run_test("$builddir/$test",
 					"$directory/data/$data/$dtest");
 		}
 
@@ -115,6 +118,7 @@ close(LOG);
 sub run_test
 {
 	my @errors;
+	my @cmdline = @_;
 
 	# Handles for communicating with the child
 	my ($out, $err);
@@ -124,7 +128,7 @@ sub run_test
 
 	# Invoke child
 	eval {
-		$pid = open3("&<NULL", $out, $err, @_);
+		$pid = open3("&<NULL", $out, $err, @cmdline);
 	};
 	die $@ if $@;
 
@@ -152,7 +156,7 @@ sub run_test
 				# Skip bare new line.
 			} else {
 				# Split into lines
-				my @lines = split('\n', $input);
+				my @lines = split("\n", $input);
 
 				# Grab the last character of the input
 				my $lastchar = substr($input, -1, 1);
@@ -164,14 +168,14 @@ sub run_test
 						# was incomplete, and this is
 						# the first line of this read
 						# Simply contatenate.
-						if ($outcont == 1 && 
+						if ($outcont == 1 &&
 							$l eq $lines[0]) {
 							print LOG "$l\n";
 							$last .= $l;
-						# Last char of this read was 
-						# not '\n', so don't terminate
+						# Last char of this read was
+						# not "\n", so don't terminate
 						# line in log.
-						} elsif ($lastchar ne '\n' &&
+						} elsif ($lastchar ne "\n" &&
 							$l eq $lines[-1]) {
 							print LOG "    $l";
 							$last = $l;
@@ -185,7 +189,7 @@ sub run_test
 
 					# Flag whether last line was incomplete
 					# for next time.
-					if ($lastchar ne '\n') {
+					if ($lastchar ne "\n") {
 						$outcont = 1;
 					} else {
 						$outcont = 0;
@@ -194,9 +198,9 @@ sub run_test
 					# Child's stderr
 					if ($errcont == 1) {
 						# Continuation required,
-						# concatenate first line of 
-						# this read with last of 
-						# previous, then append the 
+						# concatenate first line of
+						# this read with last of
+						# previous, then append the
 						# rest from this read.
 						$errors[-1] .= $lines[0];
 						push(@errors, @lines[1 .. -1]);
@@ -206,7 +210,7 @@ sub run_test
 					}
 
 					# Flag need for continuation
-					if ($lastchar ne '\n') {
+					if ($lastchar ne "\n") {
 						$errcont = 1;
 					} else {
 						$errcont = 0;
@@ -252,8 +256,22 @@ sub run_test
 			print LOG "    $error\n";
 		}
 
-		print "\n\nFailure detected: consult log file\n\n\n";
+		print "\n";
+		close(LOG);
+		if ($ENV{TEST_OUTPUT_ON_FAILURE}) {
+		    open (LOGFILE, '<', $logfilename) or die "Failed to open logfile for dump\n";
+		    print <LOGFILE>;
+		    close (LOGFILE);
+		} else {
+		    # print command run and stderr of failing test
+		    print "$_ " for @cmdline;
+		    print "\n";
+		    foreach my $error (@errors) {
+			print "$error\n";
+		    }
 
+		    print "\n\nFailure detected: consult log file $logfilename\n\n\n";
+		}
 		exit(1);
 	}
 }

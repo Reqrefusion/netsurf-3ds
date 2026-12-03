@@ -10,6 +10,7 @@
 
 #include "nslog/nslog.h"
 #include <assert.h>
+#include <limits.h>
 
 #include "filter-parser.h"
 #include "filter-lexer.h"
@@ -24,7 +25,7 @@ static void filter_error(YYLTYPE *loc, nslog_filter_t **output, const char *msg)
 %}
 
 %locations
-%pure-parser
+%define api.pure full
 %parse-param { nslog_filter_t **output }
 
 %union {

@@ -321,7 +321,13 @@ start_rule:
 				rule->stused++;
 			} else {
 				/* Assume hexnum */
-				uint32_t val = strtoul(next, &next, 16);
+				char *start = next;
+				uint32_t val = strtoul(start, &next, 16);
+
+				if (next == start || (next < data + len &&
+						!isspace(*next))) {
+					assert(0 && "Invalid expected bytecode");
+				}
 
 				/* Append to bytecode */
 				memcpy(rule->bytecode + rule->bcused,
@@ -553,10 +559,14 @@ bool validate_rule_selector(css_rule_selector *s, exp_entry *e)
 				printf("FAIL Bytecode differs\n"
 				       "    Bytecode differs at %u\n	",
 					(int) i);
-				while (i < e->bcused) {
-					printf("%.2x ",
-						((uint8_t *) s->style->bytecode)[i]);
-					i++;
+				for (unsigned a = 0; a < e->bcused; a++) {
+					if (a == i) {
+						printf("[%.2x] ",
+							((uint8_t *) s->style->bytecode)[a]);
+					} else {
+						printf("%.2x ",
+							((uint8_t *) s->style->bytecode)[a]);
+					}
 				}
 				printf("\n");
 				return true;

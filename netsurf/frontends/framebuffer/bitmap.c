@@ -21,6 +21,7 @@
  * Framebuffer implementation of generic bitmap interface.
  */
 
+#include <limits.h>
 #include <inttypes.h>
 #include <sys/types.h>
 #include <stdbool.h>
@@ -50,6 +51,11 @@
 static void *bitmap_create(int width, int height, enum gui_bitmap_flags flags)
 {
 	nsfb_t *bm;
+	int geometry;
+
+	/* The RAM surface computes its allocation size in bits. */
+	if (width <= 0 || height <= 0 || height > INT_MAX / 32 / width)
+		return NULL;
 
 	bm = nsfb_new(NSFB_SURFACE_RAM);
 	if (bm == NULL) {
@@ -57,12 +63,12 @@ static void *bitmap_create(int width, int height, enum gui_bitmap_flags flags)
 	}
 
 	if ((flags & BITMAP_OPAQUE) == 0) {
-		nsfb_set_geometry(bm, width, height, NSFB_FMT_ABGR8888);
+		geometry = nsfb_set_geometry(bm, width, height, NSFB_FMT_ABGR8888);
 	} else {
-		nsfb_set_geometry(bm, width, height, NSFB_FMT_XBGR8888);
+		geometry = nsfb_set_geometry(bm, width, height, NSFB_FMT_XBGR8888);
 	}
 
-	if (nsfb_init(bm) == -1) {
+	if (geometry < 0 || nsfb_init(bm) == -1) {
 		nsfb_free(bm);
 		return NULL;
 	}

@@ -42,7 +42,7 @@ endif
 
 # Component settings
 COMPONENT := netsurf-all
-COMPONENT_VERSION := 3.11
+COMPONENT_VERSION := 3.12
 
 # Targets
 
@@ -152,7 +152,7 @@ endef
 
 build: $(TMP_PREFIX)/build-stamp
 
-$(TMP_PREFIX)/build-stamp:
+$(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcss/select.h
 	mkdir -p $(TMP_PREFIX)/include
 	mkdir -p $(TMP_PREFIX)/lib
 	mkdir -p $(TMP_PREFIX)/bin

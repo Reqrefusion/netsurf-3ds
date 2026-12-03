@@ -31,6 +31,13 @@ class Window {
 #define WINDOW_CALLBACKS MAGIC(WindowCallbacks)
 #define HANDLER_MAGIC MAGIC(HANDLER_MAP)
 
+static duk_ret_t window_media_listener(duk_context *ctx)
+{
+	(void)ctx;
+	return 0;
+}
+
+
 static size_t next_handle = 0;
 
 typedef struct window_schedule_s {
@@ -142,7 +149,7 @@ window_alloc_new_callback(duk_context *ctx,
 			  int timeout)
 {
 	size_t new_handle = next_handle++;
-	window_schedule_t *sched = calloc(sizeof *sched, 1);
+	window_schedule_t *sched = calloc(1, sizeof *sched);
 	if (sched == NULL) {
 		return new_handle;
 	}
@@ -496,6 +503,48 @@ setter Window::name()
 	name = duk_to_string(ctx, -1);
 	browser_window_set_name(priv->win, name);
 	return 0;
+%}
+
+getter Window::innerWidth()
+%{
+	css_media media;
+	css_unit_ctx units = priv->htmlc->unit_len_ctx;
+	html_get_viewport(priv->htmlc, &media, &units);
+	duk_push_int(ctx, FIXTOINT(media.width));
+	return 1;
+%}
+
+getter Window::innerHeight()
+%{
+	css_media media;
+	css_unit_ctx units = priv->htmlc->unit_len_ctx;
+	html_get_viewport(priv->htmlc, &media, &units);
+	duk_push_int(ctx, FIXTOINT(media.height));
+	return 1;
+%}
+
+method Window::matchMedia()
+%{
+	const char *query = duk_require_string(ctx, 0);
+	css_media media;
+	css_unit_ctx units = priv->htmlc->unit_len_ctx;
+	bool matches;
+	css_error error;
+
+	html_get_viewport(priv->htmlc, &media, &units);
+	error = css_select_ctx_match_media(priv->htmlc->select_ctx, query,
+			&units, &media, &matches);
+
+	duk_push_object(ctx);
+	duk_push_boolean(ctx, matches);
+	duk_put_prop_string(ctx, -2, "matches");
+	duk_push_string(ctx, error == CSS_OK ? query : "not all");
+	duk_put_prop_string(ctx, -2, "media");
+	duk_push_c_function(ctx, window_media_listener, 1);
+	duk_put_prop_string(ctx, -2, "addListener");
+	duk_push_c_function(ctx, window_media_listener, 1);
+	duk_put_prop_string(ctx, -2, "removeListener");
+	return 1;
 %}
 
 method Window::scrollTo()

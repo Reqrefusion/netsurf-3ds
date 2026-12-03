@@ -1,5 +1,5 @@
 /*
- * Copyright 2008-2019 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2008-2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -53,6 +53,7 @@ struct ami_menu_data;
 struct gui_window;
 struct gui_window_2;
 struct IBox;
+struct history_entry;
 
 #define AMI_GUI_TOOLBAR_MAX 20
 
@@ -129,14 +130,7 @@ void ami_gui_close_inactive_tabs(struct gui_window_2 *gwin);
  * @param bbox A pointer to a struct IBox *.
  * @return error status.
  */
-nserror ami_gui_get_space_box(Object *obj, struct IBox **bbox);
-
-/**
- * Free any data obtained via ami_gui_get_space_box().
- *
- * @param bbox A pointer to a struct IBox.
- */
-void ami_gui_free_space_box(struct IBox *bbox);
+nserror ami_gui_get_space_box(Object *obj, struct IBox *bbox);
 
 /**
  * Get shared message port
@@ -165,11 +159,6 @@ struct Screen *ami_gui_get_screen(void);
  * @return String to use as the screen's titlebar text.
  */
 STRPTR ami_gui_get_screen_title(void);
-
-/**
- * Switch to the most-recently-opened tab
- */
-void ami_gui_switch_to_new_tab(struct gui_window_2 *gwin);
 
 /**
  * Add a window to the NetSurf window list (to enable event processing)
@@ -362,6 +351,12 @@ void ami_gui2_set_closed(struct gui_window_2 *gwin, bool closed);
  * Indicates the window needs redrawing
  */
 void ami_gui2_set_new_content(struct gui_window_2 *gwin, bool new_content);
+
+/**
+ *  Get a translated history entry title
+ *  Stores the translation to be freed later
+ */
+STRPTR ami_gui2_get_ctxmenu_history_title(struct gui_window_2 *gwin, int id, const struct history_entry *entry);
 
 #endif
 

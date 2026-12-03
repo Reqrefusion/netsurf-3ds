@@ -25,7 +25,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <dom/dom.h>
+#include <dom/walk.h>
+
 #include "utils/config.h"
+#include "utils/utils.h"
 #include "utils/corestrings.h"
 #include "utils/nsoption.h"
 #include "utils/log.h"
@@ -237,14 +241,10 @@ static bool html_process_inserted_link(html_content *c, dom_node *node)
 	/* add to content */
 	content__add_rfc5988_link(&c->base, &link);
 
-	if (link.sizes != NULL)
-		lwc_string_unref(link.sizes);
-	if (link.media != NULL)
-		lwc_string_unref(link.media);
-	if (link.type != NULL)
-		lwc_string_unref(link.type);
-	if (link.hreflang != NULL)
-		lwc_string_unref(link.hreflang);
+	lwc_string_unref(link.sizes);
+	lwc_string_unref(link.media);
+	lwc_string_unref(link.type);
+	lwc_string_unref(link.hreflang);
 
 	nsurl_unref(link.href);
 	lwc_string_unref(link.rel);
@@ -577,7 +577,6 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
 	html__redraw_a_box(htmlc, box);
 }
 
-
 /** Update paint or image content after an attribute mutation. */
 static void
 dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
@@ -784,6 +783,7 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
 			case DOM_HTML_ELEMENT_TYPE_INPUT:
 				html_texty_element_update(htmlc, (dom_node *)node);
+				fallthrough;
 			default:
 				break;
 			}

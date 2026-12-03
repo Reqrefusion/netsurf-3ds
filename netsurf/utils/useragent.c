@@ -130,3 +130,9 @@ user_agent_set_mobile(bool mobile)
 	user_agent_mobile = mobile;
 	free_user_agent_string();
 }
+
+/* Exported interface documented in useragent.h. */
+bool user_agent_is_mobile(void)
+{
+	return user_agent_mobile;
+}

@@ -84,8 +84,8 @@ ifeq ($(WANT_TEST),yes)
     # Target for tests in this directory
     test_$(d): $(d) $(addprefix $(BUILDDIR)/, \
 			$(foreach TEST,$(TEST_ITEMS_$(d)),$(binary_name)))
-	$(Q)$(SHAREDLDPATH) $(TESTRUNNER) $(BUILDDIR) \
-		$(CURDIR)/$< $(subst /,_,$<) $(EXEEXT)
+	$(Q)$(SHAREDLDPATH) TEST_OUTPUT_ON_FAILURE=1 \
+		$(TESTRUNNER) $(BUILDDIR) $(CURDIR)/$< $(subst /,_,$<) $(EXEEXT)
   endif
 endif
 

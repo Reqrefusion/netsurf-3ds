@@ -48,6 +48,12 @@ ifneq ($(findstring clean,$(MAKECMDGOALS)),clean)
     CFLAGS := $(CFLAGS) -I$(PREFIX)/include
     LDFLAGS := $(LDFLAGS) -lOSLib32
     TESTLDFLAGS := $(TESTLDFLAGS) -static
+  else
+    # Regardless of the host platform we're building for, we
+    # still need the RISC OS build environment because we need the
+    # OSLib headers.
+    # XXX: is there a way to avoid this path being hard-coded?
+    CFLAGS := $(CFLAGS) -I/opt/netsurf/arm-unknown-riscos/env/include
   endif
 endif
 

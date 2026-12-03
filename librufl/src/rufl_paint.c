@@ -150,6 +150,63 @@ rufl_code rufl_font_bbox(const char *font_family, rufl_style font_style,
 }
 
 
+rufl_code rufl_select_font_and_codepoint(unsigned int ucs4,
+		unsigned int preferred_font, unsigned int current_font,
+		rufl_style font_style, unsigned int *selected_font,
+		unsigned int *codepoint)
+{
+	const struct rufl_character_set *charset_preferred, *charset_current;
+	unsigned int font1;
+	rufl_code code = rufl_OK;
+
+	charset_preferred = (preferred_font == NOT_AVAILABLE)
+			? NULL : rufl_font_list[preferred_font].charset;
+	charset_current = (current_font == NOT_AVAILABLE)
+			? NULL : rufl_font_list[current_font].charset;
+
+	/* Force all client-provided codepoints in the range [U+E000,U+F8FF]
+	 * to be treated as missing (this is the Unicode Private Use area
+	 * and its contents are implementation defined and non-portable;
+	 * therefore, no client should be using these codepoints -- we're
+	 * using them internally for glyphic variant mapping, as per Adobe
+	 * circa 1998). */
+	if (0xe000 <= ucs4 && ucs4 <= 0xf8ff) {
+		*selected_font = NOT_AVAILABLE;
+		*codepoint = ucs4;
+		return rufl_OK;
+	}
+
+	if (ucs4 <= 0x001f || (0x007f <= ucs4 && ucs4 <= 0x009f)) {
+		current_font = NOT_AVAILABLE;
+	} else if (charset_preferred &&
+			rufl_character_set_test(charset_preferred, ucs4)) {
+		current_font = preferred_font;
+	} else if (0 && charset_preferred && (code =
+			rufl_find_alternate_font_in_family(ucs4, preferred_font,
+				font_style, &font1)) == rufl_OK &&
+			font1 != NOT_AVAILABLE) {
+		current_font = font1;
+	} else if (0 && current_font != preferred_font && charset_current &&
+			!rufl_character_set_test(charset_current, ucs4) &&
+			(code = rufl_find_alternate_font_in_family(ucs4,
+				current_font, font_style, &font1)) == rufl_OK &&
+			font1 != NOT_AVAILABLE) {
+		current_font = font1;
+	} else if (current_font == preferred_font || !charset_current ||
+			!rufl_character_set_test(charset_current, ucs4)) {
+		code = rufl_find_alternate_font(ucs4, font_style,
+				&current_font);
+	}
+
+	if (code == rufl_OK) {
+		*selected_font = current_font;
+		*codepoint = ucs4;
+	}
+
+	return code;
+}
+
+
 /**
  * Render, measure, or split Unicode text.
  */
@@ -171,8 +228,8 @@ rufl_code rufl_process(rufl_action action,
 	size_t offset_u;
 	size_t offset_map[rufl_PROCESS_CHUNK];
 	unsigned int slant;
+	rufl_style style;
 	const uint8_t *string = string0;
-	struct rufl_character_set *charset;
 	rufl_code code;
 
 	assert(action == rufl_PAINT ||
@@ -206,7 +263,7 @@ rufl_code rufl_process(rufl_action action,
 	}
 
 	code = rufl_find_font_family(font_family, font_style,
-			&font, &slant, &charset);
+			&font, &style, &slant, NULL);
 	if (code != rufl_OK)
 		return code;
 
@@ -224,12 +281,11 @@ rufl_code rufl_process(rufl_action action,
 
 	offset_u = 0;
 	rufl_utf8_read(string, length, u);
-	if (u <= 0x001f || (0x007f <= u && u <= 0x009f))
-		font1 = NOT_AVAILABLE;
-	else if (charset && rufl_character_set_test(charset, u))
-		font1 = font;
-	else
-		font1 = rufl_substitution_table_lookup(u);
+	code = rufl_select_font_and_codepoint(u, font, NOT_AVAILABLE, style,
+			&font1, &u);
+	if (code != rufl_OK)
+		return code;
+
 	do {
 		s[0] = u;
 		offset_map[0] = offset_u;
@@ -239,14 +295,12 @@ rufl_code rufl_process(rufl_action action,
 		while (0 < length && n < rufl_PROCESS_CHUNK && font1 == font0) {
 			offset_u = string - string0;
 			rufl_utf8_read(string, length, u);
+			code = rufl_select_font_and_codepoint(u, font, font0,
+					style, &font1, &u);
+			if (code != rufl_OK)
+				return code;
 			s[n] = u;
 			offset_map[n] = offset_u;
-			if (u <= 0x001f || (0x007f <= u && u <= 0x009f))
-				font1 = NOT_AVAILABLE;
-			else if (charset && rufl_character_set_test(charset, u))
-				font1 = font;
-			else
-				font1 = rufl_substitution_table_lookup(u);
 			if (font1 == font0)
 				n++;
 		}
@@ -257,6 +311,7 @@ rufl_code rufl_process(rufl_action action,
 		if (length == 0 && font1 == font0)
 			offset_map[n] = string - string0;
 
+		offset = n;
 		if (font0 == NOT_AVAILABLE)
 			code = rufl_process_not_available(action, s, n,
 					font_size, &x, y, flags,
@@ -270,11 +325,12 @@ rufl_code rufl_process(rufl_action action,
 					font_size, slant, &x, y, flags,
 					click_x, &offset, callback, context);
 
+		if (code != rufl_OK)
+			return code;
+
 		if ((action == rufl_X_TO_OFFSET || action == rufl_SPLIT) &&
 				(offset < n || click_x < x))
 			break;
-		if (code != rufl_OK)
-			return code;
 
 	} while (!(length == 0 && font1 == font0));
 
@@ -440,6 +496,8 @@ rufl_code rufl_process_span_old(rufl_action action,
 		}
 		assert(map != NULL);
 		assert(entry != NULL);
+		if (map == NULL || entry == NULL)
+			return rufl_OUT_OF_MEMORY;
 
 		/* Collect characters: s[0..i) use map */
 		do {

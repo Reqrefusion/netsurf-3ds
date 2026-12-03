@@ -15,7 +15,9 @@
 #include "bytecode/bytecode.h"
 #include "bytecode/opcodes.h"
 #include "stylesheet.h"
+#include "parse/propstrings.h"
 #include "select/arena.h"
+#include "select/calc.h"
 #include "select/computed.h"
 #include "select/dispatch.h"
 #include "select/hash.h"
@@ -56,6 +58,8 @@ struct css_select_ctx {
 	bool uses_revert;  /**< A sheet used revert property value */
 
 	css_select_strings str;
+
+	css_calculator *calc; /**< A calculator to hand off to computed styles */
 
 	/* Interned default style */
 	css_computed_style *default_style;
@@ -134,11 +138,18 @@ static void dump_chain(const css_selector *selector);
 #endif
 
 
+static css_bloom *css__get_empty_bloom(void)
+{
+	static css_bloom empty_bloom[CSS_BLOOM_SIZE];
+	return empty_bloom;
+}
+
+
 static css_error css__create_node_data(struct css_node_data **node_data)
 {
 	struct css_node_data *nd;
 
-	nd = calloc(sizeof(struct css_node_data), 1);
+	nd = calloc(1, sizeof(struct css_node_data));
 	if (nd == NULL) {
 		return CSS_NOMEM;
 	}
@@ -154,7 +165,8 @@ static void css__destroy_node_data(struct css_node_data *node_data)
 
 	assert(node_data != NULL);
 
-	if (node_data->bloom != NULL) {
+	if (node_data->bloom != NULL &&
+			node_data->bloom != css__get_empty_bloom()) {
 		free(node_data->bloom);
 	}
 
@@ -234,12 +246,19 @@ css_error css_select_ctx_create(css_select_ctx **result)
 	if (result == NULL)
 		return CSS_BADPARM;
 
-	c = calloc(sizeof(css_select_ctx), 1);
+	c = calloc(1, sizeof(css_select_ctx));
 	if (c == NULL)
 		return CSS_NOMEM;
 
+	error = css_calculator_create(&c->calc);
+	if (error != CSS_OK) {
+		free(c);
+		return error;
+	}
+
 	error = css_select_strings_intern(&c->str);
 	if (error != CSS_OK) {
+		css_calculator_unref(c->calc);
 		free(c);
 		return error;
 	}
@@ -271,6 +290,8 @@ css_error css_select_ctx_destroy(css_select_ctx *ctx)
 		}
 		free(ctx->sheets);
 	}
+
+	css_calculator_unref(ctx->calc);
 
 	free(ctx);
 
@@ -453,7 +474,7 @@ static css_error css__select_ctx_create_default_style(css_select_ctx *ctx,
 	css_error error;
 
 	/* Need to construct the default style */
-	error = css__computed_style_create(&style);
+	error = css__computed_style_create(&style, ctx->calc);
 	if (error != CSS_OK)
 		return error;
 
@@ -476,7 +497,7 @@ static css_error css__select_ctx_create_default_style(css_select_ctx *ctx,
 
 
 /**
- * Get a default style, e.g. for an implied element's anonamous box
+ * Get a default style, e.g. for an implied element's anonymous box
  *
  * \param ctx		Selection context (used to avoid recreating default)
  * \param handler	Dispatch table of handler functions
@@ -512,11 +533,11 @@ css_error css_select_default_style(css_select_ctx *ctx,
 /**
  * Get a bloom filter for the parent node
  *
- * \param parent	Parent node to get bloom filter for
- * \param handler	Dispatch table of handler functions
- * \param pw		Client-specific private data for handler functions
- * \param parent_bloom	Updated to parent bloom to use.
- *                    	Note: if there's no parent, the caller must free
+ * \param parent        Parent node to get bloom filter for
+ * \param handler       Dispatch table of handler functions
+ * \param pw            Client-specific private data for handler functions
+ * \param parent_bloom  Updated to parent bloom to use.
+ *                      Note: if there's no parent, the caller must free
  *                      the returned parent bloom, since it has no node to
  *                      own it.
  * \return CSS_OK on success, appropriate error otherwise.
@@ -555,7 +576,7 @@ static css_error css__get_parent_bloom(void *parent,
 			 * Build & set the parent node's bloom properly.
 			 * This will speed up the case where DOM change
 			 * has caused bloom to get deleted.  For now we
-			 * fall back to a fully satruated bloom filter,
+			 * fall back to a fully saturated bloom filter,
 			 * which is slower but perfectly valid.
 			 */
 			bloom = malloc(sizeof(css_bloom) * CSS_BLOOM_SIZE);
@@ -594,8 +615,7 @@ static css_error css__get_parent_bloom(void *parent,
 			 * by something or not.
 			 * Note, parent bloom is only read from, and not
 			 * written to. */
-			static css_bloom empty_bloom[CSS_BLOOM_SIZE];
-			bloom = empty_bloom;
+			bloom = css__get_empty_bloom();
 		}
 	}
 
@@ -613,7 +633,7 @@ static css_error css__create_node_bloom(
 	*node_bloom = NULL;
 
 	/* Create the node's bloom */
-	bloom = calloc(sizeof(css_bloom), CSS_BLOOM_SIZE);
+	bloom = calloc(CSS_BLOOM_SIZE, sizeof(css_bloom));
 	if (bloom == NULL) {
 		return CSS_NOMEM;
 	}
@@ -1012,17 +1032,9 @@ static void css_select__finalise_selection_state(
 		}
 	}
 
-	if (state->id != NULL) {
-		lwc_string_unref(state->id);
-	}
-
-	if (state->element.ns != NULL) {
-		lwc_string_unref(state->element.ns);
-	}
-
-	if (state->element.name != NULL){
-		lwc_string_unref(state->element.name);
-	}
+	lwc_string_unref(state->id);
+	lwc_string_unref(state->element.ns);
+	lwc_string_unref(state->element.name);
 
 	if (state->revert != NULL) {
 		for (size_t i = 0; i < CSS_ORIGIN_AUTHOR; i++) {
@@ -1046,9 +1058,9 @@ static void css_select__finalise_selection_state(
  * \param[in]  node          The node we are selecting for.
  * \param[in]  parent        The node's parent node, or NULL.
  * \param[in]  media         The media specification we're selecting for.
- * \param[in]  unit_ctx  Unit conversion context.
+ * \param[in]  unit_ctx      Unit conversion context.
  * \param[in]  handler       The client selection callback table.
- * \param[in]  pw            The client private data, passsed out to callbacks.
+ * \param[in]  pw            The client private data, passed out to callbacks.
  * \return CSS_OK or appropriate error otherwise.
  */
 static css_error css_select__initialise_selection_state(
@@ -1314,7 +1326,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	/* Base element style is guaranteed to exist
 	 */
 	error = css__computed_style_create(
-			&state.results->styles[CSS_PSEUDO_ELEMENT_NONE]);
+			&state.results->styles[CSS_PSEUDO_ELEMENT_NONE], ctx->calc);
 	if (error != CSS_OK) {
 		goto cleanup;
 	}
@@ -1387,6 +1399,11 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 			state.current_pseudo = CSS_PSEUDO_ELEMENT_NONE;
 			state.computed = state.results->styles[
 					CSS_PSEUDO_ELEMENT_NONE];
+
+			/* The inline style outranks every author rule of the
+			 * same importance (CSS Cascade 4 6.4.4). */
+			state.current_origin = CSS_ORIGIN_AUTHOR;
+			state.current_specificity = UINT32_MAX;
 
 			error = cascade_style(sel->style, &state);
 			if (error != CSS_OK)
@@ -2226,7 +2243,7 @@ css_error match_selector_chain(css_select_ctx *ctx,
 	/* Ensure that the appropriate computed style exists */
 	if (state->results->styles[pseudo] == NULL) {
 		error = css__computed_style_create(
-				&state->results->styles[pseudo]);
+				&state->results->styles[pseudo], ctx->calc);
 		if (error != CSS_OK)
 			return error;
 	}
@@ -2959,3 +2976,37 @@ void dump_chain(const css_selector *selector)
 }
 #endif
 
+
+/* Exported function documented in libcss/select.h */
+css_error css_select_ctx_match_media(css_select_ctx *ctx, const char *query,
+		const css_unit_ctx *unit_ctx, const css_media *media, bool *matches)
+{
+	css_select_ctx *temporary = NULL;
+	css_mq_query *parsed = NULL;
+	lwc_string **strings;
+	css_error error;
+
+	if (query == NULL || unit_ctx == NULL || media == NULL || matches == NULL)
+		return CSS_BADPARM;
+
+	*matches = false;
+	if (ctx == NULL) {
+		error = css_select_ctx_create(&temporary);
+		if (error != CSS_OK)
+			return error;
+		ctx = temporary;
+	}
+
+	error = css__propstrings_get(&strings);
+	if (error == CSS_OK) {
+		error = css_parse_media_query(strings, (const uint8_t *)query,
+				strlen(query), &parsed);
+		if (error == CSS_OK && parsed != NULL)
+			*matches = mq__list_match(parsed, unit_ctx, media, &ctx->str);
+		css__mq_query_destroy(parsed);
+		css__propstrings_unref();
+	}
+	if (temporary != NULL)
+		css_select_ctx_destroy(temporary);
+	return error;
+}

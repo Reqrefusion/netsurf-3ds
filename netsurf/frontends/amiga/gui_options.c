@@ -1,5 +1,5 @@
 /*
- * Copyright 2009 - 2012 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2009 - 2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
+
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
@@ -62,10 +63,13 @@
 #include "utils/nsurl.h"
 #include "utils/messages.h"
 #include "utils/nsoption.h"
+#include "utils/log.h"
 #include "netsurf/browser_window.h"
 #include "desktop/searchweb.h"
 #include "netsurf/window.h"
 
+#include "amiga/os3support.h"
+#include "amiga/misc.h"
 #include "amiga/file.h"
 #include "amiga/font.h"
 #include "amiga/font_bullet.h"
@@ -81,6 +85,8 @@
 #include "amiga/utf8.h"
 #include "amiga/plotters.h"
 
+#include <curl/curl.h>
+
 enum
 {
 	OID_MAIN = 0,
@@ -94,9 +100,11 @@ enum
 	GID_OPTS_FROMLOCALE,
 	GID_OPTS_HISTORY,
 	GID_OPTS_JAVASCRIPT,
+	GID_OPTS_ENABLECSS,
 	GID_OPTS_REFERRAL,
 	GID_OPTS_DONOTTRACK,
 	GID_OPTS_FASTSCROLL,
+	GID_OPTS_THUMBNAILS,
 	GID_OPTS_SCREEN,
 	GID_OPTS_SCREENMODE,
 	GID_OPTS_SCREENNAME,
@@ -116,6 +124,8 @@ enum
 	GID_OPTS_FETCHMAX,
 	GID_OPTS_FETCHHOST,
 	GID_OPTS_FETCHCACHE,
+	GID_OPTS_DNS,
+	GID_OPTS_DNS_SERVERS,
 	GID_OPTS_NATIVEBM,
 	GID_OPTS_SCALEQ,
 	GID_OPTS_DITHERQ,
@@ -138,7 +148,6 @@ enum
 	GID_OPTS_DLDIR,
 	GID_OPTS_TAB_ACTIVE,
 	GID_OPTS_TAB_2,
-	GID_OPTS_TAB_LAST,
 	GID_OPTS_TAB_ALWAYS,
 	GID_OPTS_TAB_CLOSE,
 	GID_OPTS_SEARCH_PROV,
@@ -178,6 +187,7 @@ enum
 	GRP_OPTS_MOUSE,
 	GRP_OPTS_PROXY,
 	GRP_OPTS_FETCHING,
+	GRP_OPTS_DNS,
 	GRP_OPTS_IMAGES,
 	GRP_OPTS_ANIMS,
 	GRP_OPTS_DPI,
@@ -215,6 +225,7 @@ enum
 #define OPTS_MAX_SCREEN 4
 #define OPTS_MAX_THEMEPAGE 3
 #define OPTS_MAX_PROXY 5
+#define OPTS_MAX_DNS 3
 #define OPTS_MAX_NATIVEBM 4
 #define OPTS_MAX_DITHER 4
 
@@ -233,10 +244,13 @@ struct ami_gui_opts_window {
 	struct List screenoptslist;
 	struct List pagethemeoptslist;
 	struct List proxyoptslist;
+	struct List dnsoptslist;
 	struct List nativebmoptslist;
 	struct List ditheroptslist;
 	struct List fontoptslist;
+	struct List fontenginelist;
 #endif
+	int websearch_idx;
 };
 
 static BOOL ami_gui_opts_event(void *w);
@@ -247,16 +261,54 @@ static const struct ami_win_event_table ami_guiopts_table = {
 	ami_gui_opts_close,
 };
 
+/* Default fonts */
+static struct TextAttr default_bm_font_SANS =    { "helvetica.font", 0, 0, 0 };
+static struct TextAttr default_bm_font_SERIF =   { "times.font",     0, 0, 0 };
+static struct TextAttr default_bm_font_MONO =    { "topaz.font",     0, 0, 0 };
+static struct TextAttr default_bm_font_CURSIVE = { "garnet.font",    0, 0, 0 };
+static struct TextAttr default_bm_font_FANTASY = { "emerald.font",   0, 0, 0 };
+
+#ifdef __amigaos4__
+static struct TextAttr default_cg_font_SANS =    { "DejaVu Sans.font",      0, 0, 0 };
+static struct TextAttr default_cg_font_SERIF =   { "DejaVu Serif.font",     0, 0, 0 };
+static struct TextAttr default_cg_font_MONO =    { "DejaVu Sans Mono.font", 0, 0, 0 };
+static struct TextAttr default_cg_font_CURSIVE = { "DejaVu Sans.font",      0, 0, 0 };
+static struct TextAttr default_cg_font_FANTASY = { "DejaVu Serif.font",     0, 0, 0 };
+#else
+static struct TextAttr default_cg_font_SANS =    { "CGTriumvirate.font", 0, 0, 0 };
+static struct TextAttr default_cg_font_SERIF =   { "CGTimes.font",       0, 0, 0 };
+static struct TextAttr default_cg_font_MONO =    { "LetterGothic.font",  0, 0, 0 };
+static struct TextAttr default_cg_font_CURSIVE = { "CGTriumvirate.font", 0, 0, 0 };
+static struct TextAttr default_cg_font_FANTASY = { "CGTimes.font",       0, 0, 0 };
+#endif
+
+#define AMI_GUI_OPTS_REFRESH_FONT_BM(TYPE) RefreshSetGadgetAttrs((struct Gadget *)gow->objects[GID_OPTS_FONT_##TYPE], \
+								gow->win, NULL, \
+								GETFONT_TextAttr, &default_bm_font_##TYPE, \
+								GETFONT_OTagOnly, FALSE, \
+								GETFONT_ScalableOnly, FALSE, \
+								TAG_DONE)
+
+#define AMI_GUI_OPTS_REFRESH_FONT_CG(TYPE) RefreshSetGadgetAttrs((struct Gadget *)gow->objects[GID_OPTS_FONT_##TYPE], \
+								gow->win, NULL, \
+								GETFONT_TextAttr, &default_cg_font_##TYPE, \
+								GETFONT_OTagOnly, TRUE, \
+								GETFONT_ScalableOnly, TRUE, \
+								TAG_DONE)
+
 static struct ami_gui_opts_window *gow = NULL;
 
 static CONST_STRPTR tabs[OPTS_MAX_TABS];
 static STRPTR screenopts[OPTS_MAX_SCREEN];
 static CONST_STRPTR pagethemeopts[OPTS_MAX_THEMEPAGE];
 static CONST_STRPTR proxyopts[OPTS_MAX_PROXY];
+static CONST_STRPTR dnsopts[OPTS_MAX_DNS];
 static CONST_STRPTR nativebmopts[OPTS_MAX_NATIVEBM];
 static CONST_STRPTR ditheropts[OPTS_MAX_DITHER];
 static CONST_STRPTR fontopts[6];
+static CONST_STRPTR fontengines[3];
 static CONST_STRPTR gadlab[OPTS_LAST];
+static CONST_STRPTR helphints[OPTS_LAST];
 static struct List *websearch_list;
 
 #ifndef __amigaos4__
@@ -317,7 +369,24 @@ static void ami_gui_opts_free_list(struct List *list, int type)
 }
 #endif
 
-static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
+static void ami_gui_opts_set_default_fonts(struct ami_gui_opts_window *gow, BOOL outline)
+{
+	if(outline) {
+		AMI_GUI_OPTS_REFRESH_FONT_CG(SANS);
+		AMI_GUI_OPTS_REFRESH_FONT_CG(SERIF);
+		AMI_GUI_OPTS_REFRESH_FONT_CG(MONO);
+		AMI_GUI_OPTS_REFRESH_FONT_CG(CURSIVE);
+		AMI_GUI_OPTS_REFRESH_FONT_CG(FANTASY);
+	} else {
+		AMI_GUI_OPTS_REFRESH_FONT_BM(SANS);
+		AMI_GUI_OPTS_REFRESH_FONT_BM(SERIF);
+		AMI_GUI_OPTS_REFRESH_FONT_BM(MONO);
+		AMI_GUI_OPTS_REFRESH_FONT_BM(CURSIVE);
+		AMI_GUI_OPTS_REFRESH_FONT_BM(FANTASY);		
+	}
+}
+
+static void ami_gui_opts_setup(struct ami_gui_opts_window *gow, BOOL ntlm_disable)
 {
 	tabs[0] = (char *)ami_utf8_easy((char *)messages_get("con_general"));
 	tabs[1] = (char *)ami_utf8_easy((char *)messages_get("Display"));
@@ -346,8 +415,16 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	proxyopts[0] = (char *)ami_utf8_easy((char *)messages_get("ProxyNone"));
 	proxyopts[1] = (char *)ami_utf8_easy((char *)messages_get("ProxyNoAuth"));
 	proxyopts[2] = (char *)ami_utf8_easy((char *)messages_get("ProxyBasic"));
-	proxyopts[3] = (char *)ami_utf8_easy((char *)messages_get("ProxyNTLM"));
+	if(ntlm_disable) {
+		proxyopts[3] = NULL;
+	} else {
+		proxyopts[3] = (char *)ami_utf8_easy((char *)messages_get("ProxyNTLM"));
+	}
 	proxyopts[4] = NULL;
+
+	dnsopts[0] = (char *)ami_utf8_easy((char *)messages_get("DNSSystem"));
+	dnsopts[1] = (char *)ami_utf8_easy((char *)messages_get("DNSManual"));
+	dnsopts[2] = NULL;
 
 	nativebmopts[0] = (char *)ami_utf8_easy((char *)messages_get("None"));
 	nativebmopts[1] = (char *)ami_utf8_easy((char *)messages_get("Scaled"));
@@ -359,7 +436,12 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	ditheropts[2] = (char *)ami_utf8_easy((char *)messages_get("High"));
 	ditheropts[3] = NULL;
 
-	websearch_list = ami_gui_opts_websearch();
+	fontengines[0] = (char *)ami_utf8_easy((char *)messages_get("FontEngineBullet"));
+	fontengines[1] = (char *)ami_utf8_easy((char *)messages_get("FontEngineDiskfont"));
+	fontengines[2] = NULL;
+	
+	gow->websearch_idx = 0;
+	websearch_list = ami_gui_opts_websearch(&gow->websearch_idx);
 
 	gadlab[GID_OPTS_HOMEPAGE] = (char *)ami_utf8_easy((char *)messages_get("HomePageURL"));
 	gadlab[GID_OPTS_HOMEPAGE_DEFAULT] = (char *)ami_utf8_easy((char *)messages_get("HomePageDefault"));
@@ -369,9 +451,11 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	gadlab[GID_OPTS_FROMLOCALE] = (char *)ami_utf8_easy((char *)messages_get("LocaleLang"));
 	gadlab[GID_OPTS_HISTORY] = (char *)ami_utf8_easy((char *)messages_get("HistoryAge"));
 	gadlab[GID_OPTS_JAVASCRIPT] = (char *)ami_utf8_easy((char *)messages_get("EnableJS"));
+	gadlab[GID_OPTS_ENABLECSS] = (char *)ami_utf8_easy((char *)messages_get("EnableCSS"));
 	gadlab[GID_OPTS_REFERRAL] = (char *)ami_utf8_easy((char *)messages_get("SendReferer"));
 	gadlab[GID_OPTS_DONOTTRACK] = (char *)ami_utf8_easy((char *)messages_get("DoNotTrack"));
 	gadlab[GID_OPTS_FASTSCROLL] = (char *)ami_utf8_easy((char *)messages_get("FastScrolling"));
+	gadlab[GID_OPTS_THUMBNAILS] = (char *)ami_utf8_easy((char *)messages_get("OptionThumbnails"));
 	gadlab[GID_OPTS_WIN_SIMPLE] = (char *)ami_utf8_easy((char *)messages_get("SimpleRefresh"));
 	gadlab[GID_OPTS_THEME] = (char *)ami_utf8_easy((char *)messages_get("ThemeGUI"));
 	gadlab[GID_OPTS_THEMEPAGE] = (char *)ami_utf8_easy((char *)messages_get("ThemePage"));
@@ -401,7 +485,7 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	gadlab[GID_OPTS_FONT_SIZE] = (char *)ami_utf8_easy((char *)messages_get("Default"));
 	gadlab[GID_OPTS_FONT_MINSIZE] = (char *)ami_utf8_easy((char *)messages_get("Minimum"));
 	gadlab[GID_OPTS_FONT_ANTIALIASING] = (char *)ami_utf8_easy((char *)messages_get("FontAntialiasing"));
-	gadlab[GID_OPTS_FONT_BITMAP] = (char *)ami_utf8_easy((char *)messages_get("FontBitmap"));
+	gadlab[GID_OPTS_FONT_BITMAP] = (char *)ami_utf8_easy((char *)messages_get("FontEngine"));
 	gadlab[GID_OPTS_CACHE_MEM] = (char *)ami_utf8_easy((char *)messages_get("Size"));
 	gadlab[GID_OPTS_CACHE_DISC] = (char *)ami_utf8_easy((char *)messages_get("Size"));
 	gadlab[GID_OPTS_OVERWRITE] = (char *)ami_utf8_easy((char *)messages_get("ConfirmOverwrite"));
@@ -409,7 +493,6 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	gadlab[GID_OPTS_DLDIR] = (char *)ami_utf8_easy((char *)messages_get("DownloadDir"));
 	gadlab[GID_OPTS_TAB_ACTIVE] = (char *)ami_utf8_easy((char *)messages_get("TabActive"));
 	gadlab[GID_OPTS_TAB_2] = (char *)ami_utf8_easy((char *)messages_get("TabMiddle"));
-	gadlab[GID_OPTS_TAB_LAST] = (char *)ami_utf8_easy((char *)messages_get("TabLast"));
 	gadlab[GID_OPTS_TAB_ALWAYS] = (char *)ami_utf8_easy((char *)messages_get("TabAlways"));
 	gadlab[GID_OPTS_TAB_CLOSE] = (char *)ami_utf8_easy((char *)messages_get("TabClose"));
 	gadlab[GID_OPTS_SEARCH_PROV] = (char *)ami_utf8_easy((char *)messages_get("SearchProvider"));
@@ -452,6 +535,7 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	gadlab[GRP_OPTS_MOUSE] = (char *)ami_utf8_easy((char *)messages_get("MousePointers"));
 	gadlab[GRP_OPTS_PROXY] = (char *)ami_utf8_easy((char *)messages_get("Proxy"));
 	gadlab[GRP_OPTS_FETCHING] = (char *)ami_utf8_easy((char *)messages_get("Fetching"));
+	gadlab[GRP_OPTS_DNS] = (char *)ami_utf8_easy((char *)messages_get("DNS"));
 	gadlab[GRP_OPTS_IMAGES] = (char *)ami_utf8_easy((char *)messages_get("Images"));
 	gadlab[GRP_OPTS_ANIMS] = (char *)ami_utf8_easy((char *)messages_get("Animations"));
 	gadlab[GRP_OPTS_DPI] = (char *)ami_utf8_easy((char *)messages_get("Resolution"));
@@ -469,6 +553,8 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	gadlab[GRP_OPTS_SCALING] = (char *)ami_utf8_easy((char *)messages_get("Scaling"));
 	gadlab[GRP_OPTS_APPEARANCE] = (char *)ami_utf8_easy((char *)messages_get("Appearance"));
 	gadlab[GRP_OPTS_ADVANCED] = (char *)ami_utf8_easy((char *)messages_get("con_advanced"));
+	
+	helphints[GID_OPTS_FONT_BITMAP] = (char *)translate_escape_chars((char *)messages_get("HelpPrefsFontBitmap"));
 
 	fontopts[0] = gadlab[GID_OPTS_FONT_SANS];
 	fontopts[1] = gadlab[GID_OPTS_FONT_SERIF];
@@ -476,15 +562,17 @@ static void ami_gui_opts_setup(struct ami_gui_opts_window *gow)
 	fontopts[3] = gadlab[GID_OPTS_FONT_CURSIVE];
 	fontopts[4] = gadlab[GID_OPTS_FONT_FANTASY];
 	fontopts[5] = NULL;
-
+	
 #ifndef __amigaos4__
 	ami_gui_opts_array_to_list(&gow->clicktablist, tabs, NSA_LIST_CLICKTAB);
 	ami_gui_opts_array_to_list(&gow->screenoptslist, screenopts, NSA_LIST_RADIO);
 	ami_gui_opts_array_to_list(&gow->pagethemeoptslist, pagethemeopts, NSA_LIST_CHOOSER);
 	ami_gui_opts_array_to_list(&gow->proxyoptslist, proxyopts, NSA_LIST_CHOOSER);
+	ami_gui_opts_array_to_list(&gow->dnsoptslist, dnsopts, NSA_LIST_RADIO);
 	ami_gui_opts_array_to_list(&gow->nativebmoptslist, nativebmopts, NSA_LIST_CHOOSER);
 	ami_gui_opts_array_to_list(&gow->ditheroptslist, ditheropts, NSA_LIST_CHOOSER);
 	ami_gui_opts_array_to_list(&gow->fontoptslist, fontopts, NSA_LIST_CHOOSER);
+	ami_gui_opts_array_to_list(&gow->fontenginelist, fontengines, NSA_LIST_CHOOSER);
 #endif
 }
 
@@ -492,9 +580,11 @@ static void ami_gui_opts_free(struct ami_gui_opts_window *gow)
 {
 	int i;
 
-	for(i = 0; i < OPTS_LAST; i++)
+	for(i = 0; i < OPTS_LAST; i++) {
 		if(gadlab[i]) free((APTR)gadlab[i]);
-
+		if(helphints[i]) ami_utf8_free((APTR)helphints[i]);
+	}
+	
 	for(i = 0; i < OPTS_MAX_TABS; i++)
 		if(tabs[i]) free((APTR)tabs[i]);
 
@@ -503,6 +593,9 @@ static void ami_gui_opts_free(struct ami_gui_opts_window *gow)
 
 	for(i = 0; i < OPTS_MAX_PROXY; i++)
 		if(proxyopts[i]) free((APTR)proxyopts[i]);
+
+        for(i = 0; i < OPTS_MAX_DNS; i++)
+                if(dnsopts[i]) free((APTR)dnsopts[i]);
 
 	for(i = 0; i < OPTS_MAX_NATIVEBM; i++)
 		if(nativebmopts[i]) free((APTR)nativebmopts[i]);
@@ -514,9 +607,11 @@ static void ami_gui_opts_free(struct ami_gui_opts_window *gow)
 	ami_gui_opts_free_list(&gow->screenoptslist, NSA_LIST_RADIO);
 	ami_gui_opts_free_list(&gow->pagethemeoptslist, NSA_LIST_CHOOSER);
 	ami_gui_opts_free_list(&gow->proxyoptslist, NSA_LIST_CHOOSER);
+	ami_gui_opts_free_list(&gow->dnsoptslist, NSA_LIST_RADIO);
 	ami_gui_opts_free_list(&gow->nativebmoptslist, NSA_LIST_CHOOSER);
 	ami_gui_opts_free_list(&gow->ditheroptslist, NSA_LIST_CHOOSER);
 	ami_gui_opts_free_list(&gow->fontoptslist, NSA_LIST_CHOOSER);
+	ami_gui_opts_free_list(&gow->fontenginelist, NSA_LIST_CHOOSER);
 #endif
 }
 
@@ -532,7 +627,11 @@ void ami_gui_opts_open(void)
 	BOOL ditherdisable = TRUE;
 	BOOL download_notify_disabled = FALSE, tab_always_show_disabled = FALSE;
 	BOOL ptr_disable = FALSE;
-	char *homepage_url_lc = ami_utf8_easy(nsoption_charp(homepage_url));
+	BOOL dns_disable = TRUE;
+	BOOL ntlm_disable = TRUE;
+	uint16 dnsoptsselected = 0;
+	curl_version_info_data *cvid = curl_version_info(CURLVERSION_NOW);
+	char *homepage_url_lc = NULL;
 
 	struct TextAttr fontsans, fontserif, fontmono, fontcursive, fontfantasy;
 
@@ -542,6 +641,30 @@ void ami_gui_opts_open(void)
 		ActivateWindow(gow->win);
 		return;
 	}
+
+	homepage_url_lc = ami_utf8_easy(nsoption_charp(homepage_url));
+
+	/* Check if libcurl was built against c-ares and enable the DNS options if so
+	 * TODO: Query bsdsocket for the same tag c-ares uses to fetch the DNS servers
+	 * and prevent switching to the System DNS option if not available.
+	 */
+	if(cvid->ares != NULL) {
+		dns_disable = FALSE;
+		NSLOG(netsurf, INFO, "libcurl using c-ares (%s)", cvid->ares);
+	}
+	
+	const char * const *feat = cvid->feature_names;
+	do {
+		NSLOG(netsurf, INFO, "libcurl feature: %s", *feat);
+		if(strcmp(*feat, "NTLM") == 0) {
+			/* Enable NTLM auth */
+			NSLOG(netsurf, INFO, "Enabling NTLM proxy authentication");
+			ntlm_disable = FALSE;
+		}
+		feat++;
+	} while(*feat != NULL);
+	
+	if(nsoption_bool(dns_override) == true) dnsoptsselected = 1;
 
 #ifdef __amigaos4__
 	if(LIB_IS_AT_LEAST((struct Library *)IntuitionBase, 53, 42)) ptr_disable = TRUE;
@@ -586,6 +709,10 @@ void ami_gui_opts_open(void)
 		{
 			case OPTION_HTTP_PROXY_AUTH_BASIC:
 			case OPTION_HTTP_PROXY_AUTH_NTLM:
+				if(ntlm_disable) {
+					/* If no NTLM force basic auth */
+					proxytype = OPTION_HTTP_PROXY_AUTH_BASIC + 1;
+				}
 				proxyauthdisabled = FALSE;
 			case OPTION_HTTP_PROXY_AUTH_NONE:
 				proxyhostdisabled = FALSE;
@@ -626,6 +753,8 @@ void ami_gui_opts_open(void)
 		tab_always_show_disabled = TRUE;
 	}
 
+	BOOL outline_fonts = !nsoption_bool(bitmap_fonts);
+
 	fontsans.ta_Name = ASPrintf("%s.font", nsoption_charp(font_sans));
 	fontserif.ta_Name = ASPrintf("%s.font", nsoption_charp(font_serif));
 	fontmono.ta_Name = ASPrintf("%s.font", nsoption_charp(font_mono));
@@ -655,7 +784,7 @@ void ami_gui_opts_open(void)
 		gow = calloc(1, sizeof(struct ami_gui_opts_window));
 		if(gow == NULL) return;
 
-		ami_gui_opts_setup(gow);
+		ami_gui_opts_setup(gow, ntlm_disable);
 
 		gow->objects[OID_MAIN] = WindowObj,
 			WA_ScreenTitle, ami_gui_get_screen_title(),
@@ -1042,6 +1171,35 @@ void ami_gui_opts_open(void)
 									LabelEnd,
 								LayoutEnd,
 								CHILD_WeightedHeight, 0,
+
+								LAYOUT_AddChild, LayoutVObj, // DNS
+									LAYOUT_SpaceOuter, TRUE,
+									LAYOUT_BevelStyle, BVS_GROUP,
+									LAYOUT_Label, gadlab[GRP_OPTS_DNS],
+									LAYOUT_AddChild, LayoutHObj,
+										LAYOUT_VertAlignment, LALIGN_BOTTOM,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_DNS] = RadioButtonObj,
+											GA_ID, GID_OPTS_DNS,
+											GA_RelVerify, TRUE,
+											GA_Disabled, dns_disable,
+#ifdef __amigaos4__
+											GA_Text, dnsopts,
+#else
+											RADIOBUTTON_Labels, &gow->dnsoptslist,
+#endif
+											RADIOBUTTON_Selected, dnsoptsselected,
+										RadioButtonEnd,
+										CHILD_WeightedWidth,0,
+
+										LAYOUT_AddChild, gow->objects[GID_OPTS_DNS_SERVERS] = StringObj,
+											GA_ID, GID_OPTS_DNS_SERVERS,
+											GA_RelVerify, TRUE,
+											GA_Disabled, !nsoption_bool(dns_override),
+											STRINGA_TextVal, nsoption_charp(dns_servers),
+											STRINGA_BufferPos, 0,
+										StringEnd,
+									LayoutEnd,
+								LayoutEnd,
 							LayoutEnd, // page vgroup
 							CHILD_WeightedHeight, 0,
 						PageEnd, // page object
@@ -1117,7 +1275,6 @@ void ami_gui_opts_open(void)
 											INTEGER_Minimum, 20,
 											INTEGER_Maximum, 200,
 											INTEGER_Arrows, TRUE,
-											GA_Disabled, nsoption_bool(bitmap_fonts),
 										IntegerEnd,
 										CHILD_WeightedWidth, 0,
 										CHILD_Label, LabelObj,
@@ -1145,8 +1302,8 @@ void ami_gui_opts_open(void)
 										GA_ID, GID_OPTS_FONT_SANS,
 										GA_RelVerify, TRUE,
 										GETFONT_TextAttr, &fontsans,
-										GETFONT_OTagOnly, TRUE,
-										GETFONT_ScalableOnly, TRUE,
+										GETFONT_OTagOnly, outline_fonts,
+										GETFONT_ScalableOnly, outline_fonts,
 									GetFontEnd,
 									CHILD_Label, LabelObj,
 										LABEL_Text, gadlab[GID_OPTS_FONT_SANS],
@@ -1155,8 +1312,8 @@ void ami_gui_opts_open(void)
 										GA_ID, GID_OPTS_FONT_SERIF,
 										GA_RelVerify, TRUE,
 										GETFONT_TextAttr, &fontserif,
-										GETFONT_OTagOnly, TRUE,
-										GETFONT_ScalableOnly, TRUE,
+										GETFONT_OTagOnly, outline_fonts,
+										GETFONT_ScalableOnly, outline_fonts,
 									GetFontEnd,
 									CHILD_Label, LabelObj,
 										LABEL_Text, gadlab[GID_OPTS_FONT_SERIF],
@@ -1165,8 +1322,8 @@ void ami_gui_opts_open(void)
 										GA_ID, GID_OPTS_FONT_MONO,
 										GA_RelVerify, TRUE,
 										GETFONT_TextAttr, &fontmono,
-										GETFONT_OTagOnly, TRUE,
-										GETFONT_ScalableOnly, TRUE,
+										GETFONT_OTagOnly, outline_fonts,
+										GETFONT_ScalableOnly, outline_fonts,
 										GETFONT_FixedWidthOnly, TRUE,
 									GetFontEnd,
 									CHILD_Label, LabelObj,
@@ -1176,8 +1333,8 @@ void ami_gui_opts_open(void)
 										GA_ID, GID_OPTS_FONT_CURSIVE,
 										GA_RelVerify, TRUE,
 										GETFONT_TextAttr, &fontcursive,
-										GETFONT_OTagOnly, TRUE,
-										GETFONT_ScalableOnly, TRUE,
+										GETFONT_OTagOnly, outline_fonts,
+										GETFONT_ScalableOnly, outline_fonts,
 									GetFontEnd,
 									CHILD_Label, LabelObj,
 										LABEL_Text, gadlab[GID_OPTS_FONT_CURSIVE],
@@ -1186,8 +1343,8 @@ void ami_gui_opts_open(void)
 										GA_ID, GID_OPTS_FONT_FANTASY,
 										GA_RelVerify, TRUE,
 										GETFONT_TextAttr, &fontfantasy,
-										GETFONT_OTagOnly, TRUE,
-										GETFONT_ScalableOnly, TRUE,
+										GETFONT_OTagOnly, outline_fonts,
+										GETFONT_ScalableOnly, outline_fonts,
 									GetFontEnd,
 									CHILD_Label, LabelObj,
 										LABEL_Text, gadlab[GID_OPTS_FONT_FANTASY],
@@ -1263,14 +1420,21 @@ void ami_gui_opts_open(void)
 											GA_Disabled, TRUE,
 #endif
             	    					CheckBoxEnd,
-#ifndef __amigaos4__
-										LAYOUT_AddChild, gow->objects[GID_OPTS_FONT_BITMAP] = CheckBoxObj,
-      	              						GA_ID, GID_OPTS_FONT_BITMAP,
-         	           						GA_RelVerify, TRUE,
-         	           						GA_Text, gadlab[GID_OPTS_FONT_BITMAP],
-         	           						GA_Selected, nsoption_bool(bitmap_fonts),
-            	    					CheckBoxEnd,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_FONT_BITMAP] = ChooserObj,
+											GA_ID, GID_OPTS_FONT_BITMAP,
+											GA_RelVerify, TRUE,
+											GA_HintInfo, helphints[GID_OPTS_FONT_BITMAP],
+											CHOOSER_PopUp, TRUE,
+#ifdef __amigaos4__
+											CHOOSER_LabelArray, fontengines,
+#else
+											CHOOSER_Labels, &gow->fontenginelist,
 #endif
+											CHOOSER_Selected, nsoption_bool(bitmap_fonts),
+										ChooserEnd,
+										CHILD_Label, LabelObj,
+											LABEL_Text, gadlab[GID_OPTS_FONT_BITMAP],
+										LabelEnd,
 									LayoutEnd,
 								LayoutEnd,
 								CHILD_WeightedHeight, 0,
@@ -1347,13 +1511,7 @@ void ami_gui_opts_open(void)
       	              						GA_ID, GID_OPTS_TAB_ACTIVE,
          	        	   					GA_RelVerify, TRUE,
          	     	      					GA_Text, gadlab[GID_OPTS_TAB_ACTIVE],
-         	     	      					GA_Selected, !nsoption_bool(new_tab_is_active),
-            	    					CheckBoxEnd,
-										LAYOUT_AddChild, gow->objects[GID_OPTS_TAB_LAST] = CheckBoxObj,
-      	              						GA_ID, GID_OPTS_TAB_LAST,
-         	           						GA_RelVerify, TRUE,
-         	           						GA_Text, gadlab[GID_OPTS_TAB_LAST],
-         	           						GA_Selected, nsoption_bool(new_tab_last),
+         	     	      					GA_Selected, !nsoption_bool(foreground_new),
             	    					CheckBoxEnd,
 										LAYOUT_AddChild, gow->objects[GID_OPTS_TAB_2] = CheckBoxObj,
       	              						GA_ID, GID_OPTS_TAB_2,
@@ -1472,7 +1630,7 @@ void ami_gui_opts_open(void)
 											GA_RelVerify, TRUE,
 											CHOOSER_PopUp, TRUE,
 											CHOOSER_Labels, websearch_list,
-											CHOOSER_Selected, nsoption_int(search_provider),
+											CHOOSER_Selected, gow->websearch_idx,
 											CHOOSER_MaxLabels, 40,
 										ChooserEnd,
 										CHILD_Label, LabelObj,
@@ -1482,24 +1640,40 @@ void ami_gui_opts_open(void)
 									CHILD_WeightedHeight, 0,
 								LayoutEnd, // hgroup
 								CHILD_WeightedHeight, 0,
-								LAYOUT_AddChild, LayoutHObj,
+								LAYOUT_AddChild, LayoutVObj,
 									LAYOUT_BevelStyle, BVS_GROUP,
 									LAYOUT_Label, gadlab[GRP_OPTS_MISC],
 									LAYOUT_SpaceOuter, TRUE,
-			               			LAYOUT_AddChild, gow->objects[GID_OPTS_FASTSCROLL] = CheckBoxObj,
-      	              					GA_ID, GID_OPTS_FASTSCROLL,
-         	           					GA_RelVerify, TRUE,
-         	           					GA_Text, gadlab[GID_OPTS_FASTSCROLL],
-         	           					GA_Selected, nsoption_bool(faster_scroll),
-            	    				CheckBoxEnd,
-	        	        			LAYOUT_AddChild, gow->objects[GID_OPTS_SELECTMENU] = CheckBoxObj,
-										GA_ID, GID_OPTS_SELECTMENU,
-										GA_RelVerify, TRUE,
-										GA_Text, gadlab[GID_OPTS_SELECTMENU],
-										GA_Selected, !nsoption_bool(core_select_menu),
-										GA_Disabled, !ami_selectmenu_is_safe(),
-           	    					CheckBoxEnd,
-								LayoutEnd, // misc
+									LAYOUT_AddChild, LayoutHObj,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_FASTSCROLL] = CheckBoxObj,
+											GA_ID, GID_OPTS_FASTSCROLL,
+											GA_RelVerify, TRUE,
+											GA_Text, gadlab[GID_OPTS_FASTSCROLL],
+											GA_Selected, nsoption_bool(faster_scroll),
+										CheckBoxEnd,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_SELECTMENU] = CheckBoxObj,
+											GA_ID, GID_OPTS_SELECTMENU,
+											GA_RelVerify, TRUE,
+											GA_Text, gadlab[GID_OPTS_SELECTMENU],
+											GA_Selected, !nsoption_bool(core_select_menu),
+											GA_Disabled, !ami_selectmenu_is_safe(),
+										CheckBoxEnd,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_ENABLECSS] = CheckBoxObj,
+											GA_ID, GID_OPTS_ENABLECSS,
+											GA_RelVerify, TRUE,
+											GA_Text, gadlab[GID_OPTS_ENABLECSS],
+											GA_Selected, nsoption_bool(author_level_css),
+										CheckBoxEnd,
+									LayoutEnd,
+									LAYOUT_AddChild, LayoutHObj,
+										LAYOUT_AddChild, gow->objects[GID_OPTS_THUMBNAILS] = CheckBoxObj,
+											GA_ID, GID_OPTS_THUMBNAILS,
+											GA_RelVerify, TRUE,
+											GA_Text, gadlab[GID_OPTS_THUMBNAILS],
+											GA_Selected, nsoption_bool(history_thumbnails),
+										CheckBoxEnd,
+									LayoutEnd,
+								LayoutEnd, // misc vobj
 								CHILD_WeightedHeight, 0,
 
 							LayoutEnd, // page vgroup
@@ -1691,8 +1865,10 @@ void ami_gui_opts_open(void)
 static void ami_gui_opts_use(bool save)
 {
 	ULONG data, id = 0;
+	struct Node *tmp_node = NULL;
 	struct TextAttr *tattr;
 	char *dot;
+	char *label = NULL;
 	bool rescan_fonts = false;
 	bool old_tab_always_show;
 
@@ -1742,12 +1918,28 @@ static void ami_gui_opts_use(bool save)
 	} else {
 		nsoption_set_bool(do_not_track, false);
 	}
-	
+
+	GetAttr(GA_Selected,gow->objects[GID_OPTS_ENABLECSS],(ULONG *)&data);
+	if (data) {
+		nsoption_set_bool(author_level_css, true);
+	} else {
+		nsoption_set_bool(author_level_css, false);
+	}
+
+	ami_gui_menu_set_checked(NULL, M_CSS, nsoption_bool(author_level_css));
+
 	GetAttr(GA_Selected,gow->objects[GID_OPTS_FASTSCROLL],(ULONG *)&data);
 	if (data) {
 		nsoption_set_bool(faster_scroll, true);
 	} else {
 		nsoption_set_bool(faster_scroll, false);
+	}
+	
+	GetAttr(GA_Selected,gow->objects[GID_OPTS_THUMBNAILS],(ULONG *)&data);
+	if (data) {
+		nsoption_set_bool(history_thumbnails, true);
+	} else {
+		nsoption_set_bool(history_thumbnails, false);
 	}
 
 	GetAttr(RADIOBUTTON_Selected,gow->objects[GID_OPTS_SCREEN],(ULONG *)&data);
@@ -1837,6 +2029,16 @@ static void ami_gui_opts_use(bool save)
 	GetAttr(INTEGER_Number,gow->objects[GID_OPTS_FETCHHOST],(ULONG *)&nsoption_int(max_fetchers_per_host));
 	GetAttr(INTEGER_Number,gow->objects[GID_OPTS_FETCHCACHE],(ULONG *)&nsoption_int(max_cached_fetch_handles));
 
+	GetAttr(RADIOBUTTON_Selected, gow->objects[GID_OPTS_DNS], (ULONG *)&data);
+	if(data == 0) {
+		nsoption_set_bool(dns_override, false);
+	} else {
+		nsoption_set_bool(dns_override, true);
+		GetAttr(STRINGA_TextVal, gow->objects[GID_OPTS_DNS_SERVERS], (ULONG *)&data);
+		/* TODO validate servers */
+		nsoption_set_charp(dns_servers, (char *)strdup((char *)data));
+	}
+
 	GetAttr(CHOOSER_Selected,gow->objects[GID_OPTS_NATIVEBM],(ULONG *)&nsoption_int(cache_bitmaps));
 
 	GetAttr(GA_Selected,gow->objects[GID_OPTS_SCALEQ],(ULONG *)&data);
@@ -1904,17 +2106,8 @@ static void ami_gui_opts_use(bool save)
 		nsoption_set_bool(font_antialiasing, false);
 	}
 
-#ifndef __amigaos4__
-	GetAttr(GA_Selected, gow->objects[GID_OPTS_FONT_BITMAP], (ULONG *)&data);
+	GetAttr(CHOOSER_Selected, gow->objects[GID_OPTS_FONT_BITMAP], (ULONG *)&data);
 	ami_font_fini();
-
-	if((nsoption_bool(bitmap_fonts) == true) && (data == false)) {
-		nsoption_set_charp(font_sans, (char *)strdup("CGTriumvirate"));
-		nsoption_set_charp(font_serif, (char *)strdup("CGTimes"));
-		nsoption_set_charp(font_mono, (char *)strdup("LetterGothic"));
-		nsoption_set_charp(font_cursive, (char *)strdup("CGTriumvirate"));
-		nsoption_set_charp(font_fantasy, (char *)strdup("CGTimes"));
-	}
 
 	if(data) {
 		nsoption_set_bool(bitmap_fonts, true);
@@ -1922,7 +2115,6 @@ static void ami_gui_opts_use(bool save)
 		nsoption_set_bool(bitmap_fonts, false);
 	}
 	ami_font_init();
-#endif
 
 	GetAttr(INTEGER_Number,gow->objects[GID_OPTS_CACHE_MEM],(ULONG *)&nsoption_int(memory_cache_size));
 	nsoption_set_int(memory_cache_size, nsoption_int(memory_cache_size) * 1048576);
@@ -1954,16 +2146,9 @@ static void ami_gui_opts_use(bool save)
 
 	GetAttr(GA_Selected,gow->objects[GID_OPTS_TAB_ACTIVE],(ULONG *)&data);
 	if (data) {
-		nsoption_set_bool(new_tab_is_active, false);
+		nsoption_set_bool(foreground_new, false);
 	} else {
-		nsoption_set_bool(new_tab_is_active, true);
-	}
-
-	GetAttr(GA_Selected,gow->objects[GID_OPTS_TAB_LAST],(ULONG *)&data);
-	if (data) {
-		nsoption_set_bool(new_tab_last, true);
-	} else {
-		nsoption_set_bool(new_tab_last, false);
+		nsoption_set_bool(foreground_new, true);
 	}
 
 	GetAttr(GA_Selected,gow->objects[GID_OPTS_TAB_2],(ULONG *)&data);
@@ -1992,8 +2177,18 @@ static void ami_gui_opts_use(bool save)
 	if(old_tab_always_show != nsoption_bool(tab_always_show))
 		ami_gui_tabs_toggle_all();
 	
-	GetAttr(CHOOSER_Selected,gow->objects[GID_OPTS_SEARCH_PROV],(ULONG *)&nsoption_int(search_provider));
-	search_web_select_provider(nsoption_int(search_provider));
+#ifdef __amigaos4__
+	GetAttr(CHOOSER_SelectedNode, gow->objects[GID_OPTS_SEARCH_PROV],(ULONG *)&tmp_node);
+	if(tmp_node != NULL) {
+		GetChooserNodeAttrs(tmp_node, CNA_Text, (ULONG *)&label, TAG_DONE);
+		nsoption_set_charp(search_web_provider, strdup((char *)label));
+	}
+#else
+	GetAttr(CHOOSER_Selected, gow->objects[GID_OPTS_SEARCH_PROV],(ULONG *)&gow->websearch_idx);
+	/* TODO: convert back to string, only required OS<3.2 */
+#endif
+	
+	search_web_select_provider(nsoption_charp(search_web_provider));
 
 	GetAttr(GA_Selected,gow->objects[GID_OPTS_CLIPBOARD],(ULONG *)&data);
 	if (data) {
@@ -2116,6 +2311,8 @@ static BOOL ami_gui_opts_event(void *w)
 			break;
 
 			case WMHI_GADGETHELP:
+#if 0
+				/* FIXME: this is firing on OS3.2 and OS4 without HELP being pressed */
 				if((result & WMHI_GADGETMASK) == 0) {
 					/* Pointer not over our window */
 					ami_help_open(AMI_HELP_MAIN, ami_gui_get_screen());
@@ -2123,6 +2320,7 @@ static BOOL ami_gui_opts_event(void *w)
 					/* TODO: Make this sensitive to the tab the user is currently on */
 					ami_help_open(AMI_HELP_PREFS, ami_gui_get_screen());
 				}
+#endif
 			break;
 			
 			case WMHI_GADGETUP:
@@ -2258,6 +2456,21 @@ static BOOL ami_gui_opts_event(void *w)
 						}
 					break;
 
+					case GID_OPTS_DNS:
+						GetAttr(RADIOBUTTON_Selected, gow->objects[GID_OPTS_DNS], (ULONG *)&data);
+						switch(data) {
+							case 0:
+								RefreshSetGadgetAttrs((struct Gadget *)gow->objects[GID_OPTS_DNS_SERVERS],
+									gow->win, NULL, GA_Disabled, TRUE, TAG_DONE);
+							break;
+
+							case 1:
+								RefreshSetGadgetAttrs((struct Gadget *)gow->objects[GID_OPTS_DNS_SERVERS],
+									gow->win, NULL, GA_Disabled, FALSE, TAG_DONE);
+							break;
+						}
+					break;
+
 					case GID_OPTS_ANIMDISABLE:
 					break;
 
@@ -2285,12 +2498,16 @@ static BOOL ami_gui_opts_event(void *w)
 						IDoMethod(gow->objects[GID_OPTS_FONT_FANTASY],
 						GFONT_REQUEST,gow->win);
 					break;
-#ifndef __amigaos4__
+
 					case GID_OPTS_FONT_BITMAP:
-						RefreshSetGadgetAttrs((struct Gadget *)gow->objects[GID_OPTS_DPI_Y],
-							gow->win, NULL, GA_Disabled, code, TAG_DONE);
+						GetAttr(CHOOSER_Selected,gow->objects[GID_OPTS_FONT_BITMAP],(ULONG *)&data);
+						if(data) {
+							ami_gui_opts_set_default_fonts(gow, FALSE);
+						} else {
+							ami_gui_opts_set_default_fonts(gow, TRUE);
+						}
 					break;
-#endif
+
 					case GID_OPTS_DLDIR:
 						IDoMethod(gow->objects[GID_OPTS_DLDIR],
 						GFILE_REQUEST,gow->win);
@@ -2302,23 +2519,28 @@ static BOOL ami_gui_opts_event(void *w)
 	return FALSE;
 }
 
-struct List *ami_gui_opts_websearch(void)
+struct List *ami_gui_opts_websearch(int *idx)
 {
 	struct List *list;
 	struct Node *node;
 	const char *name;
+	int i = 0;
 	int iter;
 
 	list = malloc(sizeof(struct List));
 	NewList(list);
 
-	if (nsoption_charp(search_engines_file) == NULL) return list;
-
-	for (iter = search_web_iterate_providers(0, &name);
+	for (iter = search_web_iterate_providers(-1, &name);
 		iter != -1;
 		iter = search_web_iterate_providers(iter, &name)) {
 			node = AllocChooserNode(CNA_Text, name, TAG_DONE);
 			AddTail(list, node);
+			if(idx != NULL) {
+				if((nsoption_charp(search_web_provider)) && (strcmp(name, nsoption_charp(search_web_provider)) == 0)) {
+					*idx = i;
+				}
+			}
+		i++;
 	}
 
 	return list;
@@ -2330,15 +2552,15 @@ void ami_gui_opts_websearch_free(struct List *websearchlist)
 	struct Node *nnode;
 
 	if(websearchlist == NULL) return;
-	if(IsListEmpty(websearchlist)) return;
-	node = GetHead(websearchlist);
+	if(!IsListEmpty(websearchlist)) {
+		node = GetHead(websearchlist);
 
-	do {
-		nnode = GetSucc(node);
-		Remove(node);
-		FreeChooserNode(node);
-	} while((node = nnode));
-
+		do {
+			nnode = GetSucc(node);
+			Remove(node);
+			FreeChooserNode(node);
+		} while((node = nnode));
+	}
 	free(websearchlist);
 }
 

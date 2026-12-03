@@ -311,13 +311,14 @@ html_proceed_to_done(html_content *html)
 }
 
 
-static void html_get_dimensions(html_content *htmlc)
+void html_get_viewport(html_content *htmlc, css_media *media,
+		css_unit_ctx *units)
 {
 	css_fixed device_dpi = nscss_screen_dpi;
 	unsigned f_size;
 	unsigned f_min;
-	unsigned w;
-	unsigned h;
+	unsigned w = 0;
+	unsigned h = 0;
 	union content_msg_data msg_data = {
 		.getdims = {
 			.viewport_width = &w,
@@ -331,18 +332,19 @@ static void html_get_dimensions(html_content *htmlc)
 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
 
-	htmlc->media.width  = w;
-	htmlc->media.height = h;
-	htmlc->unit_len_ctx.viewport_width  = w;
-	htmlc->unit_len_ctx.viewport_height = h;
-	htmlc->unit_len_ctx.device_dpi = device_dpi;
+	*media = htmlc->media;
+	media->width = w;
+	media->height = h;
+	units->viewport_width  = w;
+	units->viewport_height = h;
+	units->device_dpi = device_dpi;
 
 	/** \todo Change nsoption font sizes to px. */
 	f_size = FDIV(FMUL(F_96, FDIV(INTTOFIX(nsoption_int(font_size)), F_10)), F_72);
 	f_min  = FDIV(FMUL(F_96, FDIV(INTTOFIX(nsoption_int(font_min_size)), F_10)), F_72);
 
-	htmlc->unit_len_ctx.font_size_default = f_size;
-	htmlc->unit_len_ctx.font_size_minimum = f_min;
+	units->font_size_default = f_size;
+	units->font_size_minimum = f_min;
 }
 
 /* exported function documented in html/html_internal.h */
@@ -407,7 +409,7 @@ void html_finish_conversion(html_content *htmlc)
 		return;
 	}
 
-	html_get_dimensions(htmlc);
+	html_get_viewport(htmlc, &htmlc->media, &htmlc->unit_len_ctx);
 
 	error = dom_to_box(html, htmlc, html_box_convert_done, &htmlc->box_conversion_context);
 	if (error != NSERROR_OK) {
@@ -1292,15 +1294,11 @@ static void html_destroy(struct content *c)
 		html->select_ctx = NULL;
 	}
 
-	if (html->universal != NULL) {
-		lwc_string_unref(html->universal);
-		html->universal = NULL;
-	}
+	lwc_string_unref(html->universal);
+	html->universal = NULL;
 
-	if (html->media.prefers_color_scheme != NULL) {
-		lwc_string_unref(html->media.prefers_color_scheme);
-		html->media.prefers_color_scheme = NULL;
-	}
+	lwc_string_unref(html->media.prefers_color_scheme);
+	html->media.prefers_color_scheme = NULL;
 
 	/* Free stylesheets */
 	html_css_free_stylesheets(html);
@@ -1494,8 +1492,11 @@ html_get_contextual_content(struct content *c, int x, int y,
 		if (box->object)
 			data->object = box->object;
 
-		if (box->href)
+		if (box->href) {
 			data->link = box->href;
+			data->link_title = box->text;
+			data->link_title_length = box->length;
+		}
 
 		if (box->usemap) {
 			const char *target = NULL;

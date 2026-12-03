@@ -816,6 +816,20 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
 }
 
 
+static void
+browser_window_get_content_dimensions(struct browser_window *bw,
+		struct hlcache_handle *content, int *width, int *height)
+{
+	if (bw->window != NULL && guit->window->get_content_dimensions != NULL &&
+	    guit->window->get_content_dimensions(bw->window, content,
+			    width, height) == NSERROR_OK)
+		return;
+
+	browser_window_get_dimensions(bw, width, height);
+	*width /= bw->scale;
+	*height /= bw->scale;
+}
+
 /**
  * handle message for content ready on browser window
  */
@@ -844,10 +858,8 @@ static nserror browser_window_content_ready(struct browser_window *bw)
 		bw->loading_cert_chain = NULL;
 	}
 
-	/* Format the new content to the correct dimensions */
-	browser_window_get_dimensions(bw, &width, &height);
-	width /= bw->scale;
-	height /= bw->scale;
+	/* Format the new content to the correct dimensions. */
+	browser_window_get_content_dimensions(bw, bw->current_content, &width, &height);
 	content_reformat(bw->current_content, false, width, height);
 
 	/* history */
@@ -1626,10 +1638,9 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			int width;
 			int height;
 
-			browser_window_get_dimensions(bw, &width, &height);
-
-			*(event->data.getdims.viewport_width) = width / bw->scale;
-			*(event->data.getdims.viewport_height) = height / bw->scale;
+			browser_window_get_content_dimensions(bw, c, &width, &height);
+			*(event->data.getdims.viewport_width) = width;
+			*(event->data.getdims.viewport_height) = height;
 			break;
 		}
 
@@ -1909,9 +1920,7 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
 
 	/* These simply free memory, so are safe here */
 
-	if (bw->frag_id != NULL) {
-		lwc_string_unref(bw->frag_id);
-	}
+	lwc_string_unref(bw->frag_id);
 
 	browser_window_history_destroy(bw);
 
@@ -2407,7 +2416,6 @@ browser_window_scroll_at_point_internal(struct browser_window *bw,
 					int x, int y,
 					int scrx, int scry)
 {
-	bool handled_scroll = false;
 	assert(bw != NULL);
 
 	/* Handle (i)frame scroll offset (core-managed browser windows only) */
@@ -2447,18 +2455,9 @@ browser_window_scroll_at_point_internal(struct browser_window *bw,
 		return true;
 	}
 
-	/* Try to scroll this window, if scroll not already handled */
-	if (handled_scroll == false) {
-		if (bw->scroll_y && scrollbar_scroll(bw->scroll_y, scry)) {
-			handled_scroll = true;
-		}
-
-		if (bw->scroll_x && scrollbar_scroll(bw->scroll_x, scrx)) {
-			handled_scroll = true;
-		}
-	}
-
-	return handled_scroll;
+	/* Try to scroll this window. */
+	return (int)scrollbar_scroll(bw->scroll_y, scry) |
+		(int)scrollbar_scroll(bw->scroll_x, scrx);
 }
 
 
@@ -3016,6 +3015,8 @@ browser_window_get_features(struct browser_window *bw,
 {
 	/* clear the features structure to empty values */
 	data->link = NULL;
+	data->link_title = NULL;
+	data->link_title_length = 0;
 	data->object = NULL;
 	data->main = NULL;
 	data->form_features = CTX_FORM_NONE;
@@ -3411,9 +3412,7 @@ browser_window_navigate(struct browser_window *bw,
 		return error;
 	}
 
-	if (bw->frag_id != NULL) {
-		lwc_string_unref(bw->frag_id);
-	}
+	lwc_string_unref(bw->frag_id);
 	bw->frag_id = NULL;
 
 	if (nsurl_has_component(url, NSURL_FRAGMENT)) {
@@ -3833,9 +3832,7 @@ browser_window__navigate_internal(struct browser_window *bw,
 		lwc_string_unref(path);
 		return navigate_internal_query_fetcherror(bw, params);
 	}
-	if (path != NULL) {
-		lwc_string_unref(path);
-	}
+	lwc_string_unref(path);
 
 	/* Fall through to a normal about: fetch */
 
@@ -4354,6 +4351,10 @@ browser_window_find_target(struct browser_window *bw,
 	hlcache_handle *c;
 	int rdepth;
 	nserror error;
+	int flags = BW_CREATE_HISTORY | BW_CREATE_CLONE;
+
+	if (nsoption_bool(foreground_new))
+		flags |= BW_CREATE_FOREGROUND;
 
 	/* use the base target if we don't have one */
 	c = bw->current_content;
@@ -4395,13 +4396,8 @@ browser_window_find_target(struct browser_window *bw,
 		 * OR
 		 * - button_2 opens in new tab and the link target is "_blank"
 		 */
-		error = browser_window_create(BW_CREATE_TAB |
-					      BW_CREATE_HISTORY |
-					      BW_CREATE_CLONE,
-					      NULL,
-					      NULL,
-					      bw,
-					      &bw_target);
+		flags |= BW_CREATE_TAB;
+		error = browser_window_create(flags, NULL, NULL, bw, &bw_target);
 		if (error != NSERROR_OK) {
 			return bw;
 		}
@@ -4422,12 +4418,7 @@ browser_window_find_target(struct browser_window *bw,
 		 * - button_2 doesn't open in new tabs and the link target is
 		 *   "_blank"
 		 */
-		error = browser_window_create(BW_CREATE_HISTORY |
-					      BW_CREATE_CLONE,
-					      NULL,
-					      NULL,
-					      bw,
-					      &bw_target);
+		error = browser_window_create(flags, NULL, NULL, bw, &bw_target);
 		if (error != NSERROR_OK) {
 			return bw;
 		}
@@ -4461,11 +4452,7 @@ browser_window_find_target(struct browser_window *bw,
 	if (!nsoption_bool(target_blank))
 		return bw;
 
-	error = browser_window_create(BW_CREATE_CLONE | BW_CREATE_HISTORY,
-				      NULL,
-				      NULL,
-				      bw,
-				      &bw_target);
+	error = browser_window_create(flags, NULL, NULL, bw, &bw_target);
 	if (error != NSERROR_OK) {
 		return bw;
 	}
@@ -4784,9 +4771,7 @@ nserror browser_window_show_cookies(
 
 	err = guit->misc->present_cookies(string);
 
-	if (host != NULL) {
-		lwc_string_unref(host);
-	}
+	lwc_string_unref(host);
 	return err;
 }
 

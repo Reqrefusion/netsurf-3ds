@@ -46,6 +46,8 @@
 #include <time.h>
 #include <sys/stat.h>
 
+#include <curl/curl.h>
+
 #include <libwapcaplet/libwapcaplet.h>
 #include <nsutils/time.h>
 #include <3ds.h>
@@ -93,42 +95,48 @@
 #define CIPHER_LIST						\
 	/* disable everything */				\
 	"-ALL:"							\
-	/* enable TLSv1.2 PFS suites */				\
-	"EECDH+AES+TLSv1.2:EDH+AES+TLSv1.2:"			\
-	/* enable PFS AES GCM suites */				\
-	"EECDH+AESGCM:EDH+AESGCM:"				\
-	/* Enable PFS AES CBC suites */				\
-	"EECDH+AES:EDH+AES:"					\
-	/* Remove any PFS suites using weak DSA key exchange */	\
-	"-DSS"
+	/* enable TLSv1.2 ECDHE AES GCM suites */		\
+	"EECDH+AESGCM+TLSv1.2:"					\
+	/* enable ECDHE CHACHA20/POLY1305 suites */		\
+	"EECDH+CHACHA20:"					\
+	/* Sort above by strength */				\
+	"@STRENGTH:"						\
+	/* enable ECDHE (auth=RSA, mac=SHA1) AES CBC suites */	\
+	"EECDH+aRSA+AES+SHA1"
+
+/**
+ * The legacy cipher suites the browser is prepared to use for TLS<1.3
+ */
+#define CIPHER_LIST_LEGACY					\
+	/* as above */						\
+	CIPHER_LIST":"						\
+	/* enable (non-PFS) RSA AES GCM suites */		\
+	"RSA+AESGCM:"						\
+	/* enable (non-PFS) RSA (mac=SHA1) AES CBC suites */	\
+	"RSA+AES+SHA1"
+
+/**
+ * TLS signature algorithms to use (requires OpenSSL >= 3.3)
+ */
+#define SIGNATURE_ALGORITHMS						\
+	"?mldsa65:?mldsa87:?mldsa44:"					\
+	"ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:"		\
+	"ecdsa_secp521r1_sha512:"					\
+	"ed25519:ed448:"						\
+	"ecdsa_brainpoolP256r1tls13_sha256:"				\
+	"ecdsa_brainpoolP384r1tls13_sha384:"				\
+	"ecdsa_brainpoolP512r1tls13_sha512:"				\
+	"rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:"	\
+	"rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:"	\
+	"rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512:"		\
+	"ecdsa_sha224:rsa_pkcs1_sha224:dsa_sha224:"			\
+	"dsa_sha256:dsa_sha384:dsa_sha512"
 
 /* Open SSL compatability for certificate handling */
 #ifdef WITH_OPENSSL
 
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
-
-/* OpenSSL 1.0.x to 1.1.0 certificate reference counting changed
- * LibreSSL declares its OpenSSL version as 2.1 but only supports the old way
- */
-#if (defined(LIBRESSL_VERSION_NUMBER) || (OPENSSL_VERSION_NUMBER < 0x1010000fL))
-static int ns_X509_up_ref(X509 *cert)
-{
-	cert->references++;
-	return 1;
-}
-
-static void ns_X509_free(X509 *cert)
-{
-	cert->references--;
-	if (cert->references == 0) {
-		X509_free(cert);
-	}
-}
-#else
-#define ns_X509_up_ref X509_up_ref
-#define ns_X509_free X509_free
-#endif
 
 #else /* WITH_OPENSSL */
 
@@ -177,7 +185,7 @@ static void ns_X509_free(ns_X509 *cert)
 typedef char X509;
 typedef char ns_X509;
 
-static void ns_X509_free(X509 *cert)
+static void X509_free(X509 *cert)
 {
 	free(cert);
 }
@@ -337,7 +345,7 @@ struct cache_handle {
 };
 
 /** Global cURL multi handle. */
-CURLM *fetch_curl_multi;
+static CURLM *fetch_curl_multi;
 
 /** Curl handle with default options set; not used for transfers. */
 static CURL *fetch_blank_curl;
@@ -625,9 +633,7 @@ fetch_curl_setup(struct fetch *parent_fetch,
 #undef APPEND
 
 failed:
-	if (fetch->host != NULL)
-		lwc_string_unref(fetch->host);
-
+	lwc_string_unref(fetch->host);
 	nsurl_unref(fetch->url);
 	fetch_curl_free_postdata(fetch->postdata);
 	curl_slist_free_all(fetch->headers);
@@ -809,7 +815,7 @@ fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
 	 */
 	if (!fetch->cert_data[depth].cert) {
 		fetch->cert_data[depth].cert = X509_STORE_CTX_get_current_cert(x509_ctx);
-		ns_X509_up_ref(fetch->cert_data[depth].cert);
+		X509_up_ref(fetch->cert_data[depth].cert);
 		fetch->cert_data[depth].err = X509_STORE_CTX_get_error(x509_ctx);
 	}
 
@@ -844,12 +850,17 @@ fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
 static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
 {
 	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
-	int ok;
 	X509_VERIFY_PARAM *vparam;
+	unsigned int hostflags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS;
+	int ok;
+
+#ifdef X509_CHECK_FLAG_NEVER_CHECK_SUBJECT
+	hostflags |= X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
+#endif
 
 	/* Configure the verification parameters to include hostname */
 	vparam = X509_STORE_CTX_get0_param(x509_ctx);
-	X509_VERIFY_PARAM_set_hostflags(vparam, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+	X509_VERIFY_PARAM_set_hostflags(vparam, hostflags);
 
 	ok = X509_VERIFY_PARAM_set1_host(vparam,
 					 lwc_string_data(f->host),
@@ -884,8 +895,45 @@ fetch_curl_sslctxfun(CURL *curl_handle, void *_sslctx, void *parm)
 {
 	struct curl_fetch_info *f = (struct curl_fetch_info *) parm;
 	SSL_CTX *sslctx = _sslctx;
-	long options = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
+#if (OPENSSL_VERSION_NUMBER < 0x30000000L)
+	/* OpenSSL 1.1.1 or LibreSSL */
+	long
+#else
+	/* OpenSSL >= 3 */
+	uint64_t
+#endif
+	options = SSL_OP_ALL | SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 |
 			SSL_OP_NO_TLSv1 | SSL_OP_NO_TLSv1_1;
+#ifdef SSL_OP_NO_TX_CERTIFICATE_COMPRESSION
+	options |= SSL_OP_NO_TX_CERTIFICATE_COMPRESSION;
+#endif
+#ifdef SSL_OP_NO_RX_CERTIFICATE_COMPRESSION
+	options |= SSL_OP_NO_RX_CERTIFICATE_COMPRESSION;
+#endif
+#ifdef SSL_OP_ENABLE_KTLS_TX_ZEROCOPY
+	options |= SSL_OP_ENABLE_KTLS_TX_ZEROCOPY;
+#endif
+#ifdef SSL_OP_PREFER_NO_DHE_KEX
+	options |= SSL_OP_PREFER_NO_DHE_KEX;
+#endif
+#ifdef SSL_OP_LEGACY_EC_POINT_FORMATS
+	options |= SSL_OP_LEGACY_EC_POINT_FORMATS;
+#endif
+#ifdef SSL_OP_ECH_GREASE
+	options |= SSL_OP_ECH_GREASE;
+#endif
+#ifdef SSL_OP_ECH_TRIALDECRYPT
+	options |= SSL_OP_ECH_TRIALDECRYPT;
+#endif
+#ifdef SSL_OP_ECH_IGNORE_CID
+	options |= SSL_OP_ECH_IGNORE_CID;
+#endif
+#ifdef SSL_OP_ECH_GREASE_RETRY_CONFIG
+	options |= SSL_OP_ECH_GREASE_RETRY_CONFIG;
+#endif
+#ifdef SSL_OP_GREASE
+	options |= SSL_OP_GREASE;
+#endif
 
 	/* set verify callback for each certificate in chain */
 	SSL_CTX_set_verify(sslctx, SSL_VERIFY_PEER, fetch_curl_verify_callback);
@@ -1553,6 +1601,7 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 	SETOPT(CURLOPT_WRITEHEADER, f);
 	SETOPT(NSCURLOPT_PROGRESS_DATA, f);
 	SETOPT(CURLOPT_HTTPHEADER, f->headers);
+	SETOPT(CURLOPT_USERAGENT, user_agent_string());
 	code = fetch_curl_set_postdata(f);
 	if (code != CURLE_OK) {
 		return code;
@@ -1602,8 +1651,21 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_PROXY, NULL);
 	}
 
+#if defined(nsamiga)
+	/* Allow overriding DNS servers - needed for c-ares on non-Roadshow stacks */
+	if (nsoption_bool(dns_override) &&
+	    (nsoption_charp(dns_servers) != NULL)) {
+		SETOPT(CURLOPT_DNS_SERVERS, nsoption_charp(dns_servers));
+	}
+#endif
+
+	if (curl_with_openssl) {
+		SETOPT(CURLOPT_SSL_CIPHER_LIST,
+			f->downgrade_tls ? CIPHER_LIST_LEGACY : CIPHER_LIST);
+	}
+
 	/* Force-enable SSL session ID caching, as some distros are odd. */
-	SETOPT(CURLOPT_SSL_SESSIONID_CACHE, 1);
+	SETOPT(CURLOPT_SSL_SESSIONID_CACHE, 1L);
 
 	if (urldb_get_cert_permissions(f->url)) {
 		/* Disable certificate verification */
@@ -1834,7 +1896,7 @@ static void fetch_curl_free(void *vf)
 	/* free certificate data */
 	for (i = 0; i < MAX_CERT_DEPTH; i++) {
 		if (f->cert_data[i].cert != NULL) {
-			ns_X509_free(f->cert_data[i].cert);
+			X509_free(f->cert_data[i].cert);
 		}
 	}
 
@@ -1858,13 +1920,14 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	if (!f->http_code) {
 		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
 					 &f->http_code);
-		fetch_set_http_code(f->fetch_handle, f->http_code);
 		assert(code == CURLE_OK);
+		fetch_set_http_code(f->fetch_handle, f->http_code);
 	}
 	http_code = f->http_code;
 	NSLOG(netsurf, INFO, "HTTP status code %li", http_code);
 
-	if ((http_code == 304) && (f->postdata->type==FETCH_POSTDATA_NONE)) {
+	if ((http_code == HTTP_RESPONSE_NOT_MODIFIED) &&
+	    (f->postdata->type==FETCH_POSTDATA_NONE)) {
 		/* Not Modified && GET request */
 		msg.type = FETCH_NOTMODIFIED;
 		fetch_send_callback(&msg, f->fetch_handle);
@@ -1872,7 +1935,7 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	}
 
 	/* handle HTTP redirects (3xx response codes) */
-	if (300 <= http_code && http_code < 400 && f->location != 0) {
+	if (HTTP_RESPONSE_IS_3XX(http_code) && (f->location != 0)) {
 		NSLOG(netsurf, INFO, "FETCH_REDIRECT, '%s'", f->location);
 		msg.type = FETCH_REDIRECT;
 		msg.data.redirect = f->location;
@@ -1881,7 +1944,7 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	}
 
 	/* handle HTTP 401 (Authentication errors) */
-	if (http_code == 401) {
+	if (http_code == HTTP_RESPONSE_UNAUTHORIZED) {
 		msg.type = FETCH_AUTH;
 		msg.data.auth.realm = f->realm;
 		fetch_send_callback(&msg, f->fetch_handle);
@@ -1889,8 +1952,9 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
 	}
 
 	/* handle HTTP errors (non 2xx response codes) */
-	if (f->only_2xx && strncmp(nsurl_access(f->url), "http", 4) == 0 &&
-			(http_code < 200 || 299 < http_code)) {
+	if (f->only_2xx &&
+	    strncmp(nsurl_access(f->url), "http", 4) == 0 &&
+	    (HTTP_RESPONSE_IS_2XX(http_code) == false)) {
 		msg.type = FETCH_ERROR;
 		msg.data.error = messages_get("Not2xx");
 		fetch_send_callback(&msg, f->fetch_handle);
@@ -2170,6 +2234,24 @@ fetch_curl_debug(CURL *handle,
 }
 
 
+static curl_socket_t fetch_curl_socket_open(void *clientp,
+		curlsocktype purpose, struct curl_sockaddr *address)
+{
+	(void) clientp;
+	(void) purpose;
+
+	return (curl_socket_t) guit->fetch->socket_open(
+			address->family, address->socktype,
+			address->protocol);
+}
+
+static int fetch_curl_socket_close(void *clientp, curl_socket_t item)
+{
+	(void) clientp;
+
+	return guit->fetch->socket_close((int) item);
+}
+
 /**
  * Callback function for cURL.
  */
@@ -2183,14 +2265,14 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
 	if (!f->http_code) {
 		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
 					 &f->http_code);
-		fetch_set_http_code(f->fetch_handle, f->http_code);
 		assert(code == CURLE_OK);
+		fetch_set_http_code(f->fetch_handle, f->http_code);
 	}
 
 	/* ignore body if this is a 401 reply by skipping it and reset
 	 * the HTTP response code to enable follow up fetches.
 	 */
-	if (f->http_code == 401) {
+	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED) {
 		f->http_code = 0;
 		return size * nmemb;
 	}
@@ -2382,9 +2464,9 @@ nserror fetch_curl_register(void)
 		goto curl_multi_setopt_failed;				\
 	}
 
-		SETOPT(CURLMOPT_MAXCONNECTS, maxconnects);
-		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, maxconnects);
-		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, nsoption_int(max_fetchers_per_host));
+		SETOPT(CURLMOPT_MAXCONNECTS, (long)maxconnects);
+		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)maxconnects);
+		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, (long)nsoption_int(max_fetchers_per_host));
 	}
 #endif
 
@@ -2419,15 +2501,17 @@ nserror fetch_curl_register(void)
 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
 	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);
 	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);
-	SETOPT(CURLOPT_NOPROGRESS, 0);
-	SETOPT(CURLOPT_USERAGENT, user_agent_string());
+	SETOPT(CURLOPT_NOPROGRESS, 0L);
 	SETOPT(CURLOPT_ENCODING, "gzip");
 	SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
 	SETOPT(CURLOPT_LOW_SPEED_TIME, 180L);
 	SETOPT(CURLOPT_NOSIGNAL, 1L);
-	SETOPT(CURLOPT_CONNECTTIMEOUT, nsoption_uint(curl_fetch_timeout));
+	SETOPT(CURLOPT_CONNECTTIMEOUT, (long)nsoption_uint(curl_fetch_timeout));
+	SETOPT(CURLOPT_OPENSOCKETFUNCTION, fetch_curl_socket_open);
+	SETOPT(CURLOPT_CLOSESOCKETFUNCTION, fetch_curl_socket_close);
 	NSLOG(netsurf, INFO, "ca_bundle: '%s'",
 		      nsoption_charp(ca_bundle));
+
 	if (nsoption_charp(ca_bundle) &&
 	    strcmp(nsoption_charp(ca_bundle), "")) {
 		NSLOG(netsurf, INFO, "ca_bundle: '%s'",
@@ -2465,6 +2549,14 @@ nserror fetch_curl_register(void)
 			goto curl_easy_setopt_failed;
 #endif
 		SETOPT(CURLOPT_SSL_CIPHER_LIST, CIPHER_LIST);
+#if LIBCURL_VERSION_NUM >= 0x080e00
+		/* Need libcurl 8.14.0 or later built against OpenSSL >= 3.3 */
+		code = curl_easy_setopt(fetch_blank_curl,
+				CURLOPT_SSL_SIGNATURE_ALGORITHMS,
+				SIGNATURE_ALGORITHMS);
+		if (code != CURLE_OK && code != CURLE_NOT_BUILT_IN)
+			goto curl_easy_setopt_failed;
+#endif
 	}
 
 	// for MBEDTLS

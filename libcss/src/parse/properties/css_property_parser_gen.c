@@ -19,6 +19,12 @@
  * list_style_position:CSS_PROP_LIST_STYLE_POSITION IDENT:( INHERIT: INSIDE:0,LIST_STYLE_POSITION_INSIDE OUTSIDE:0,LIST_STYLE_POSITION_OUTSIDE IDENT:)
 */
 
+typedef enum {
+	CALC_ANY,
+	CALC_NUMBER,
+	CALC_UNIT,
+} calc_kind;
+
 struct keyval {
 	char *key;
 	char *val;
@@ -44,7 +50,12 @@ struct keyval *get_keyval(char **pos)
 	} else {
 		kvlen = (endpos - *pos);
 	}
+
 	nkeyval = calloc(1, sizeof(struct keyval) + kvlen + 1);
+	if (nkeyval == NULL) {
+		/* allocation failed, cannot proceed */
+		return NULL;
+	}
 
 	memcpy(nkeyval + 1, *pos, kvlen);
 
@@ -311,11 +322,34 @@ void output_color(FILE *outputf, struct keyval *parseid, struct keyval_list *kvl
 		parseid->val);
 }
 
+void output_calc(FILE *outputf, struct keyval *parseid, struct keyval_list *kvlist)
+{
+	struct keyval *ckv = kvlist->item[0];
+	const char *kind;
+
+	if (strcmp(ckv->key, "NUMBER") == 0)
+		kind = "UNIT_CALC_NUMBER";
+	else if (strcmp(ckv->key, "ANY") == 0)
+		kind = "UNIT_CALC_ANY";
+	else
+		kind = ckv->key;
+
+	fprintf(outputf,
+		"if ((token->type == CSS_TOKEN_FUNCTION) && "
+		"(lwc_string_caseless_isequal(token->idata, c->strings[CALC], &match) == lwc_error_ok && match))"
+		" {\n"
+		"\t\terror = css__parse_calc(c, vector, ctx, result, buildOPV(%s, 0, %s), %s);\n"
+		"\t} else ",
+		parseid->val,
+		ckv->val,
+		kind
+	);
+}
+
 void output_length_unit(FILE *outputf, struct keyval *parseid, struct keyval_list *kvlist)
 {
 	struct keyval *ckv = kvlist->item[0];
 	int ident_count;
-
 
 	fprintf(outputf,
 		"{\n"
@@ -515,15 +549,17 @@ int main(int argc, char **argv)
 	bool only_ident = true; /* if the only token type is ident */
 	bool is_generic = false;
 
-	struct keyval_list base;
-	struct keyval_list IDENT;
-	struct keyval_list IDENT_LIST;
-	struct keyval_list LENGTH_UNIT;
-	struct keyval_list URI;
-	struct keyval_list WRAP;
-	struct keyval_list NUMBER;
-	struct keyval_list COLOR;
+	struct keyval_list base = {0};
+	struct keyval_list IDENT = {0};
+	struct keyval_list IDENT_LIST = {0};
+	struct keyval_list LENGTH_UNIT = {0};
+	struct keyval_list URI = {0};
+	struct keyval_list WRAP = {0};
+	struct keyval_list NUMBER = {0};
+	struct keyval_list COLOR = {0};
+	struct keyval_list CALC = {0};
 
+	int ret = 0;
 
 	if (argc < 2) {
 		fprintf(stderr,"Usage: %s [-o <filename>] <descriptor>\n", argv[0]);
@@ -545,38 +581,36 @@ int main(int argc, char **argv)
 		outputf = stdout;
 		descriptor = strdup(argv[1]);
 	}
+	if (!descriptor) {
+		if (outputf != stdout) fclose(outputf);
+		return 2;
+	}
 	curpos = descriptor;
-
-	base.count = 0;
-	IDENT.count = 0;
-	URI.count = 0;
-	WRAP.count = 0;
-	NUMBER.count = 0;
-	COLOR.count = 0;
-	LENGTH_UNIT.count = 0;
-	IDENT_LIST.count = 0;
 
 	curlist = &base;
 
 	while (*curpos != 0) {
+		bool rkv_needs_free = true;
 		rkv = get_keyval(&curpos);
 		if (rkv == NULL) {
 			fprintf(stderr,"Token error at offset %ld\n",
 					(long)(curpos - descriptor));
-			fclose(outputf);
-			return 2;
+			ret = 2;
+			goto cleanup;
 		}
 
 		if (strcmp(rkv->key, "WRAP") == 0) {
 			WRAP.item[WRAP.count++] = rkv;
+			rkv_needs_free = false;
 			only_ident = false;
-		} else if (strcmp(rkv->key, "NUMBER") == 0) {
+		} else if (curlist == &base && strcmp(rkv->key, "NUMBER") == 0) {
 			if (rkv->val[0] == '(') {
 				curlist = &NUMBER;
 			} else if (rkv->val[0] == ')') {
 				curlist = &base;
 			} else {
 				NUMBER.item[NUMBER.count++] = rkv;
+				rkv_needs_free = false;
 			}
 			only_ident = false;
 		} else if (strcmp(rkv->key, "IDENT") == 0) {
@@ -607,30 +641,42 @@ int main(int argc, char **argv)
 			}
 			only_ident = false;
 			do_token_check = false;
+		} else if (strcmp(rkv->key, "CALC") == 0) {
+			if (rkv->val[0] == '(') {
+				curlist = &CALC;
+			} else if (rkv->val[0] == ')') {
+				curlist = &base;
+			}
+			only_ident = false;
+			do_token_check = false;
 		} else if (strcmp(rkv->key, "COLOR") == 0) {
 			COLOR.item[COLOR.count++] = rkv;
+			rkv_needs_free = false;
 			do_token_check = false;
 			only_ident = false;
 		} else if (strcmp(rkv->key, "URI") == 0) {
 			URI.item[URI.count++] = rkv;
+			rkv_needs_free = false;
 			only_ident = false;
 		} else if (strcmp(rkv->key, "GENERIC") == 0) {
 			is_generic = true;
 		} else {
 			/* just append to current list */
 			curlist->item[curlist->count++] = rkv;
+			rkv_needs_free = false;
 		}
+		if (rkv_needs_free)
+			free(rkv);
 	}
 
 	if (base.count != 1) {
-		fprintf(stderr,"Incorrect base element count (got %d expected 1)\n", base.count);
-		fclose(outputf);
-		return 3;
+		fprintf(stderr, "Incorrect base element count (got %d expected 1)\n", base.count);
+		ret = 3;
+		goto cleanup;
 	}
 
-
 	/* header */
-output_header(outputf, descriptor, base.item[0], is_generic);
+	output_header(outputf, descriptor, base.item[0], is_generic);
 
 	if (WRAP.count > 0) {
 		output_wrap(outputf, base.item[0], &WRAP);
@@ -643,6 +689,10 @@ output_header(outputf, descriptor, base.item[0], is_generic);
 
 		if (URI.count > 0)
 			output_uri(outputf, base.item[0], &URI);
+
+		if (CALC.count > 0) {
+			output_calc(outputf, base.item[0], &CALC);
+		}
 
 		if (NUMBER.count > 0)
 			output_number(outputf, base.item[0], &NUMBER);
@@ -659,10 +709,28 @@ output_header(outputf, descriptor, base.item[0], is_generic);
 		}
 
 		output_footer(outputf);
-
 	}
 
-	fclose(outputf);
+cleanup:
+	/* Clean up allocated keyvals */
+	for (int i = 0; i < base.count; i++) {
+		free(base.item[i]);
+	}
+	for (int i = 0; i < IDENT.count; i++) {
+		if (IDENT.item[i] != &ident_inherit && IDENT.item[i] != &ident_initial &&
+		    IDENT.item[i] != &ident_revert && IDENT.item[i] != &ident_unset) {
+			free(IDENT.item[i]);
+		}
+	}
+	for (int i = 0; i < URI.count; i++) free(URI.item[i]);
+	for (int i = 0; i < WRAP.count; i++) free(WRAP.item[i]);
+	for (int i = 0; i < NUMBER.count; i++) free(NUMBER.item[i]);
+	for (int i = 0; i < COLOR.count; i++) free(COLOR.item[i]);
+	for (int i = 0; i < LENGTH_UNIT.count; i++) free(LENGTH_UNIT.item[i]);
+	for (int i = 0; i < IDENT_LIST.count; i++) free(IDENT_LIST.item[i]);
+	for (int i = 0; i < CALC.count; i++) free(CALC.item[i]);
+	free(descriptor);
+	if (outputf != stdout) fclose(outputf);
 
-	return 0;
+	return ret;
 }

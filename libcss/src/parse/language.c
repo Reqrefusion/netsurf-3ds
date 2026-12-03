@@ -169,8 +169,7 @@ css_error css__language_destroy(css_language *language)
 	if (language == NULL)
 		return CSS_BADPARM;
 
-	if (language->default_namespace != NULL)
-		lwc_string_unref(language->default_namespace);
+	lwc_string_unref(language->default_namespace);
 
 	if (language->namespaces != NULL) {
 		for (i = 0; i < language->num_namespaces; i++) {
@@ -762,9 +761,6 @@ css_error handleEndBlockContent(css_language *c, const parserutils_vector *vecto
 	 * tokens we have left
 	 */
 	ret = handleBlockContent(c, vector);
-	if (ret != CSS_OK) {
-		return ret;
-	}
 
 	/* Our goal here is to ensure that the language parse stack is in the
 	 * right state.  We've encountered the end of a BlockContent such as
@@ -783,7 +779,7 @@ css_error handleEndBlockContent(css_language *c, const parserutils_vector *vecto
 		entry = parserutils_stack_get_current(c->context);
 	}
 
-	return CSS_OK;
+	return ret;
 }
 
 css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
@@ -858,8 +854,7 @@ css_error addNamespace(css_language *c, lwc_string *prefix, lwc_string *uri)
 {
 	if (prefix == NULL) {
 		/* Replace default namespace */
-		if (c->default_namespace != NULL)
-			lwc_string_unref(c->default_namespace);
+		lwc_string_unref(c->default_namespace);
 
 		/* Special case: if new namespace uri is "", use NULL */
 		if (lwc_string_length(uri) == 0)
@@ -895,8 +890,7 @@ css_error addNamespace(css_language *c, lwc_string *prefix, lwc_string *uri)
 		}
 
 		/* Replace namespace URI */
-		if (c->namespaces[idx].uri != NULL)
-			lwc_string_unref(c->namespaces[idx].uri);
+		lwc_string_unref(c->namespaces[idx].uri);
 
 		/* Special case: if new namespace uri is "", use NULL */
 		if (lwc_string_length(uri) == 0)
@@ -1194,7 +1188,7 @@ css_error parseNth(css_language *c,
 					data[consumed] != 'N'))
 				return CSS_INVALID;
 
-			if (len - (++consumed) > 0) {
+			if (++consumed < len) {
 				if (data[consumed] != '-')
 					return CSS_INVALID;
 
@@ -1202,7 +1196,7 @@ css_error parseNth(css_language *c,
 				sign = -1;
 				had_sign = true;
 
-				if (len - (++consumed) > 0) {
+				if (++consumed < len) {
 					size_t bstart;
 
 					/* Reject additional sign */
@@ -1737,7 +1731,6 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 	error = parseSimpleSelector(c, vector, ctx, &selector);
 	if (error != CSS_OK)
 		return error;
-	*result = selector;
 
 	while ((token = parserutils_vector_peek(vector, *ctx)) != NULL &&
 			tokenIsChar(token, ',') == false) {
@@ -1745,8 +1738,10 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 		css_selector *other = NULL;
 
 		error = parseCombinator(c, vector, ctx, &comb);
-		if (error != CSS_OK)
+		if (error != CSS_OK) {
+			css__stylesheet_selector_destroy(c->sheet, selector);
 			return error;
+		}
 
 		/* In the case of "html , body { ... }", the whitespace after
 		 * "html" and "body" will be considered an ancestor combinator.
@@ -1761,20 +1756,23 @@ css_error parseSelector(css_language *c, const parserutils_vector *vector,
 			continue;
 
 		error = parseSimpleSelector(c, vector, ctx, &other);
-		if (error != CSS_OK)
-			return error;
-
-		*result = other;
-
-		error = css__stylesheet_selector_combine(c->sheet,
-				comb, selector, other);
 		if (error != CSS_OK) {
 			css__stylesheet_selector_destroy(c->sheet, selector);
 			return error;
 		}
 
+		error = css__stylesheet_selector_combine(c->sheet,
+				comb, selector, other);
+		if (error != CSS_OK) {
+			css__stylesheet_selector_destroy(c->sheet, selector);
+			css__stylesheet_selector_destroy(c->sheet, other);
+			return error;
+		}
+
 		selector = other;
 	}
+
+	*result = selector;
 
 	return CSS_OK;
 }

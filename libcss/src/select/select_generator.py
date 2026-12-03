@@ -76,10 +76,13 @@ class Text:
             pre_formatted: just add text without preprocessing.
         """
         if not text:
-            self._lines.append('{}{}{}'.format(
-                '\t' * self._indent,
-                ' * ' if self._comment else '',
-                '\t' * (9 - self._indent) + '\\' if self._esc_nl else ''))
+            if not self._comment:
+                self._lines.append('')
+            else:
+                self._lines.append('{}{}{}'.format(
+                    '\t' * self._indent,
+                    ' * ' if self._comment else '',
+                    '\t' * (9 - self._indent) + '\\' if self._esc_nl else ''))
             return
 
         if isinstance(text, list):
@@ -167,6 +170,7 @@ class CSSValue:
         self.size = size #  `None` means sizeof(ptr)
         self.defaults = defaults
         self.suffix = ''
+        self.calc = False
         self.bits = None if bits_size is None else {
             'name': bits_name,
             'type': bits_type,
@@ -223,6 +227,13 @@ class CSSProperty:
 
     def make_values(self, vals):
         """Make list of values for this property."""
+        self.has_calc = False
+
+        if vals is not None and any(len(val) > 2 and val[2] == 'calc' for val in vals):
+            self.has_calc = True
+
+        print(f"name: {self.name}, {vals}, has calc: {self.has_calc}")
+
         if vals is None:
             return []
         elif type(vals) is str:
@@ -233,8 +244,10 @@ class CSSProperty:
                 for x in values:
                     if x[0] == v[0]:
                         value = CSSValue(*x)
-                        if len(v) == 2:
+                        if len(v) > 1 and v[1] != None:
                             value.defaults = v[1]
+                        if len(v) > 2 and v[2] == 'calc':
+                            value.calc = True
                         if len(vals) > 1:
                             value.suffix = '_' + string.ascii_lowercase[i]
                         val_list.append(value)
@@ -322,13 +335,14 @@ class CSSProperty:
         """
         vals = []
         for v in self.values:
+            or_calc = '_or_calc' if v.calc else ''
             star = '*' if pointer else ''
             vt, vn = shift_star(v.type, v.name)
             vn = star + vn + v.suffix
             if pointer:
                 if v.name == 'counter_arr' or v.name == 'content_item':
                     vt = 'const ' + vt
-            vals.append((vt, vn))
+            vals.append((vt + or_calc, vn))
             if v.bits is not None:
                 bt = v.bits['type']
                 bn = star + v.bits['name'] + v.suffix
@@ -493,6 +507,7 @@ class CSSGroup:
         t.append('struct css_computed_style *next;')
         t.append('uint32_t count;')
         t.append('uint32_t bin;')
+        t.append('css_calculator *calc;')
         t.indent(-1)
         t.append('};')
 
@@ -521,6 +536,25 @@ class CSSGroup:
                 p.name, params))
             t.append('{')
             t.indent(1)
+
+            # Ensure any existing calc() values are freed
+            if p.has_calc:
+                t.append('uint32_t orig_bits = (style->i.bits[{name}_INDEX] & {name}_MASK) >> {name}_SHIFT;'.format(name=p.name.upper()))
+                t.append()
+
+                type_mask, shift_list, bits_comment = p.get_bits()
+                t.append(bits_comment)
+                t.append('if ((orig_bits & {}) == {}) {{'.format(type_mask, p.condition))
+                t.indent(1)
+                for i, v in enumerate(list(reversed(shift_list))):
+                    t.append('if ((orig_bits & 0x{:x}) >> {} == CSS_UNIT_CALC) {{'.format(v[2], v[1]))
+                    t.indent(1)
+                    t.append('lwc_string_unref(style->i.{}.calc);'.format(p.name))
+                    t.indent(-1)
+                    t.append('}')
+                t.indent(-1)
+                t.append('}')
+                t.append()
 
             t.append('uint32_t *bits = &style->i.bits[{}_INDEX];'.format(p.name.upper()))
             t.append()
@@ -557,10 +591,7 @@ class CSSGroup:
                     t.indent(-1)
                     t.append('}')
                     t.append()
-                    t.append('if ({} != NULL)'.format(old_n))
-                    t.indent(1)
                     t.append('lwc_string_unref({});'.format(old_n))
-                    t.indent(-1)
 
                 elif v.name == 'string_arr' or v.name == 'counter_arr':
                     iter_var = 's' if v.name == 'string_arr' else 'c'
@@ -597,8 +628,17 @@ class CSSGroup:
                     t.append('}')
 
                 elif not v.is_ptr:
-                    t.append('style->i.{} = {};'.format(
-                        p.name + v.suffix, v.name + v.suffix))
+                    if p.has_calc:
+                        t.append('if (unit == CSS_UNIT_CALC) {')
+                        t.append('\tstyle->i.{}.calc = lwc_string_ref({}.calc);'.format(
+                                 p.name + v.suffix, v.name + v.suffix))
+                        t.append('} else {')
+                        t.append('\tstyle->i.{}.value = {}.value;'.format(
+                                 p.name + v.suffix, v.name + v.suffix))
+                        t.append('}')
+                    else:
+                        t.append('style->i.{} = {};'.format(
+                            p.name + v.suffix, v.name + v.suffix))
 
                 else:
                     raise ValueError('Cannot handle value ' + v.name +'!')
@@ -611,17 +651,17 @@ class CSSGroup:
 
         return t.to_string()
 
-    def print_propget(self, t, p, only_bits=False):
-        vals = [] if only_bits else p.get_param_values(pointer=True)
+    def print_propget(self, t, p):
+        vals = p.get_param_values(pointer=True)
         params = ', '.join([ 'css_computed_style *style' ]
                            + [ ' '.join(x) for x in vals ])
 
-        underscore_bits = '_bits' if only_bits else ''
-        t.append('static inline uint8_t get_{}{}(const {})'.format(
-            p.name, underscore_bits, params))
+        t.append('static inline uint8_t get_{}(const {})'.format(
+            p.name, params))
         t.append('{')
         t.indent(1)
 
+        t.append('uint8_t type;')
         t.append('uint32_t bits = style->i.bits[{}_INDEX];'.format(
             p.name.upper()))
         t.append('bits &= {}_MASK;'.format(p.name.upper()))
@@ -630,30 +670,30 @@ class CSSGroup:
 
         type_mask, shift_list, bits_comment = p.get_bits()
         t.append(bits_comment)
+        t.append('type = bits & {};'.format(type_mask))
 
-        if only_bits == False:
-            if p.condition:
-                t.append('if ((bits & {}) == {}) {{'.format(
-                    type_mask, p.condition))
-                t.indent(1)
+        if p.condition:
+            t.append('if (type == {}) {{'.format(p.condition))
+            t.indent(1)
 
-            for v in p.values:
-                i_dot = '' if v.is_ptr and v.name != 'string' else 'i.'
-                t.append('*{} = style->{}{};'.format(
-                    v.name + v.suffix, i_dot, p.name + v.suffix))
-            for i, v in enumerate(list(reversed(shift_list))):
-                if i == 0:
-                    t.append('*{} = bits >> {};'.format(v[0], v[1]))
-                else:
-                    t.append('*{} = (bits & 0x{:x}) >> {};'.format(
-                        v[0], v[2], v[1]).lower())
+        for v in p.values:
+            print(f"name: {p.name}, has_calc: {p.has_calc}, v.name: {v.name}")
+            i_dot = '' if v.is_ptr and v.name != 'string' else 'i.'
+            t.append('*{} = style->{}{};'.format(
+                v.name + v.suffix, i_dot, p.name + v.suffix))
+        for i, v in enumerate(list(reversed(shift_list))):
+            if i == 0:
+                t.append('*{} = bits >> {};'.format(v[0], v[1]))
+            else:
+                t.append('*{} = (bits & 0x{:x}) >> {};'.format(
+                    v[0], v[2], v[1]).lower())
 
-            if p.condition:
-                t.indent(-1)
-                t.append('}')
-            t.append()
+        if p.condition:
+            t.indent(-1)
+            t.append('}')
+        t.append()
 
-        t.append('return (bits & {});'.format(type_mask))
+        t.append('return type;')
 
         t.indent(-1)
         t.append('}')
@@ -668,14 +708,27 @@ class CSSGroup:
             t.append()
             t.append(defines)
 
-            self.print_propget(t, p, True)
-
             if p.name in overrides['get']:
                 t.append(overrides['get'][p.name], pre_formatted=True)
             else:
                 self.print_propget(t, p)
 
             t.append(undefs)
+
+        return t.to_string()
+
+    def print_destroy(self, t, p):
+        if p.has_calc:
+            t.append("set_{}(style, 0, (css_fixed_or_calc){{ .value = 0 }}, CSS_UNIT_PX);".format(p.name))
+        else:
+            t.append("/* set_{}(style, 0, 0, CSS_UNIT_PX); */".format(p.name))
+
+    def make_destroy_inc(self):
+        """Output this group's destructors for the destroy.h file."""
+        t = Text()
+
+        for p in sorted(self.props, key=(lambda x: x.name)):
+            self.print_destroy(t, p)
 
         return t.to_string()
 
@@ -690,9 +743,12 @@ class CSSGroup:
         r = []
         for p in sorted(self.props, key=(lambda x: x.name)):
             if bool(p.comments) == for_commented:
+                if (p.values == None or len(p.values) == 0):
+                    continue
                 for v in p.values:
+                    or_calc = '_or_calc' if v.calc else ''
                     v_type, v_name = shift_star(v.type, p.name)
-                    r.append('{} {}{};'.format(v_type, v_name, v.suffix))
+                    r.append('{} {}{};'.format(v_type + or_calc, v_name, v.suffix))
         return r
 
     def make_text(self, filename):
@@ -703,6 +759,8 @@ class CSSGroup:
             return self.make_propset_h()
         elif filename == 'propget.h':
             return self.make_propget_h()
+        elif filename == 'destroy.inc':
+            return self.make_destroy_inc()
         else:
             raise ValueError()
 

@@ -119,7 +119,10 @@ fb_local_history_draw(struct fb_corewindow *fb_cw, struct rect *r)
 	/* technically degenerate container of */
 	lhw = (struct fb_local_history_window *)fb_cw;
 
-	local_history_redraw(lhw->session, 0, 0, r, &ctx);
+	local_history_redraw(lhw->session,
+			     fbtk_get_absx(fb_cw->drawable) - fb_cw->scrollx,
+			     fbtk_get_absy(fb_cw->drawable) - fb_cw->scrolly,
+			     r, &ctx);
 
 	return NSERROR_OK;
 }
@@ -160,8 +163,7 @@ fb_local_history_init(fbtk_widget_t *parent,
 		return res;
 	}
 
-	res = local_history_init(ncwin->core.cb_table,
-				 (struct core_window *)ncwin,
+	res = local_history_init((struct core_window *)ncwin,
 				 bw,
 				 &ncwin->session);
 	if (res != NSERROR_OK) {

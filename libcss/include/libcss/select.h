@@ -202,6 +202,12 @@ css_error css_libcss_node_data_handler(css_select_handler *handler,
 css_error css_select_ctx_create(css_select_ctx **result);
 css_error css_select_ctx_destroy(css_select_ctx *ctx);
 
+/** Evaluate a media query using the same parser and matcher as @media.
+ * A NULL selection context is allowed for a document still being parsed.
+ */
+css_error css_select_ctx_match_media(css_select_ctx *ctx, const char *query,
+		const css_unit_ctx *unit_ctx, const css_media *media, bool *matches);
+
 css_error css_select_ctx_append_sheet(css_select_ctx *ctx,
 		const css_stylesheet *sheet,
 		css_origin origin, const char *media);

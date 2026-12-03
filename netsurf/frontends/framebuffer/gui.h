@@ -149,9 +149,9 @@ struct gui_window {
 	int last_tap_y;
 	bool stylus_down;
 	bool text_wrap;
-	bool mobile_versions;
 	float page_default_scale;
 	int layout_width;
+	struct hlcache_handle *layout_content;
 	uint64_t start_globe_started;
 	unsigned int start_globe_phase;
 	bool start_globe_animating;

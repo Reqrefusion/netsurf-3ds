@@ -3,6 +3,7 @@
 #
 # Copyright 2007 Daniel Silverstone <dsilvers@netsurf-browser.org>
 # Copyright 2008 Rob Kendrick <rjek@netsurf-browser.org>
+# Copyright 2024 Vincent Sanders <vince@netsurf-browser.org>
 #
 # Trivially, invoke as:
 #   make
@@ -39,13 +40,6 @@ MESSAGES_LANGUAGES=de en fr it nl zh_CN
 # The target directory for the split messages
 MESSAGES_TARGET=resources
 
-# Defaults for tools
-PERL=perl
-MKDIR=mkdir
-TOUCH=touch
-STRIP?=strip
-INSTALL?=install
-
 # build verbosity
 ifeq ($(V),1)
   Q:=
@@ -54,40 +48,14 @@ else
 endif
 VQ=@
 
-# Host compiler used to build the tools which run during the build.
-# This must not be the 3DS cross compiler.
-BUILD_CC ?= cc
-ifneq ($(BUILD_CC),)
-  BUILD_CC := $(shell cygpath -u "$(BUILD_CC)" 2>/dev/null || echo "$(BUILD_CC)")
-endif
-HOST_PKG_CONFIG ?= pkg-config
-
 MAKEROM := makerom
-
-# Host compiler flags for build-time tools.
-BUILD_CFLAGS = -g -W -Wall -Wundef -Wpointer-arith -Wcast-align \
-	-Wwrite-strings -Wmissing-declarations -Wuninitialized \
-	-Wno-unused-parameter -O2
 BUILD_LDFLAGS ?=
+
 # compute HOST, TARGET and SUBTARGET
 include frontends/Makefile.hts
 
-# target specific tool overrides
-include frontends/$(TARGET)/Makefile.tools
-
-# compiler versioning to adjust warning flags
-CC_VERSION := $(shell $(CC) -dumpfullversion -dumpversion)
-CC_MAJOR := $(word 1,$(subst ., ,$(CC_VERSION)))
-CC_MINOR := $(word 2,$(subst ., ,$(CC_VERSION)))
-define cc_ver_ge
-$(shell expr $(CC_MAJOR) \> $(1) \| \( $(CC_MAJOR) = $(1) \& $(CC_MINOR) \>= $(2) \) )
-endef
-
-# CCACHE
-# ifeq ($(origin CCACHE),undefined)
-#   CCACHE=$(word 1,$(shell ccache -V 2>/dev/null))
-# endif
-# CC := $(CCACHE) $(CC)
+# tools used in builds
+include Makefile.tools
 
 # Target paths
 OBJROOT = build/$(HOST)-$(TARGET)$(SUBTARGET)
@@ -105,6 +73,11 @@ include Makefile.macros
 # General flag setup
 # ----------------------------------------------------------------------------
 
+# host compiler flags
+BUILD_CFLAGS = -g -W -Wall -Wundef -Wpointer-arith -Wcast-align \
+	-Wwrite-strings -Wmissing-declarations -Wuninitialized \
+	-Wno-unused-parameter -O2
+
 # Set up the warning flags here so that they can be overridden in the
 #   Makefile.config
 COMMON_WARNFLAGS = -W -Wall -Wundef -Wpointer-arith -Wcast-align \
@@ -119,13 +92,18 @@ ifeq ($(call cc_ver_ge,4,6),1)
   COMMON_WARNFLAGS += -Wno-unused-but-set-variable
 endif
 
-# Implicit fallthrough warnings suppressed by comment
-ifeq ($(call cc_ver_ge,7,1),1)
-  COMMON_WARNFLAGS += -Wimplicit-fallthrough=3
+ifeq ($(TOOLCHAIN),gcc)
+  # Implicit fallthrough warnings
+  ifeq ($(call cc_ver_ge,7,1),1)
+    COMMON_WARNFLAGS += -Wimplicit-fallthrough=5
+  endif
+else
+  # non gcc has different warning syntax
+  COMMON_WARNFLAGS += -Wimplicit-fallthrough
 endif
 
-# deal with chaging warning flags for different platforms
-ifeq ($(HOST),OpenBSD)
+# deal with changing warning flags for different platforms
+ifeq ($(HOST),openbsd)
   # OpenBSD headers are not compatible with redundant declaration warning
   COMMON_WARNFLAGS += -Wno-redundant-decls
 else
@@ -506,13 +484,13 @@ docs: docs/Doxyfile
 
 # split fat messages into properties files suitable for uploading to transifex
 messages-split-tfx:
-	for splitlang in $(FAT_LANGUAGES);do perl ./utils/split-messages.pl -l $${splitlang} -f transifex -p any -o Messages.any.$${splitlang}.tfx resources/FatMessages;done
+	for splitlang in $(FAT_LANGUAGES);do $(PERL) ./utils/split-messages.pl -l $${splitlang} -f transifex -p any -o Messages.any.$${splitlang}.tfx resources/FatMessages;done
 
 # download property files from transifex
 messages-fetch-tfx:
-	for splitlang in $(FAT_LANGUAGES);do $(RM) Messages.any.$${splitlang}.tfx ; perl ./utils/fetch-transifex.pl -w insecure -l $${splitlang} -o Messages.any.$${splitlang}.tfx ;done
+	for splitlang in $(FAT_LANGUAGES);do $(RM) Messages.any.$${splitlang}.tfx ; $(PERL) ./utils/fetch-transifex.pl -w insecure -l $${splitlang} -o Messages.any.$${splitlang}.tfx ;done
 
 # merge property files into fat messages
 messages-import-tfx: messages-fetch-tfx
-	for tfxlang in $(FAT_LANGUAGES);do perl ./utils/import-messages.pl -l $${tfxlang} -p any -f transifex -o resources/FatMessages -i resources/FatMessages -I Messages.any.$${tfxlang}.tfx ; $(RM) Messages.any.$${tfxlang}.tfx; done
+	for tfxlang in $(FAT_LANGUAGES);do $(PERL) ./utils/import-messages.pl -l $${tfxlang} -p any -f transifex -o resources/FatMessages -i resources/FatMessages -I Messages.any.$${tfxlang}.tfx ; $(RM) Messages.any.$${tfxlang}.tfx; done
 

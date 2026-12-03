@@ -71,9 +71,13 @@
 #include "content/handlers/html/box.h"
 #include "content/handlers/html/html_save.h"
 #include "framebuffer/local_history.h"
+#include "framebuffer/corewindow.h"
 #include "3ds.h"
 #ifdef __3DS__
 #include "content/hlcache.h"
+#ifdef WITH_FS_BACKING_STORE
+#include "content/backing_store.h"
+#endif
 #include "content/urldb.h"
 #include "utils/corestrings.h"
 #include "utils/utf8.h"
@@ -131,6 +135,7 @@
 #define FB_HISTORY_LIMIT          128
 #define FB_HISTORY_FILE           "sdmc:/.netsurf/URLs"
 #define FB_JAVASCRIPT_FILE        "sdmc:/.netsurf/javascript"
+#define FB_HTTP_CACHE_DIR         "sdmc:/.netsurf/http-cache"
 #define FB_3DS_MAX_TABS          12
 #define FB_ACTION_HEIGHT          174
 #define FB_ACTION_ADDRESS_HEIGHT   42
@@ -215,7 +220,6 @@ static void fb_bookmark_edit_show(struct gui_window *gw, bool show);
 static void fb_history_show(struct gui_window *gw);
 static void fb_history_hide(void *pw);
 static void fb_3ds_apply_text_wrap(struct gui_window *gw);
-static int fb_3ds_layout_width(struct gui_window *gw);
 static void fb_3ds_zoom(struct gui_window *gw, int direction);
 static float fb_3ds_fit_scale(struct gui_window *gw);
 static void fb_3ds_update_zoom_buttons(struct gui_window *gw);
@@ -1100,9 +1104,51 @@ process_cmdline(int argc, char** argv)
 static nserror set_defaults(struct nsoption_s *defaults)
 {
 #ifdef __3DS__
+	bool is_new_3ds = false;
+
 	/* Use the standard 16 CSS px default for 320 px mobile pages. */
 	nsoption_set_int(font_size, 120);
+
+	/* Keep disk cache entries within the same budget as on Wii. */
+	nsoption_set_uint(disc_cache_size, 16 * 1024 * 1024);
+
+	/* Use the Wii port's cache and fetch budgets on the older hardware. */
+	if (R_FAILED(APT_CheckNew3DS(&is_new_3ds)) || !is_new_3ds) {
+		nsoption_set_uint(memory_cache_size, 6 * 1024 * 1024);
+		nsoption_set_int(fb_font_cachesize, 512);
+		nsoption_set_uint(max_fetchers, 4);
+		nsoption_set_uint(max_fetchers_per_host, 2);
+		nsoption_set_int(max_cached_fetch_handles, 1);
+	}
 #endif
+
+	int idx;
+	static const struct {
+		enum nsoption_e nsc;
+		colour c;
+	} sys_colour_defaults[]= {
+		{ NSOPTION_sys_colour_AccentColor, 0x00666666},
+		{ NSOPTION_sys_colour_AccentColorText, 0x00ffffff},
+		{ NSOPTION_sys_colour_ActiveText, 0x000000ee},
+		{ NSOPTION_sys_colour_ButtonBorder, 0x00aaaaaa},
+		{ NSOPTION_sys_colour_ButtonFace, 0x00dddddd},
+		{ NSOPTION_sys_colour_ButtonText, 0x00000000},
+		{ NSOPTION_sys_colour_Canvas, 0x00aaaaaa},
+		{ NSOPTION_sys_colour_CanvasText, 0x00000000},
+		{ NSOPTION_sys_colour_Field, 0x00f1f1f1},
+		{ NSOPTION_sys_colour_FieldText, 0x00000000},
+		{ NSOPTION_sys_colour_GrayText, 0x00777777},
+		{ NSOPTION_sys_colour_Highlight, 0x00ee0000},
+		{ NSOPTION_sys_colour_HighlightText, 0x00000000},
+		{ NSOPTION_sys_colour_LinkText, 0x00ee0000},
+		{ NSOPTION_sys_colour_Mark, 0x0000ffff},
+		{ NSOPTION_sys_colour_MarkText, 0x00000000},
+		{ NSOPTION_sys_colour_SelectedItem, 0x00e48435},
+		{ NSOPTION_sys_colour_SelectedItemText, 0x00ffffff},
+		{ NSOPTION_sys_colour_VisitedText, 0x008b1a55},
+		{ NSOPTION_LISTEND, 0},
+	};
+
 	/* Set defaults for absent option strings */
 	nsoption_setnull_charp(cookie_file, strdup("~/.netsurf/Cookies"));
 	nsoption_setnull_charp(cookie_jar, strdup("~/.netsurf/Cookies"));
@@ -1114,35 +1160,9 @@ static nserror set_defaults(struct nsoption_s *defaults)
 	}
 
 	/* set system colours for framebuffer ui */
-	nsoption_set_colour(sys_colour_ActiveBorder, 0x00000000);
-	nsoption_set_colour(sys_colour_ActiveCaption, 0x00ddddcc);
-	nsoption_set_colour(sys_colour_AppWorkspace, 0x00eeeeee);
-	nsoption_set_colour(sys_colour_Background, 0x00aa0000);
-	nsoption_set_colour(sys_colour_ButtonFace, 0x00dddddd);
-	nsoption_set_colour(sys_colour_ButtonHighlight, 0x00cccccc);
-	nsoption_set_colour(sys_colour_ButtonShadow, 0x00bbbbbb);
-	nsoption_set_colour(sys_colour_ButtonText, 0x00000000);
-	nsoption_set_colour(sys_colour_CaptionText, 0x00000000);
-	nsoption_set_colour(sys_colour_GrayText, 0x00777777);
-	nsoption_set_colour(sys_colour_Highlight, 0x00ee0000);
-	nsoption_set_colour(sys_colour_HighlightText, 0x00000000);
-	nsoption_set_colour(sys_colour_InactiveBorder, 0x00000000);
-	nsoption_set_colour(sys_colour_InactiveCaption, 0x00ffffff);
-	nsoption_set_colour(sys_colour_InactiveCaptionText, 0x00cccccc);
-	nsoption_set_colour(sys_colour_InfoBackground, 0x00aaaaaa);
-	nsoption_set_colour(sys_colour_InfoText, 0x00000000);
-	nsoption_set_colour(sys_colour_Menu, 0x00aaaaaa);
-	nsoption_set_colour(sys_colour_MenuText, 0x00000000);
-	nsoption_set_colour(sys_colour_Scrollbar, 0x00aaaaaa);
-	nsoption_set_colour(sys_colour_ThreeDDarkShadow, 0x00555555);
-	nsoption_set_colour(sys_colour_ThreeDFace, 0x00dddddd);
-	nsoption_set_colour(sys_colour_ThreeDHighlight, 0x00aaaaaa);
-	nsoption_set_colour(sys_colour_ThreeDLightShadow, 0x00999999);
-	nsoption_set_colour(sys_colour_ThreeDShadow, 0x00777777);
-	nsoption_set_colour(sys_colour_Window, 0x00aaaaaa);
-	nsoption_set_colour(sys_colour_WindowFrame, 0x00000000);
-	nsoption_set_colour(sys_colour_WindowText, 0x00000000);
-
+	for (idx=0; sys_colour_defaults[idx].nsc != NSOPTION_LISTEND; idx++) {
+		defaults[sys_colour_defaults[idx].nsc].value.c = sys_colour_defaults[idx].c;
+	}
 	return NSERROR_OK;
 }
 
@@ -2018,7 +2038,7 @@ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				break;
 			}
 			/* Z or Y pressed but not undo or redo; */
-			/* Fall through */
+			fallthrough;
 
 		default:
 			ucs4 = fbtk_keycode_to_ucs4(cbi->event->value.keycode,
@@ -4564,14 +4584,15 @@ fb_settings_mobile_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	(void)widget;
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	gw->mobile_versions = !gw->mobile_versions;
-	if (gw->menu_mobile_label != NULL)
-		fbtk_set_text(gw->menu_mobile_label,
-				gw->mobile_versions ? "Mobile versions: On" :
-				"Mobile versions: Off");
-	if (gw->menu_mobile_toggle != NULL)
-		fbtk_request_redraw(gw->menu_mobile_toggle);
-	user_agent_set_mobile(gw->mobile_versions);
+	user_agent_set_mobile(!user_agent_is_mobile());
+	for (struct gui_window *tab = window_list; tab != NULL; tab = tab->next) {
+		if (tab->menu_mobile_label != NULL)
+			fbtk_set_text(tab->menu_mobile_label,
+					user_agent_is_mobile() ? "Mobile versions: On" :
+					"Mobile versions: Off");
+		if (tab->menu_mobile_toggle != NULL)
+			fbtk_request_redraw(tab->menu_mobile_toggle);
+	}
 	browser_window_reload(gw->bw, true);
 	return 1;
 }
@@ -5905,7 +5926,7 @@ fb_3ds_menu_toggle_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	fbtk_get_bbox(widget, &bounds);
 	on = (widget == gw->menu_wrap_toggle) ? gw->text_wrap :
-			gw->mobile_versions;
+			user_agent_is_mobile();
 	nsfb_claim(surface, &bounds);
 	nsfb_plot_rectangle_fill(surface, &bounds, FB_3DS_MENU_BG);
 	pill = (nsfb_bbox_t) { bounds.x0, bounds.y0 + 3,
@@ -6010,7 +6031,7 @@ create_3ds_menu(struct gui_window *gw)
 			FB_ACTION_ADDRESS_WIDTH - 72, 18, FB_3DS_MENU_BG,
 			FB_3DS_MENU_TEXT, false);
 	fbtk_set_text(gw->menu_mobile_label,
-			gw->mobile_versions ? "Mobile versions: On" :
+			user_agent_is_mobile() ? "Mobile versions: On" :
 			"Mobile versions: Off");
 	fbtk_set_handler(gw->menu_mobile_label, FBTK_CBT_CLICK,
 			fb_settings_mobile_click, gw);
@@ -7313,42 +7334,55 @@ fb_3ds_double_tap(struct gui_window *gw, int x, int y, int doc_x, int doc_y,
 static int
 fb_3ds_parse_viewport_width(const char *value)
 {
+	const char *separators = ",; \t\r\n\f";
+	int width = 0;
+	double scale = 0;
+
 	while (*value != '\0') {
-		const char *separator = strpbrk(value, ",;");
-		const char *end = separator != NULL ? separator : value + strlen(value);
+		const char *name, *name_end, *param;
+		char *number_end;
+		double number;
 
-		while (value < end && isspace((unsigned char)*value))
+		value += strspn(value, separators);
+		name = value;
+		value += strcspn(value, ",;= \t\r\n\f");
+		name_end = value;
+		while (isspace((unsigned char)*value))
 			value++;
-		if (end - value >= 5 && strncasecmp(value, "width", 5) == 0) {
-			const char *param = value + 5;
-			char *number_end;
-			long width;
+		if (*value != '=')
+			continue;
+		value++;
+		while (isspace((unsigned char)*value))
+			value++;
+		param = value;
+		value += strcspn(value, separators);
 
-			while (param < end && isspace((unsigned char)*param))
-				param++;
-			if (param < end && *param++ == '=') {
-				while (param < end && isspace((unsigned char)*param))
-					param++;
-				if (end - param >= 12 &&
-				    strncasecmp(param, "device-width", 12) == 0 &&
-				    (param + 12 == end || isspace((unsigned char)param[12])))
-					return FB_3DS_TOUCH_WIDTH;
-				width = strtol(param, &number_end, 10);
-				if (number_end > param &&
-				    (number_end == end || isspace((unsigned char)*number_end)) &&
-				    width >= FB_3DS_TOUCH_WIDTH && width <= 2000)
-					return (int)width;
+		if (name_end - name == 5 && strncasecmp(name, "width", 5) == 0) {
+			if (value - param == 12 &&
+			    strncasecmp(param, "device-width", 12) == 0) {
+				width = FB_3DS_TOUCH_WIDTH;
+			} else {
+				number = strtod(param, &number_end);
+				if (number_end == value && number_end != param &&
+				    number >= 1 && number <= 2000)
+					width = (int)number;
 			}
+		} else if (name_end - name == 13 &&
+				strncasecmp(name, "initial-scale", 13) == 0) {
+			number = strtod(param, &number_end);
+			if (number_end == value && number_end != param &&
+			    number >= 0.16 && number <= 1)
+				scale = number;
 		}
-		value = separator != NULL ? separator + 1 : end;
 	}
-	return 0;
+	if (width == 0 && scale > 0)
+		width = (int)ceil(FB_3DS_TOUCH_WIDTH / scale);
+	return width;
 }
 
 static int
-fb_3ds_layout_width(struct gui_window *gw)
+fb_3ds_layout_width(struct gui_window *gw, struct hlcache_handle *content)
 {
-	struct hlcache_handle *content = browser_window_get_content(gw->bw);
 	dom_document *document;
 	dom_nodelist *meta = NULL;
 	dom_string *tag;
@@ -7366,16 +7400,16 @@ fb_3ds_layout_width(struct gui_window *gw)
 	    strncmp(url, "resource:", 9) == 0)
 		return FB_3DS_TOP_WIDTH;
 
+	if (!user_agent_is_mobile())
+		return FB_3DS_DESKTOP_WIDTH;
 	document = html_get_document(content);
 	if (document == NULL ||
 	    dom_string_create((const uint8_t *)"meta", 4, &tag) != DOM_NO_ERR)
-		return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH :
-				FB_3DS_DESKTOP_WIDTH;
+		return FB_3DS_TOUCH_WIDTH;
 	dom_document_get_elements_by_tag_name(document, tag, &meta);
 	dom_string_unref(tag);
 	if (meta == NULL)
-		return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH :
-				FB_3DS_DESKTOP_WIDTH;
+		return FB_3DS_TOUCH_WIDTH;
 	dom_nodelist_get_length(meta, &count);
 	for (i = 0; i < count && width == 0; i++) {
 		dom_node *node = NULL;
@@ -7399,18 +7433,20 @@ fb_3ds_layout_width(struct gui_window *gw)
 	/* Pages without a viewport declaration (Wikipedia's portal is one)
 	 * use a desktop width by default. In mobile mode lay them out at the
 	 * touch width so their text and links stay readable and tappable. */
-	return gw->mobile_versions ? FB_3DS_TOUCH_WIDTH : FB_3DS_DESKTOP_WIDTH;
+	return FB_3DS_TOUCH_WIDTH;
 }
 
 static void
 fb_3ds_refresh_layout(struct gui_window *gw, bool reset_zoom)
 {
-	int layout_width = fb_3ds_layout_width(gw);
+	struct hlcache_handle *content = browser_window_get_content(gw->bw);
+	int layout_width = fb_3ds_layout_width(gw, content);
 	int width = FB_3DS_TOP_WIDTH;
 	float base = min(1.0f, (float)FB_3DS_TOUCH_WIDTH / layout_width);
 	float previous = gw->page_default_scale;
 
 	gw->layout_width = layout_width;
+	gw->layout_content = content;
 	gw->page_default_scale = base;
 	if (fbtk_get_width(gw->browser) != width) {
 		resize_browser_widget(gw, 0, 0, width, FB_3DS_PAGE_HEIGHT);
@@ -7423,6 +7459,28 @@ fb_3ds_refresh_layout(struct gui_window *gw, bool reset_zoom)
 	fb_3ds_update_zoom_buttons(gw);
 	if (gw->page_top != NULL && gw->page_top->mapped)
 		fbtk_request_redraw(gw->page_top);
+}
+
+/* Use the incoming document for the first CSS style selection. */
+static nserror
+fb_3ds_get_content_dimensions(struct gui_window *gw,
+		struct hlcache_handle *content, int *width, int *height)
+{
+	float scale;
+
+	if (content == gw->layout_content && gw->layout_width > 0) {
+		*width = gw->layout_width;
+		scale = gw->page_default_scale;
+		if (gw->text_wrap) {
+			scale = browser_window_get_scale(gw->bw);
+			*width = (int)(FB_3DS_TOUCH_WIDTH / scale);
+		}
+	} else {
+		*width = fb_3ds_layout_width(gw, content);
+		scale = min(1.0f, (float)FB_3DS_TOUCH_WIDTH / *width);
+	}
+	*height = (int)(fbtk_get_height(gw->browser) / scale);
+	return NSERROR_OK;
 }
 
 static void
@@ -7756,7 +7814,6 @@ gui_window_create(struct browser_window *bw,
 
 	gw->link_index = -1;
 	gw->throbber_index = -1;
-	gw->mobile_versions = true;
 
 	/* associate the gui window with the underlying browser window
 	 */
@@ -8217,6 +8274,9 @@ static struct gui_window_table framebuffer_window_table = {
 	.get_scroll = gui_window_get_scroll,
 	.set_scroll = gui_window_set_scroll,
 	.get_dimensions = gui_window_get_dimensions,
+#ifdef __3DS__
+	.get_content_dimensions = fb_3ds_get_content_dimensions,
+#endif
 	.event = gui_window_event,
 
 	.set_url = gui_window_set_url,
@@ -8244,6 +8304,26 @@ static struct gui_misc_table framebuffer_misc_table = {
 u32 __stacksize__ = 0x40000;
 #endif
 
+#if defined(__3DS__) && defined(WITH_FS_BACKING_STORE)
+static struct gui_llcache_table framebuffer_cache;
+
+static nserror framebuffer_init_cache(const struct llcache_store_parameters *parameters)
+{
+	struct llcache_store_parameters local = *parameters;
+	nserror error;
+
+	/* Only the browser-owned directory may be rebuilt by the cache. */
+	local.path = FB_HTTP_CACHE_DIR;
+	error = filesystem_llcache_table->initialise(&local);
+	if (error != NSERROR_OK) {
+		NSLOG(netsurf, WARNING, "SD cache unavailable, using memory cache");
+		framebuffer_cache = *null_llcache_table;
+		return framebuffer_cache.initialise(parameters);
+	}
+	return NSERROR_OK;
+}
+#endif
+
 int
 main(int argc, char** argv)
 {
@@ -8256,6 +8336,7 @@ main(int argc, char** argv)
 	struct netsurf_table framebuffer_table = {
 		.misc = &framebuffer_misc_table,
 		.window = &framebuffer_window_table,
+		.corewindow = framebuffer_core_window_table,
 		.clipboard = framebuffer_clipboard_table,
 		.fetch = framebuffer_fetch_table,
 		.utf8 = framebuffer_utf8_table,
@@ -8263,6 +8344,11 @@ main(int argc, char** argv)
 		.layout = framebuffer_layout_table,
 	};
 
+#if defined(__3DS__) && defined(WITH_FS_BACKING_STORE)
+	framebuffer_cache = *filesystem_llcache_table;
+	framebuffer_cache.initialise = framebuffer_init_cache;
+	framebuffer_table.llcache = &framebuffer_cache;
+#endif
 	ret = netsurf_register(&framebuffer_table);
 	if (ret != NSERROR_OK) {
 		die("NetSurf operation table failed registration");

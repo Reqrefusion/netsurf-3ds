@@ -217,6 +217,10 @@ typedef struct html_content {
 
 } html_content;
 
+/** Get this document's current viewport in CSS pixels and its media context. */
+void html_get_viewport(html_content *htmlc, css_media *media, css_unit_ctx *units);
+
+
 /**
  * Render padding and margin box outlines in html_redraw().
  */

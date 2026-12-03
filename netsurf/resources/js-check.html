@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>NetSurf JavaScript check</title>
+<style>
+body { margin: 12px; font: 16px sans-serif; color: #222; }
+h1 { font-size: 21px; }
+li { margin: 7px 0; }
+</style>
+</head>
+<body>
+<h1>JavaScript check</h1>
+<ul>
+<li id="inline">Inline script: waiting</li>
+<li id="timer">Timer: waiting</li>
+<li id="nested">Nested scripts: tap Run again</li>
+</ul>
+<p><button type="button" onclick="checkNested()">Run again</button></p>
+<p><a href="manual.html">Controls</a></p>
+<div id="mount"></div>
+<script>
+var completedScripts = '';
+
+function result(id, label, passed) {
+  var line = document.getElementById(id);
+  line.textContent = label + (passed ? ': passed' : ': failed');
+  line.style.color = passed ? '#176843' : '#9b2020';
+}
+
+function testScript(value) {
+  var script = document.createElement('script');
+  script.appendChild(document.createTextNode("completedScripts += '" + value + "';"));
+  return script;
+}
+
+function checkNested() {
+  var mount = document.getElementById('mount');
+  var subtree = document.createElement('div');
+  var inner = document.createElement('div');
+
+  completedScripts = '';
+  if (mount.firstChild) mount.removeChild(mount.firstChild);
+  inner.appendChild(testScript('1'));
+  subtree.appendChild(inner);
+  subtree.appendChild(testScript('2'));
+  mount.appendChild(subtree);
+
+  setTimeout(function () {
+    result('nested', 'Nested scripts', completedScripts === '12');
+  }, 150);
+}
+
+result('inline', 'Inline script', true);
+setTimeout(function () {
+  result('timer', 'Timer', true);
+  checkNested();
+}, 150);
+</script>
+</body>
+</html>

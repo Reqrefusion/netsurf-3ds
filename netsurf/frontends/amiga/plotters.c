@@ -1,5 +1,5 @@
 /*
- * Copyright 2008-09, 2012-13 Chris Young <chris@unsatisfactorysoftware.co.uk>
+ * Copyright 2008-2026 Chris Young <chris@unsatisfactorysoftware.co.uk>
  *
  * This file is part of NetSurf, http://www.netsurf-browser.org/
  *
@@ -53,8 +53,6 @@
 #include "amiga/rtg.h"
 #include "amiga/utf8.h"
 
-HOOKF(void, ami_bitmap_tile_hook, struct RastPort *, rp, struct BackFillMessage *);
-
 struct bfbitmap {
 	struct BitMap *bm;
 	ULONG width;
@@ -82,13 +80,14 @@ struct gui_globals {
 	APTR areabuf;
 	APTR tmprasbuf;
 	struct Rectangle rect;
+	struct Region *reg;
 	struct MinList *shared_pens;
 	bool managed_pen_list;
 	bool palette_mapped;
-	ULONG apen;
-	ULONG open;
 	LONG apen_num;
 	LONG open_num;
+	ULONG apen_colr;
+	ULONG open_colr;
 	int width;  /* size of bm and    */
 	int height; /* associated memory */
 };
@@ -122,38 +121,21 @@ struct gui_globals *ami_plot_ra_alloc(ULONG width, ULONG height, bool force32bit
 	if(force32bit == false) depth = GetBitMapAttr(scrn->RastPort.BitMap, BMA_DEPTH);
 	NSLOG(netsurf, INFO, "Screen depth = %d", depth);
 
-#ifdef __amigaos4__
+ 	bitmap_set_format(&(bitmap_fmt_t) {
+		.layout = BITMAP_LAYOUT_ARGB8888,
+		.pma = false,
+	});
+   	
+ 	NSLOG(netsurf, INFO, "Set bitmap format to 0xAARRGGBB (native endian)");
+
 	if(depth < 16) {
 		gg->palette_mapped = true;
 		if(force32bit == false) palette_mapped = true;
-		
-		bitmap_set_format(&(bitmap_fmt_t) {
-			.layout = BITMAP_LAYOUT_ARGB8888,
-			.pma = true,
-		});
-   	
-		NSLOG(netsurf, INFO, "Set bitmap format to 0xAARRGGBB (native endian) (PMA)");
-		
 	} else {
 		gg->palette_mapped = false;
-		
-		bitmap_set_format(&(bitmap_fmt_t) {
-			.layout = BITMAP_LAYOUT_ARGB8888,
-			.pma = false,
-		});
-   	
-		NSLOG(netsurf, INFO, "Set bitmap format to 0xAARRGGBB (native endian)");
-
 	}
-#else
- 	bitmap_set_format(&(bitmap_fmt_t) {
-		.layout = BITMAP_LAYOUT_ARGB8888,
-		.pma = true,
-	});
-   	
- 	NSLOG(netsurf, INFO, "Set bitmap format to 0xAARRGGBB (native endian) (PMA)");
 
-
+#ifndef __amigaos4__
 	/* Friend BitMaps are weird.
 	 * For OS4, we shouldn't use a friend BitMap here (see below).
 	 * For OS3 AGA, we get no display blitted if we use a friend BitMap,
@@ -165,13 +147,6 @@ struct gui_globals *ami_plot_ra_alloc(ULONG width, ULONG height, bool force32bit
 		/* Force friend BitMaps on for obvious RTG screens under OS3.
 		 * If we get a bit smarter about this we can lose the user option. */
 		if((depth > 8) && (force32bit == false)) friend = scrn->RastPort.BitMap;
-	}
-
-	if(depth < 16) {
-		gg->palette_mapped = true;
-		if(force32bit == false) palette_mapped = true;
-	} else {
-		gg->palette_mapped = false;
 	}
 #endif
 
@@ -227,7 +202,7 @@ struct gui_globals *ami_plot_ra_alloc(ULONG width, ULONG height, bool force32bit
 	gg->rp->TmpRas = malloc(sizeof(struct TmpRas));
 	if((!gg->tmprasbuf) || (!gg->rp->TmpRas))	amiga_warn_user("NoMemory","");
 
-	InitTmpRas(gg->rp->TmpRas, gg->tmprasbuf, width*height);
+	InitTmpRas(gg->rp->TmpRas, gg->tmprasbuf, width * height);
 
 	gg->shared_pens = NULL;
 	gg->managed_pen_list = false;
@@ -243,10 +218,14 @@ struct gui_globals *ami_plot_ra_alloc(ULONG width, ULONG height, bool force32bit
 		}
 	}
 
-	gg->apen = 0x00000000;
-	gg->open = 0x00000000;
+	/* Set clipping area to full bitmap */
+	gg->reg = NULL;
+	ami_clearclipreg(gg);
+
 	gg->apen_num = -1;
+	gg->apen_colr = NS_TRANSPARENT;
 	gg->open_num = -1;
+	gg->open_colr = NS_TRANSPARENT;
 
 	init_layers_count++;
 	NSLOG(netsurf, INFO, "Layer initialised (total: %d)",
@@ -261,13 +240,29 @@ void ami_plot_ra_free(struct gui_globals *gg)
 
 	if(init_layers_count < 0) return;
 
+	if(gg->managed_pen_list == true) {
+		ami_plot_release_pens(gg->shared_pens);
+		free(gg->shared_pens);
+		gg->shared_pens = NULL;
+	}
+
 	if((init_layers_count == 0) && (pool_pens != NULL)) {
 		ami_memory_itempool_delete(pool_pens);
 		pool_pens = NULL;
 	}
 
 	if(gg->rp) {
-		if(gg->rp->Layer != NULL) DeleteLayer(0, gg->rp->Layer);
+		if(gg->rp->Layer != NULL) {
+			ami_clearclipreg(gg);
+			/* Remove the clip region */
+			struct Region *reg = InstallClipRegion(gg->rp->Layer,NULL);
+			if(reg) DisposeRegion(reg);
+			if(gg->reg) DisposeRegion(gg->reg);
+			gg->reg = NULL;
+			
+			/* Delete the layer */	
+			DeleteLayer(0, gg->rp->Layer);
+		}
 		free(gg->rp->TmpRas);
 		free(gg->rp->AreaInfo);
 		free(gg->rp);
@@ -277,12 +272,6 @@ void ami_plot_ra_free(struct gui_globals *gg)
 	free(gg->areabuf);
 	DisposeLayerInfo(gg->layerinfo);
 	if(gg->bm) ami_rtg_freebitmap(gg->bm);
-
-	if(gg->managed_pen_list == true) {
-		ami_plot_release_pens(gg->shared_pens);
-		free(gg->shared_pens);
-		gg->shared_pens = NULL;
-	}
 
 	free(gg);
 }
@@ -310,19 +299,22 @@ void ami_plot_ra_set_pen_list(struct gui_globals *gg, struct MinList *pen_list)
 
 void ami_clearclipreg(struct gui_globals *gg)
 {
-	struct Region *reg = NULL;
-	struct Screen *scrn = ami_gui_get_screen();
-
-	reg = InstallClipRegion(gg->rp->Layer,NULL);
-	if(reg) DisposeRegion(reg);
 
 	gg->rect.MinX = 0;
 	gg->rect.MinY = 0;
-	gg->rect.MaxX = scrn->Width-1;
-	gg->rect.MaxY = scrn->Height-1;
+	gg->rect.MaxX = gg->width-1;
+	gg->rect.MaxY = gg->height-1;
 
-	gg->apen = 0x00000000;
-	gg->open = 0x00000000;
+	if(__builtin_expect(gg->reg == NULL, 0)) {
+		gg->reg = NewRegion();
+	} else {
+		ClearRegion(gg->reg);
+	}
+	
+	OrRectRegion(gg->reg, &gg->rect);
+	
+	gg->reg = InstallClipRegion(gg->rp->Layer, gg->reg);
+
 	gg->apen_num = -1;
 	gg->open_num = -1;
 }
@@ -372,41 +364,43 @@ void ami_plot_release_pens(struct MinList *shared_pens)
 }
 
 static void ami_plot_setapen(struct gui_globals *glob, struct RastPort *rp, ULONG colr)
-{
-	if(glob->apen == colr) return;
-
+{	
 #ifdef __amigaos4__
 	if(glob->palette_mapped == false) {
+		if(glob->apen_colr == colr) return;
 		SetRPAttrs(rp, RPTAG_APenColor,
 			ns_color_to_nscss(colr),
 			TAG_DONE);
 	} else
 #endif
 	{
+		if (glob->apen_num != -1 && glob->apen_colr == colr) return;
 		LONG pen = ami_plot_obtain_pen(glob->shared_pens, colr);
 		if((pen != -1) && (pen != glob->apen_num)) SetAPen(rp, pen);
+		if(glob->shared_pens != NULL) glob->apen_num = pen;
 	}
-
-	glob->apen = colr;
+	
+	glob->apen_colr = colr;
 }
 
 static void ami_plot_setopen(struct gui_globals *glob, struct RastPort *rp, ULONG colr)
 {
-	if(glob->open == colr) return;
-
 #ifdef __amigaos4__
 	if(glob->palette_mapped == false) {
+		if(glob->open_colr == colr) return;
 		SetRPAttrs(rp, RPTAG_OPenColor,
 			ns_color_to_nscss(colr),
 			TAG_DONE);
 	} else
 #endif
 	{
+		if (glob->open_num != -1 && glob->open_colr == colr) return;
 		LONG pen = ami_plot_obtain_pen(glob->shared_pens, colr);
 		if((pen != -1) && (pen != glob->open_num)) SetOPen(rp, pen);
+		if(glob->shared_pens != NULL) glob->open_num = pen;
 	}
-
-	glob->open = colr;
+	
+	glob->open_colr = colr;
 }
 
 void ami_plot_clear_bbox(struct RastPort *rp, struct IBox *bbox)
@@ -446,24 +440,27 @@ static void ami_arc_gfxlib(struct RastPort *rp, int x, int y, int radius, int an
 /**
  */
 static nserror
-ami_bitmap(struct gui_globals *glob, int x, int y, int width, int height, struct bitmap *bitmap)
+ami_bitmap(struct gui_globals *glob, int x, int y, int width, int height, struct bitmap *bitmap, colour bg)
 {
 	NSLOG(plot, DEEPDEBUG, "[ami_plotter] Entered ami_bitmap()");
+	
+#ifdef __amigaos4__
 	struct Screen *scrn = ami_gui_get_screen();
+#endif
 	struct BitMap *tbm;
 
 	if (!width || !height) {
 		return NSERROR_OK;
 	}
 
-	if (((x + width) < glob->rect.MinX) ||
-	    ((y + height) < glob->rect.MinY) ||
+	if (((x + width) <= glob->rect.MinX) ||
+	    ((y + height) <= glob->rect.MinY) ||
 	    (x > glob->rect.MaxX) ||
 	    (y > glob->rect.MaxY)) {
 		return NSERROR_OK;
 	}
 
-	tbm = ami_bitmap_get_native(bitmap, width, height, glob->palette_mapped, glob->rp->BitMap);
+	tbm = ami_bitmap_get_native(bitmap, width, height, glob->palette_mapped, glob->rp->BitMap, bg);
 	if (!tbm) {
 		return NSERROR_OK;
 	}
@@ -495,18 +492,22 @@ ami_bitmap(struct gui_globals *glob, int x, int y, int width, int height, struct
 	} else
 #endif
 	{
-		ULONG tag, tag_data, minterm = 0xc0;
-		
+		ULONG tag = TAG_IGNORE, tag_data, minterm = 0xc0;
+
+#ifdef __amigaos4__		
 		if (glob->palette_mapped == false) {
 			tag = BLITA_UseSrcAlpha;
 			tag_data = !amiga_bitmap_get_opaque(bitmap);
 			minterm = 0xc0;
 		} else {
+#endif
 			tag = BLITA_MaskPlane;
 			if ((tag_data = (ULONG)ami_bitmap_get_mask(bitmap, width, height, tbm)))
 				minterm = MINTERM_SRCMASK;
-		}
+
 #ifdef __amigaos4__
+		}
+
 		BltBitMapTags(BLITA_Width,width,
 						BLITA_Height,height,
 						BLITA_Source,tbm,
@@ -519,7 +520,8 @@ ami_bitmap(struct gui_globals *glob, int x, int y, int width, int height, struct
 						tag, tag_data,
 						TAG_DONE);
 #else
-		if (tag_data) {
+
+		if(tag_data && (tag == BLITA_MaskPlane)) {
 			BltMaskBitMapRastPort(tbm, 0, 0, glob->rp, x, y, width, height, minterm, tag_data);
 		} else {
 			BltBitMapRastPort(tbm, 0, 0, glob->rp, x, y, width, height, 0xc0);
@@ -532,71 +534,6 @@ ami_bitmap(struct gui_globals *glob, int x, int y, int width, int height, struct
 	}
 
 	return NSERROR_OK;
-}
-
-
-HOOKF(void, ami_bitmap_tile_hook, struct RastPort *, rp, struct BackFillMessage *)
-{
-	int xf,yf;
-	struct bfbitmap *bfbm = (struct bfbitmap *)hook->h_Data;
-	struct Screen *scrn = ami_gui_get_screen();
-
-	/* tile down and across to extents  (msg->Bounds.MinX)*/
-	for (xf = -bfbm->offsetx; xf < msg->Bounds.MaxX; xf += bfbm->width) {
-		for (yf = -bfbm->offsety; yf < msg->Bounds.MaxY; yf += bfbm->height) {
-#ifdef __amigaos4__
-			if(__builtin_expect((GfxBase->LibNode.lib_Version >= 53) &&
-				(bfbm->palette_mapped == false), 1)) {
-				CompositeTags(COMPOSITE_Src_Over_Dest, bfbm->bm, rp->BitMap,
-					COMPTAG_Flags, COMPFLAG_IgnoreDestAlpha,
-					COMPTAG_DestX, msg->Bounds.MinX,
-					COMPTAG_DestY, msg->Bounds.MinY,
-					COMPTAG_DestWidth, msg->Bounds.MaxX - msg->Bounds.MinX + 1,
-					COMPTAG_DestHeight, msg->Bounds.MaxY - msg->Bounds.MinY + 1,
-					COMPTAG_SrcWidth, bfbm->width,
-					COMPTAG_SrcHeight, bfbm->height,
-					COMPTAG_OffsetX, xf,
-					COMPTAG_OffsetY, yf,
-					COMPTAG_FriendBitMap, scrn->RastPort.BitMap,
-					TAG_DONE);
-			} else
-#endif
-			{
-				ULONG tag, tag_data, minterm = 0xc0;
-		
-				if(bfbm->palette_mapped == false) {
-					tag = BLITA_UseSrcAlpha;
-					tag_data = TRUE;
-					minterm = 0xc0;
-				} else {
-					tag = BLITA_MaskPlane;
-					if((tag_data = (ULONG)bfbm->mask))
-						minterm = MINTERM_SRCMASK;
-				}
-#ifdef __amigaos4__
-				BltBitMapTags(BLITA_Width, bfbm->width,
-					BLITA_Height, bfbm->height,
-					BLITA_Source, bfbm->bm,
-					BLITA_Dest, rp,
-					BLITA_DestX, xf,
-					BLITA_DestY, yf,
-					BLITA_SrcType, BLITT_BITMAP,
-					BLITA_DestType, BLITT_RASTPORT,
-					BLITA_Minterm, minterm,
-					tag, tag_data,
-					TAG_DONE);
-#else
-				if(tag_data) {
-					BltMaskBitMapRastPort(bfbm->bm, 0, 0, rp, xf, yf,
-						bfbm->width, bfbm->height, minterm, tag_data);
-				} else {
-					BltBitMapRastPort(bfbm->bm, 0, 0, rp, xf, yf,
-						bfbm->width, bfbm->height, minterm);
-				}
-#endif
-			}			
-		}
-	}
 }
 
 static void ami_bezier(struct bez_point *restrict a, struct bez_point *restrict b,
@@ -626,25 +563,31 @@ static nserror
 ami_clip(const struct redraw_context *ctx, const struct rect *clip)
 {
 	struct gui_globals *glob = (struct gui_globals *)ctx->priv;
-	struct Region *reg = NULL;
 
 	NSLOG(plot, DEEPDEBUG, "[ami_plotter] Entered ami_clip()");
 
-	if (glob->rp->Layer) {
-		reg = NewRegion();
+	if( (glob->rect.MinX == clip->x0) &&
+		(glob->rect.MinY == clip->y0) &&
+		(glob->rect.MaxX == clip->x1-1) &&
+		(glob->rect.MaxY == clip->y1-1) ) {
+			return NSERROR_OK;
+		}
 
+	if (glob->rp->Layer) {
 		glob->rect.MinX = clip->x0;
 		glob->rect.MinY = clip->y0;
 		glob->rect.MaxX = clip->x1-1;
 		glob->rect.MaxY = clip->y1-1;
 
-		OrRectRegion(reg,&glob->rect);
-
-		reg = InstallClipRegion(glob->rp->Layer,reg);
-
-		if(reg) {
-			DisposeRegion(reg);
+		if(__builtin_expect(glob->reg == NULL, 0)) {
+			glob->reg = NewRegion();
+		} else {
+			ClearRegion(glob->reg);
 		}
+
+		OrRectRegion(glob->reg, &glob->rect);
+
+		glob->reg = InstallClipRegion(glob->rp->Layer, glob->reg);
 	}
 
 	return NSERROR_OK;
@@ -856,6 +799,7 @@ ami_polygon(const struct redraw_context *ctx,
 		   unsigned int n)
 {
 	NSLOG(plot, DEEPDEBUG, "[ami_plotter] Entered ami_polygon()");
+	if(n < 2) return NSERROR_OK;
 
 	struct gui_globals *glob = (struct gui_globals *)ctx->priv;
 
@@ -863,11 +807,15 @@ ami_polygon(const struct redraw_context *ctx,
 
 	if (AreaMove(glob->rp,p[0],p[1]) == -1) {
 		NSLOG(netsurf, INFO, "AreaMove: vector list full");
+		AreaEnd(glob->rp);
+		return NSERROR_OK;
 	}
 
 	for (uint32 k = 1; k < n; k++) {
 		if (AreaDraw(glob->rp,p[k*2],p[(k*2)+1]) == -1) {
 			NSLOG(netsurf, INFO, "AreaDraw: vector list full");
+			AreaEnd(glob->rp);
+			return NSERROR_OK;
 		}
 	}
 
@@ -974,8 +922,8 @@ ami_path(const struct redraw_context *ctx,
 			p_c.x = p[i+5];
 			p_c.y = p[i+6];
 
-			for (float t = 0.0; t <= 1.0; t += 0.1) {
-				ami_bezier(&cur_p, &p_a, &p_b, &p_c, t, &p_r);
+			for (int t = 0; t <= 10; t += 1) {
+				ami_bezier(&cur_p, &p_a, &p_b, &p_c, (float)(t / 10), &p_r);
 				if (pstyle->fill_colour != NS_TRANSPARENT) {
 					if (AreaDraw(glob->rp, p_r.x, p_r.y) == -1) {
 						NSLOG(netsurf, INFO,
@@ -1039,10 +987,8 @@ ami_bitmap_tile(const struct redraw_context *ctx,
 		colour bg,
 		bitmap_flags_t flags)
 {
-	int xf,yf,xm,ym,oy,ox;
+	int oy,ox;
 	struct BitMap *tbm = NULL;
-	struct Hook *bfh = NULL;
-	struct bfbitmap bfbm;
 	bool repeat_x = (flags & BITMAPF_REPEAT_X);
 	bool repeat_y = (flags & BITMAPF_REPEAT_Y);
 
@@ -1055,26 +1001,18 @@ ami_bitmap_tile(const struct redraw_context *ctx,
 	}
 
 	if (!(repeat_x || repeat_y)) {
-		return ami_bitmap(glob, x, y, width, height, bitmap);
+		return ami_bitmap(glob, x, y, width, height, bitmap, bg);
 	}
 
-	/* If it is a one pixel transparent image, we are wasting our time */
-	if ((amiga_bitmap_get_opaque(bitmap) == false) &&
-	    (bitmap_get_width(bitmap) == 1) &&
-	    (bitmap_get_height(bitmap) == 1)) {
-		return NSERROR_OK;
-	}
-
-	tbm = ami_bitmap_get_native(bitmap, width, height, glob->palette_mapped, glob->rp->BitMap);
-	if (!tbm) {
-		return NSERROR_OK;
-	}
+#ifdef __amigaos4__
+	struct Screen *scrn = ami_gui_get_screen();
+#endif
 
 	ox = x;
 	oy = y;
 
 	/* get left most tile position */
-	for (; ox > 0; ox -= width)
+	for (; ox > 0; ox -= width);
 
 	/* get top most tile position */
 	for (; oy > 0; oy -= height);
@@ -1085,55 +1023,117 @@ ami_bitmap_tile(const struct redraw_context *ctx,
 	if (oy < 0) {
 		oy = -oy;
 	}
-	if (repeat_x) {
-		xf = glob->rect.MaxX;
-		xm = glob->rect.MinX;
-	} else {
-		xf = x + width;
-		xm = x;
-	}
+	
+	/* Set the start origin according to the repeat flags */
+	int sx = repeat_x ? -ox : x;
+	int sy = repeat_y ? -oy : y;
+	
+	/* Set the end position according to the repeat flags */
+	int ex = repeat_x ? glob->rect.MaxX : x;
+	int ey = repeat_y ? glob->rect.MaxY : y;
 
-	if (repeat_y) {
-		yf = glob->rect.MaxY;
-		ym = glob->rect.MinY;
-	} else {
-		yf = y + height;
-		ym = y;
+	/* Optimise one pixel image tiles */
+	if ((bitmap_get_width(bitmap) == 1) &&
+	    (bitmap_get_height(bitmap) == 1)) {
+			
+		if(amiga_bitmap_get_opaque(bitmap) == false) {
+			/* Transparent pixels don't need plotting */
+			return NSERROR_OK;
+		}
+		
+		char *bbuf = amiga_bitmap_get_buffer(bitmap);
+		colour fill = (bbuf[0] << 24) | 
+						(bbuf[3] << 16) |
+						(bbuf[2] << 8) |
+						(bbuf[1]);
+		ami_plot_setapen(glob, glob->rp, fill);
+		
+		RectFill(glob->rp, sx, sy, ex, ey);
+
+		return NSERROR_OK;
 	}
+	
+	tbm = ami_bitmap_get_native(bitmap, width, height, glob->palette_mapped, glob->rp->BitMap, bg);
+	if (!tbm) {
+		return NSERROR_OK;
+	}
+	
+	ULONG tag = TAG_IGNORE, tag_data, minterm = 0xc0;
+	
 #ifdef __amigaos4__
-	if(amiga_bitmap_get_opaque(bitmap)) {
-		bfh = CreateBackFillHook(BFHA_BitMap,tbm,
-							BFHA_Width,width,
-							BFHA_Height,height,
-							BFHA_OffsetX,ox,
-							BFHA_OffsetY,oy,
-							TAG_DONE);
-	} else
+	uint32 comptype = COMPOSITE_Src_Over_Dest;
+	uint32 compflags = COMPFLAG_IgnoreDestAlpha;
+	
+	if(glob->palette_mapped == false) {
+		tag = BLITA_UseSrcAlpha;
+		tag_data = TRUE;
+		minterm = 0xc0;
+		
+		if(amiga_bitmap_get_opaque(bitmap)) {
+			compflags |= COMPFLAG_SrcAlphaOverride;
+			comptype = COMPOSITE_Src;
+		}
+	} else {
 #endif
-	{
-		bfbm.bm = tbm;
-		bfbm.width = width;
-		bfbm.height = height;
-		bfbm.offsetx = ox;
-		bfbm.offsety = oy;
-		bfbm.mask = ami_bitmap_get_mask(bitmap, width, height, tbm);
-		bfbm.palette_mapped = glob->palette_mapped;
-		bfh = calloc(1, sizeof(struct Hook));
-		bfh->h_Entry = (HOOKFUNC)ami_bitmap_tile_hook;
-		bfh->h_SubEntry = 0;
-		bfh->h_Data = &bfbm;
+		if((tag_data = (ULONG)ami_bitmap_get_mask(bitmap, width, height, tbm))) {
+			tag = BLITA_MaskPlane;
+			minterm = MINTERM_SRCMASK;
+		}
+#ifdef __amigaos4__
 	}
+#endif
 
-	InstallLayerHook(glob->rp->Layer,bfh);
-	EraseRect(glob->rp,xm,ym,xf,yf);
-	InstallLayerHook(glob->rp->Layer,LAYERS_NOBACKFILL);
+
+
+	/* tile down and across to extents */
+	for (x = sx; x <= ex; x += width) {
+		for (y = sy; y <= ey; y += height) {
 
 #ifdef __amigaos4__
-	if (amiga_bitmap_get_opaque(bitmap)) {
-		DeleteBackFillHook(bfh);
-	} else
+			if(__builtin_expect((GfxBase->LibNode.lib_Version >= 53) &&
+					(glob->palette_mapped == false), 1)) {
+
+				CompositeTags(comptype, tbm, glob->rp->BitMap,
+					COMPTAG_Flags, compflags,
+					COMPTAG_DestX, glob->rect.MinX,
+					COMPTAG_DestY, glob->rect.MinY,
+					COMPTAG_DestWidth, glob->rect.MaxX - glob->rect.MinX + 1,
+					COMPTAG_DestHeight, glob->rect.MaxY - glob->rect.MinY + 1,
+					COMPTAG_SrcWidth, width,
+					COMPTAG_SrcHeight, height,
+					COMPTAG_OffsetX, x,
+					COMPTAG_OffsetY, y,
+					COMPTAG_FriendBitMap, scrn->RastPort.BitMap,
+					TAG_DONE);
+			} else
 #endif
-		free(bfh);
+			{
+#ifdef __amigaos4__
+				BltBitMapTags(BLITA_Width, width,
+					BLITA_Height, height,
+					BLITA_Source, tbm,
+					BLITA_SrcX, 0,
+					BLITA_SrcY, 0,
+					BLITA_Dest, glob->rp,
+					BLITA_DestX, x,
+					BLITA_DestY, y,
+					BLITA_SrcType, BLITT_BITMAP,
+					BLITA_DestType, BLITT_RASTPORT,
+					BLITA_Minterm, minterm,
+					tag, tag_data,
+					TAG_DONE);
+#else
+				if(tag_data && (tag == BLITA_MaskPlane)) {
+					BltMaskBitMapRastPort(tbm, 0, 0, glob->rp, x, y,
+						width, height, minterm, tag_data);
+				} else {
+					BltBitMapRastPort(tbm, 0, 0, glob->rp, x, y,
+						width, height, 0xc0);
+				}
+#endif
+			}
+		}
+	}
 
 	if ((ami_bitmap_is_nativebm(bitmap, tbm) == false)) {
 		/**\todo is this logic logical? */

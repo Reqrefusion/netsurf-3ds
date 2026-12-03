@@ -14,6 +14,7 @@ au.dat				Aural property tests
 bg.dat				Background property tests
 border.dat			Border property tests
 font.dat			Font property tests
+gap.dat				Gap property tests
 list.dat			List property tests
 margin.dat			Margin property tests
 mq.dat				Media queries
@@ -24,4 +25,5 @@ multicol.dat			Multi-column layout property tests
 flexbox.dat			Flexbox properties and shorthands tests
 units.dat			Length unit tests
 dodgy-media-block.dat		Media block with incomplete ruleset
-svg.dat			SVG property tests
+svg.dat				SVG property tests
+calc.dat			calc() tests

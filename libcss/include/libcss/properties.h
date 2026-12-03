@@ -140,6 +140,7 @@ enum css_properties_e {
 	CSS_PROP_ORDER				= 0x07b,
 	CSS_PROP_FILL_OPACITY			= 0x07c,
 	CSS_PROP_STROKE_OPACITY			= 0x07d,
+	CSS_PROP_ROW_GAP			= 0x07e,
 
 	CSS_N_PROPERTIES
 };
@@ -331,7 +332,10 @@ enum css_column_fill_e {
 enum css_column_gap_e {
 	CSS_COLUMN_GAP_INHERIT			= 0x0,
 	CSS_COLUMN_GAP_SET			= 0x1,
-	CSS_COLUMN_GAP_NORMAL			= 0x2
+	CSS_COLUMN_GAP_NORMAL			= 0x2,
+	CSS_COLUMN_GAP_THIN			= 0x3,
+	CSS_COLUMN_GAP_MEDIUM			= 0x4,
+	CSS_COLUMN_GAP_THICK			= 0x5
 };
 
 enum css_column_rule_color_e {
@@ -785,6 +789,15 @@ enum css_right_e {
 	CSS_RIGHT_INHERIT			= 0x0,
 	CSS_RIGHT_SET				= 0x1,
 	CSS_RIGHT_AUTO				= 0x2
+};
+
+enum css_row_gap_e {
+	CSS_ROW_GAP_INHERIT			= CSS_COLUMN_GAP_INHERIT,
+	CSS_ROW_GAP_SET				= CSS_COLUMN_GAP_SET,
+	CSS_ROW_GAP_NORMAL			= CSS_COLUMN_GAP_NORMAL,
+	CSS_ROW_GAP_THIN			= CSS_COLUMN_GAP_THIN,
+	CSS_ROW_GAP_MEDIUM			= CSS_COLUMN_GAP_MEDIUM,
+	CSS_ROW_GAP_THICK			= CSS_COLUMN_GAP_THICK
 };
 
 enum css_stroke_opacity_e {

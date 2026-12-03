@@ -39,4 +39,7 @@ void free_user_agent_string(void);
 /** Select the mobile or desktop variant of the 3DS user agent. */
 void user_agent_set_mobile(bool mobile);
 
+/** Return whether the mobile request profile is selected. */
+bool user_agent_is_mobile(void);
+
 #endif
