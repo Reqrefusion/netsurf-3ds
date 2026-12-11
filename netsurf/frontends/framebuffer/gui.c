@@ -3318,8 +3318,10 @@ fb_3ds_page_keyboard_close(struct gui_window *gw)
 	dom_node_unref(gw->page_edit_node);
 	gw->page_edit_node = NULL;
 	unmap_osk();
-	fbtk_set_text(gw->page_editor, "");
 	fbtk_set_focus(gw->browser);
+	fbtk_set_text(gw->page_editor, "");
+	fbtk_set_mapping(gw->page_editor, false);
+	fb_browser_force_redraw(gw);
 }
 
 static int
@@ -3362,8 +3364,12 @@ fb_3ds_page_keyboard_open(struct gui_window *gw)
 				0, 0, false, fb_3ds_page_keyboard_submit, gw);
 		if (gw->page_editor == NULL)
 			return;
-		fbtk_set_mapping(gw->page_editor, false);
+		/* The editor must be mapped to receive key input. Keep its
+		 * single-pixel widget behind the window backing and chrome.
+		 */
+		fbtk_set_zorder(gw->page_editor, INT_MAX);
 	}
+	fbtk_set_mapping(gw->page_editor, true);
 	gw->page_edit_node = dom_node_ref(node);
 	fbtk_set_text_hint(gw->page_editor, password ? "Page password" : "Page text");
 	fbtk_set_text(gw->page_editor, text);

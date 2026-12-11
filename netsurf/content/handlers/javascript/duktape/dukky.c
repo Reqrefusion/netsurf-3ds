@@ -859,6 +859,16 @@ static void dukky_dump_error(duk_context *ctx)
 	duk_dup_top(ctx);
 	/* ..., errobj, errobj */
 	NSLOG(jserrors, WARNING, "Uncaught error in JS: %s", duk_safe_to_stacktrace(ctx, -1));
+#ifdef __3DS__
+    static int errors;
+    if (errors++ < 70) {
+        FILE *trace = fopen("sdmc:/wolf-native.txt", "a");
+        if (trace) {
+            fprintf(trace, "JS error %s\n", duk_safe_to_stacktrace(ctx, -1));
+            fclose(trace);
+        }
+    }
+#endif
 	/* ..., errobj, errobj.stackstring */
 	duk_pop(ctx);
 	/* ..., errobj */
@@ -1196,7 +1206,26 @@ static void dukky_call_event_listeners(duk_context *ctx, dom_event *evt,
 			}
 		}
 		duk_get_prop_index(ctx, -1, 0);
-		duk_dup(ctx, receiver);
+#ifdef __3DS__
+        if (dom_string_isequal(name, corestring_dom_keydown) ||
+            dom_string_isequal(name, corestring_dom_keyup) ||
+            dom_string_isequal(name, corestring_dom_click)) {
+            FILE *trace = fopen("sdmc:/wolf-native.txt", "a");
+            dom_event_target *eventtarget = NULL;
+            dom_string *tag = NULL;
+            if (trace) {
+                dom_event_get_target(evt, &eventtarget);
+                if (eventtarget) dom_node_get_node_name(eventtarget, &tag);
+                fprintf(trace, "JS event %s target %s window %d index %u of %u\n",
+                    dom_string_data(name), tag ? dom_string_data(tag) : "-",
+                    duk_is_object(ctx, receiver), index, count);
+                if (tag) dom_string_unref(tag);
+                if (eventtarget) dom_node_unref(eventtarget);
+                fclose(trace);
+            }
+        }
+#endif
+        duk_dup(ctx, receiver);
 		dukky_push_event(ctx, evt);
 		dukky_reset_start_time(ctx);
 		if (duk_pcall_method(ctx, 1) != DUK_EXEC_SUCCESS) {

@@ -1544,6 +1544,16 @@ mouse_action_drag_none(html_content *html,
 
 	/* fire dom click event */
 	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL) {
+#ifdef __3DS__
+        FILE *trace = fopen("sdmc:/wolf-native.txt", "a");
+        if (trace) {
+            dom_string *tag = NULL;
+            dom_node_get_node_name(mas.node, &tag);
+            fprintf(trace, "C click at %d,%d target %s\n", x, y, tag ? dom_string_data(tag) : "-");
+            if (tag) dom_string_unref(tag);
+            fclose(trace);
+        }
+#endif
 		if (!fire_generic_dom_event(corestring_dom_click, mas.node, true, true))
 			return NSERROR_OK;
 		if (mas.iframe == NULL && mas.link.url == NULL)
