@@ -12,18 +12,90 @@ prologue HTMLElement()
 %{
 #include <utils/corestrings.h>
 #define HANDLER_MAGIC MAGIC(HANDLER_MAP)
+
+/* Get an HTML attribute as a JS string (empty string when absent). */
+static duk_ret_t
+dukky_html_element_get_attr(duk_context *ctx, dom_node *element, const char *name)
+{
+	dom_string *attr = NULL;
+	dom_string *value = NULL;
+	dom_exception exc;
+
+	exc = dom_string_create((const uint8_t *) name, strlen(name), &attr);
+	if (exc != DOM_NO_ERR) {
+		return 0;
+	}
+	exc = dom_element_get_attribute(element, attr, &value);
+	dom_string_unref(attr);
+	if (exc != DOM_NO_ERR) {
+		return 0;
+	}
+	if (value == NULL) {
+		duk_push_string(ctx, "");
+	} else {
+		duk_push_lstring(ctx, dom_string_data(value),
+				 dom_string_length(value));
+		dom_string_unref(value);
+	}
+	return 1;
+}
+
+/* Set an HTML attribute from the JS value at stack index `idx`. */
+static void
+dukky_html_element_set_attr(duk_context *ctx, dom_node *element, const char *name, duk_idx_t idx)
+{
+	dom_string *attr = NULL;
+	dom_string *value = NULL;
+	duk_size_t len;
+	const char *str = duk_safe_to_lstring(ctx, idx, &len);
+
+	if (dom_string_create((const uint8_t *) name, strlen(name), &attr) != DOM_NO_ERR) {
+		return;
+	}
+	if (dom_string_create((const uint8_t *) str, len, &value) != DOM_NO_ERR) {
+		dom_string_unref(attr);
+		return;
+	}
+	dom_element_set_attribute(element, attr, value);
+	dom_string_unref(attr);
+	dom_string_unref(value);
+}
 %}
 
 init HTMLElement(struct dom_html_element *html_element::element);
 
-getter HTMLElement::dir();
-setter HTMLElement::dir();
+getter HTMLElement::dir()
+%{
+	return dukky_html_element_get_attr(ctx, priv->parent.parent.node, "dir");
+%}
 
-getter HTMLElement::lang();
-setter HTMLElement::lang();
+setter HTMLElement::dir()
+%{
+	dukky_html_element_set_attr(ctx, priv->parent.parent.node, "dir", 0);
+	return 0;
+%}
 
-getter HTMLElement::title();
-setter HTMLElement::title();
+getter HTMLElement::lang()
+%{
+	return dukky_html_element_get_attr(ctx, priv->parent.parent.node, "lang");
+%}
+
+setter HTMLElement::lang()
+%{
+	dukky_html_element_set_attr(ctx, priv->parent.parent.node, "lang", 0);
+	return 0;
+%}
+
+getter HTMLElement::title()
+%{
+	return dukky_html_element_get_attr(ctx, priv->parent.parent.node, "title");
+%}
+
+setter HTMLElement::title()
+%{
+	dukky_html_element_set_attr(ctx, priv->parent.parent.node, "title", 0);
+	return 0;
+%}
 
 getter HTMLElement::onchange();
 setter HTMLElement::onchange();

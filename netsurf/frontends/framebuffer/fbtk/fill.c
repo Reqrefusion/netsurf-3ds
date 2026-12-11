@@ -25,11 +25,146 @@
 #include <libnsfb_plot.h>
 
 #include "netsurf/browser_window.h"
+#include "utils/utils.h"
 
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 
 #include "widget.h"
+
+void
+fbtk_plot_vertical_gradient(nsfb_t *surface, const nsfb_bbox_t *bounds,
+		colour top, colour bottom)
+{
+	int steps = bounds->y1 - bounds->y0 - 1;
+	nsfb_bbox_t row = *bounds;
+
+	if (steps <= 0 || top == bottom) {
+		nsfb_plot_rectangle_fill(surface, &row, top);
+		return;
+	}
+
+	for (int y = 0; y <= steps; y++) {
+		colour ink = 0xff000000;
+
+		for (int shift = 0; shift < 24; shift += 8) {
+			unsigned int first = (top >> shift) & 0xff;
+			unsigned int last = (bottom >> shift) & 0xff;
+
+			ink |= ((first * (steps - y) + last * y) / steps) << shift;
+		}
+		row.y0 = bounds->y0 + y;
+		row.y1 = row.y0 + 1;
+		nsfb_plot_rectangle_fill(surface, &row, ink);
+	}
+}
+
+#define FBTK_RADIUS_LIMIT 20
+
+static unsigned int
+fbtk_corner_coverage(int radius, int x, int y)
+{
+	unsigned int covered = 0;
+	int r = radius * 8;
+
+	/* Sample the inside of the pixel so both ends of the curve use the
+	 * same half-open bounds as the horizontal fill. */
+	for (int sy = 1; sy < 8; sy += 2) {
+		int dy = y * 8 + sy - r;
+
+		for (int sx = 1; sx < 8; sx += 2) {
+			int dx = x * 8 + sx - r;
+
+			if (dx * dx + dy * dy <= r * r)
+				covered++;
+		}
+	}
+	return (covered * 255 + 8) / 16;
+}
+
+static const uint8_t *
+fbtk_corner_row(int radius, int y)
+{
+	static uint8_t coverage[FBTK_RADIUS_LIMIT + 1][FBTK_RADIUS_LIMIT]
+			[FBTK_RADIUS_LIMIT];
+	static bool ready[FBTK_RADIUS_LIMIT + 1];
+
+	if (!ready[radius]) {
+		for (int row = 0; row < radius; row++) {
+			for (int x = 0; x < radius; x++)
+				coverage[radius][row][x] =
+						fbtk_corner_coverage(radius, x, row);
+		}
+		ready[radius] = true;
+	}
+	return coverage[radius][y];
+}
+
+colour
+fbtk_mix_colour(colour first, colour last, unsigned int step, unsigned int range)
+{
+	colour result = 0;
+
+	if (first == last || range == 0)
+		return first;
+	for (int shift = 0; shift < 32; shift += 8) {
+		unsigned int start = (first >> shift) & 0xff;
+		unsigned int end = (last >> shift) & 0xff;
+
+		result |= ((start * (range - step) + end * step + range / 2) /
+				range) << shift;
+	}
+	return result;
+}
+
+void
+fbtk_plot_rounded_gradient(nsfb_t *surface, int x, int y, int w, int h,
+		int radius, colour top, colour bottom)
+{
+	nsfb_bbox_t clip;
+	nsfb_colour_t left[FBTK_RADIUS_LIMIT], right[FBTK_RADIUS_LIMIT];
+
+	if (w <= 0 || h <= 0 || !nsfb_plot_get_clip(surface, &clip))
+		return;
+	radius = min(radius, min(FBTK_RADIUS_LIMIT, min(w, h) / 2));
+
+	for (int py = max(y, clip.y0); py < min(y + h, clip.y1); py++) {
+		const int row = py - y;
+		const int corner = min(row, h - 1 - row);
+		colour tone = fbtk_mix_colour(top, bottom, row, h - 1);
+		unsigned int opacity = tone >> 24;
+		int inset = 0;
+
+		if (corner < radius) {
+			const uint8_t *coverage = fbtk_corner_row(radius, corner);
+
+			while (inset < radius && coverage[inset] != 255)
+				inset++;
+			for (int i = 0; i < inset; i++) {
+				colour edge = (tone & 0x00ffffff) |
+						((coverage[i] * opacity + 127) / 255) << 24;
+
+				left[i] = edge;
+				right[inset - 1 - i] = edge;
+			}
+		}
+		if (w > 2 * inset) {
+			nsfb_bbox_t fill = { x + inset, py, x + w - inset, py + 1 };
+
+			if (opacity == 255)
+				nsfb_plot_rectangle_fill(surface, &fill, tone);
+			else
+				nsfb_plot_bitmap(surface, &fill, &tone, 1, 1, 1, true);
+		}
+		if (inset != 0) {
+			nsfb_bbox_t start = { x, py, x + inset, py + 1 };
+			nsfb_bbox_t end = { x + w - inset, py, x + w, py + 1 };
+
+			nsfb_plot_bitmap(surface, &start, left, inset, 1, inset, true);
+			nsfb_plot_bitmap(surface, &end, right, inset, 1, inset, true);
+		}
+	}
+}
 
 static int
 fb_redraw_fill(fbtk_widget_t *widget, fbtk_callback_info *cbi)

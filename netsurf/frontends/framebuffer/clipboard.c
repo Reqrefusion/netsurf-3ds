@@ -39,6 +39,11 @@ static struct gui_clipboard {
 	size_t length;
 } gui_clipboard;
 
+bool framebuffer_clipboard_has_text(void)
+{
+	return gui_clipboard.length != 0;
+}
+
 
 /**
  * Core asks front end for clipboard contents.

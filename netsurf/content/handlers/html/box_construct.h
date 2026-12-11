@@ -84,6 +84,10 @@
 nserror dom_to_box(struct dom_node *n, struct html_content *c, box_construct_complete_cb cb, void **box_conversion_context);
 
 
+/** Build render boxes without yielding between DOM nodes. */
+nserror dom_to_box_sync(struct dom_node *n, struct html_content *c,
+		box_construct_complete_cb cb);
+
 /**
  * aborts any ongoing box construction
  */

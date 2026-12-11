@@ -165,7 +165,7 @@ method EventTarget::addEventListener()
 	/* type callback type */
 	duk_push_this(ctx);
 	/* type callback type this(=EventTarget) */
-	if (dukky_event_target_push_listeners(ctx, false) && priv->is_node) {
+	if (dukky_event_target_push_listeners(ctx, false)) {
 		/* Take a moment to register a JS callback */
 		duk_size_t ev_ty_l;
 		const char *ev_ty = duk_to_lstring(ctx, -3, &ev_ty_l);
@@ -177,10 +177,13 @@ method EventTarget::addEventListener()
 			      "Oh dear, failed to create dom_string in addEventListener()");
 			return 0;
 		}
-		dukky_register_event_listener_for(
-			ctx, (dom_element *)((node_private_t *)priv)->node,
-			ev_ty_s,
-			!!(flags & ELF_CAPTURE));
+		if (priv->is_node) {
+			dukky_register_event_listener_for(
+				ctx, (dom_element *)((node_private_t *)priv)->node,
+				ev_ty_s, !!(flags & ELF_CAPTURE));
+		} else {
+			dukky_register_window_event(ctx, ev_ty_s);
+		}
 		dom_string_unref(ev_ty_s);
 	}
 	/* type callback typelisteners */

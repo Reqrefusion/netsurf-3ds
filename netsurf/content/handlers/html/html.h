@@ -45,6 +45,7 @@ struct imagemap;
 struct object_params;
 struct plotters;
 struct textarea;
+struct dom_node;
 struct scrollbar;
 struct scrollbar_msg_data;
 struct search_context;
@@ -157,6 +158,13 @@ struct content_html_iframe {
  * \return NSERROR_OK on success otherwise appropriate error code
  */
 nserror html_init(void);
+
+/** Dispatch a physical key event. Returns true when its default is canceled. */
+bool html_dispatch_key(struct hlcache_handle *h, uint32_t key, bool pressed);
+
+/** Get the focused editable textarea and its owning DOM node, if any. */
+struct textarea *html_focused_textarea(struct hlcache_handle *h,
+		struct dom_node **node, bool *password);
 
 /**
  * redraw a specific box

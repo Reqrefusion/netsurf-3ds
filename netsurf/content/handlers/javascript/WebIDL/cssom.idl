@@ -146,6 +146,9 @@ partial interface Window {
 };
 
 partial interface Element {
+  attribute double scrollTop;
+  readonly attribute long clientWidth;
+  readonly attribute long clientHeight;
   PseudoElement? pseudo(DOMString pseudoElt );
 };
 

@@ -125,6 +125,10 @@ netsurf_render_log(void *_ctx,
 
 	/* Log entries aren't newline terminated add one for clarity */
 	fputc('\n', logfile);
+
+	/* Flush every entry: the log is also the only diagnostic available
+	 * when the browser crashes, so it must never sit in a stdio buffer. */
+	fflush(logfile);
 }
 
 /* exported interface documented in utils/log.h */
@@ -236,6 +240,13 @@ nserror nslog_init(nslog_ensure_t *ensure, int *pargc, char **argv)
 	} else {
 		/* default is logging to stderr */
 		logfile = fopen("/nsfb.log", "a+");
+	}
+
+	if (logfile != NULL) {
+		/* Unbuffered output: log lines must reach the SD card
+		 * immediately so they survive crashes and can be read while
+		 * the browser is still running. */
+		setvbuf(logfile, NULL, _IONBF, 0);
 	}
 
 	/* ensure output file handle is correctly configured */

@@ -3643,8 +3643,10 @@ bool layout_block_context(
 			overflow_y = css_computed_overflow_y(box->style);
 		}
 
-		/* Blocks establishing a block formatting context get minimum
-		 * left and right margins to avoid any floats. */
+		/* Blocks establishing a block formatting context avoid floats.
+		 * A box with a fixed or minimum width may need to move below
+		 * a float when the remaining space is too narrow for its border box.
+		 */
 		lm = rm = 0;
 
 		if (box->type == BOX_FLEX ||
@@ -3654,30 +3656,37 @@ bool layout_block_context(
 					box->style &&
 					(overflow_x != CSS_OVERFLOW_VISIBLE ||
 					 overflow_y != CSS_OVERFLOW_VISIBLE)) {
-				/* box establishes new block formatting context
-				 * so available width may be diminished due to
-				 * floats. */
-				int x0, x1, top;
-				struct box *left, *right;
-				top = cy + max_pos_margin - max_neg_margin;
-				top = (top > y) ? top : y;
-				x0 = cx;
-				x1 = cx + box->parent->width -
+				int top = max(cy + max_pos_margin - max_neg_margin, y);
+				int right_edge = cx + box->parent->width -
 						box->parent->padding[LEFT] -
 						box->parent->padding[RIGHT];
-				find_sides(block->float_children, top, top,
-						&x0, &x1, &left, &right);
-				/* calculate min required left & right margins
-				 * needed to avoid floats */
-				lm = x0 - cx;
-				rm = cx + box->parent->width -
-						box->parent->padding[LEFT] -
-						box->parent->padding[RIGHT] -
-						x1;
+
+				for (;;) {
+					int x0 = cx, x1 = right_edge, outer_width;
+					struct box *left, *right;
+
+					find_sides(block->float_children, top, top,
+							&x0, &x1, &left, &right);
+					lm = x0 - cx;
+					rm = right_edge - x1;
+					layout_block_find_dimensions(&content->unit_len_ctx,
+							box->parent->width, viewport_height, lm, rm, box);
+					outer_width = box->width + box->padding[LEFT] + box->padding[RIGHT] +
+							box->border[LEFT].width + box->border[RIGHT].width;
+					if (outer_width <= x1 - x0 || (left == NULL && right == NULL))
+						break;
+					if (left == NULL)
+						top = right->y + right->height;
+					else if (right == NULL)
+						top = left->y + left->height;
+					else
+						top = min(left->y + left->height, right->y + right->height);
+					y = ++top;
+				}
+			} else {
+				layout_block_find_dimensions(&content->unit_len_ctx,
+						box->parent->width, viewport_height, 0, 0, box);
 			}
-			layout_block_find_dimensions(&content->unit_len_ctx,
-					box->parent->width,
-					viewport_height, lm, rm, box);
 			if (box->type == BOX_BLOCK && !(box->flags & IFRAME)) {
 				layout_block_add_scrollbar(box, RIGHT);
 				layout_block_add_scrollbar(box, BOTTOM);

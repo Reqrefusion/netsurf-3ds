@@ -81,5 +81,8 @@ enum input_key {
  */
 bool browser_window_key_press(struct browser_window *bw, uint32_t key);
 
+/** Send a physical key to the page before the frontend performs its default action. */
+bool browser_window_dispatch_key(struct browser_window *bw, uint32_t key, bool pressed);
+
 
 #endif

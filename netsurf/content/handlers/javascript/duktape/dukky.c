@@ -1140,6 +1140,75 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 	return true;
 }
 
+/* The JS receiver is on top of the stack and remains there on return. */
+static void dukky_call_event_listeners(duk_context *ctx, dom_event *evt,
+		dom_string *name, bool capture)
+{
+	duk_idx_t receiver = duk_get_top_index(ctx);
+	duk_uarridx_t index, count = 0;
+
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_dup(ctx, receiver);
+	if (dukky_event_target_push_listeners(ctx, true)) {
+		duk_pop(ctx);
+		return;
+	}
+
+	/* Snapshot the listeners added so far. Remove once-listeners only as
+	 * they are called, and skip anything removed by an earlier callback.
+	 */
+	duk_push_array(ctx);
+	for (index = 0; duk_get_prop_index(ctx, -2, index); index++) {
+		duk_put_prop_index(ctx, -2, count++);
+	}
+	duk_pop(ctx);
+
+	for (index = 0; index < count; index++) {
+		event_listener_flags flags;
+
+		duk_get_prop_index(ctx, -1, index);
+		if (duk_get_prop_index(ctx, -1, 2)) {
+			duk_pop_2(ctx);
+			continue;
+		}
+		duk_pop(ctx);
+		duk_get_prop_index(ctx, -1, 1);
+		flags = (event_listener_flags)duk_get_int(ctx, -1);
+		duk_pop(ctx);
+		if (((flags & ELF_CAPTURE) != 0) != capture) {
+			duk_pop(ctx);
+			continue;
+		}
+		if (flags & ELF_ONCE) {
+			duk_size_t length = duk_get_length(ctx, -3);
+			duk_uarridx_t entry;
+
+			for (entry = 0; entry < length; entry++) {
+				duk_get_prop_index(ctx, -3, entry);
+				bool match = duk_strict_equals(ctx, -1, -2);
+				duk_pop(ctx);
+				if (match) {
+					duk_dup(ctx, -3);
+					dukky_shuffle_array(ctx, entry);
+					duk_pop(ctx);
+					break;
+				}
+			}
+		}
+		duk_get_prop_index(ctx, -1, 0);
+		duk_dup(ctx, receiver);
+		dukky_push_event(ctx, evt);
+		dukky_reset_start_time(ctx);
+		if (duk_pcall_method(ctx, 1) != DUK_EXEC_SUCCESS) {
+			dukky_dump_error(ctx);
+		} else if (duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1)) {
+			dom_event_prevent_default(evt);
+		}
+		duk_pop_2(ctx);
+	}
+	duk_set_top(ctx, receiver + 1);
+}
+
 static void dukky_generic_event_handler(dom_event *evt, void *pw)
 {
 	duk_context *ctx = (duk_context *)pw;
@@ -1147,9 +1216,6 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 	dom_exception exc;
 	dom_event_target *targ;
 	dom_event_flow_phase phase;
-	duk_uarridx_t idx;
-	event_listener_flags flags;
-
 	NSLOG(dukky, DEBUG, "Handling an event in duktape interface...");
 	exc = dom_event_get_type(evt, &name);
 	if (exc != DOM_NO_ERR) {
@@ -1233,112 +1299,54 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 	}
 	duk_pop(ctx);
 handle_extras:
-	/* ... */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
-	dukky_push_node(ctx, (dom_node *)targ);
-	/* ... type node */
-	if (dukky_event_target_push_listeners(ctx, true)) {
-		/* Nothing to do */
+	if (dukky_push_node(ctx, (dom_node *)targ)) {
+		dukky_call_event_listeners(ctx, evt, name, phase == DOM_CAPTURING_PHASE);
 		duk_pop(ctx);
-		goto out;
 	}
-	/* ... sublisteners */
-	duk_push_array(ctx);
-	/* ... sublisteners copy */
-	idx = 0;
-	while (duk_get_prop_index(ctx, -2, idx)) {
-		/* ... sublisteners copy handler */
-		duk_get_prop_index(ctx, -1, 1);
-		/* ... sublisteners copy handler flags */
-		if ((event_listener_flags)duk_to_int(ctx, -1) & ELF_ONCE) {
-			duk_dup(ctx, -4);
-			/* ... subl copy handler flags subl */
-			dukky_shuffle_array(ctx, idx);
-			duk_pop(ctx);
-			/* ... subl copy handler flags */
-		}
-		duk_pop(ctx);
-		/* ... sublisteners copy handler */
-		duk_put_prop_index(ctx, -2, idx);
-		/* ... sublisteners copy */
-		idx++;
-	}
-	/* ... sublisteners copy undefined */
-	duk_pop(ctx);
-	/* ... sublisteners copy */
-	duk_insert(ctx, -2);
-	/* ... copy sublisteners */
-	duk_pop(ctx);
-	/* ... copy */
-	idx = 0;
-	while (duk_get_prop_index(ctx, -1, idx++)) {
-		/* ... copy handler */
-		if (duk_get_prop_index(ctx, -1, 2)) {
-			/* ... copy handler meh */
-			duk_pop_2(ctx);
-			continue;
-		}
-		duk_pop(ctx);
-		duk_get_prop_index(ctx, -1, 0);
-		duk_get_prop_index(ctx, -2, 1);
-		/* ... copy handler callback flags */
-		flags = (event_listener_flags)duk_get_int(ctx, -1);
-		duk_pop(ctx);
-		/* ... copy handler callback */
-		if (((phase == DOM_CAPTURING_PHASE) && !(flags & ELF_CAPTURE)) ||
-		    ((phase != DOM_CAPTURING_PHASE) && (flags & ELF_CAPTURE))) {
-			duk_pop_2(ctx);
-			/* ... copy */
-			continue;
-		}
-		/* ... copy handler callback */
-		dukky_push_node(ctx, (dom_node *)targ);
-		/* ... copy handler callback node */
-		dukky_push_event(ctx, evt);
-		/* ... copy handler callback node event */
-		dukky_reset_start_time(ctx);
-		if (duk_pcall_method(ctx, 1) != 0) {
-			/* Failed to run the method */
-			/* ... copy handler err */
-			NSLOG(dukky, DEBUG,
-			      "OH NOES! An error running a callback.  Meh.");
-			exc = dom_event_stop_immediate_propagation(evt);
-			if (exc != DOM_NO_ERR)
-				NSLOG(dukky, DEBUG,
-				      "WORSE! could not stop propagation");
-			duk_get_prop_string(ctx, -1, "name");
-			duk_get_prop_string(ctx, -2, "message");
-			duk_get_prop_string(ctx, -3, "fileName");
-			duk_get_prop_string(ctx, -4, "lineNumber");
-			duk_get_prop_string(ctx, -5, "stack");
-			/* ... err name message fileName lineNumber stack */
-			NSLOG(dukky, DEBUG, "Uncaught error in JS: %s: %s",
-			      duk_safe_to_string(ctx, -5),
-			      duk_safe_to_string(ctx, -4));
-			NSLOG(dukky, DEBUG,
-			      "              was at: %s line %s",
-			      duk_safe_to_string(ctx, -3),
-			      duk_safe_to_string(ctx, -2));
-			NSLOG(dukky, DEBUG, "         Stack trace: %s",
-			      duk_safe_to_string(ctx, -1));
-
-			duk_pop_n(ctx, 7);
-			/* ... copy */
-			continue;
-		}
-		/* ... copy handler result */
-		if (duk_is_boolean(ctx, -1) &&
-		    duk_to_boolean(ctx, -1) == 0) {
-			dom_event_prevent_default(evt);
-		}
-		duk_pop_2(ctx);
-		/* ... copy */
-	}
-	duk_pop_2(ctx);
-out:
-	/* ... */
 	dom_node_unref(targ);
 	dom_string_unref(name);
+}
+
+static void dukky_window_event_handler(dom_event *evt, void *pw)
+{
+	duk_context *ctx = pw;
+	dom_string *name;
+	dom_event_flow_phase phase;
+
+	if (dom_event_get_event_phase(evt, &phase) != DOM_NO_ERR ||
+	    phase == DOM_AT_TARGET ||
+	    dom_event_get_type(evt, &name) != DOM_NO_ERR) {
+		return;
+	}
+	duk_push_global_object(ctx);
+	dukky_call_event_listeners(ctx, evt, name, phase == DOM_CAPTURING_PHASE);
+	duk_pop(ctx);
+	dom_string_unref(name);
+}
+
+void dukky_register_window_event(duk_context *ctx, dom_string *name)
+{
+	dom_event_listener *listener;
+	dom_document *document;
+
+	/* Load is dispatched directly on the Window when HTML finishes. */
+	if (dom_string_isequal(name, corestring_dom_load)) {
+		return;
+	}
+	duk_get_global_string(ctx, MAGIC(WindowDocument));
+	document = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (document == NULL ||
+	    dom_event_listener_create(dukky_window_event_handler, ctx, &listener) != DOM_NO_ERR) {
+		return;
+	}
+
+	/* The document is the end of libdom's event path. Forward both phases
+	 * from there for events that travel between the document and its nodes.
+	 */
+	dom_event_target_add_event_listener(document, name, listener, true);
+	dom_event_target_add_event_listener(document, name, listener, false);
+	dom_event_listener_unref(listener);
 }
 
 void dukky_register_event_listener_for(duk_context *ctx,
@@ -1601,7 +1609,10 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
 		return true;
 	}
 	dukky_enter_thread(thread);
-	/* ... */
+	duk_push_global_object(CTX);
+	dukky_call_event_listeners(CTX, evt, corestring_dom_load, true);
+	dukky_call_event_listeners(CTX, evt, corestring_dom_load, false);
+	duk_pop(CTX);
 	duk_get_global_string(CTX, HANDLER_MAGIC);
 	/* ... handlers */
 	duk_push_lstring(CTX, "load", 4);

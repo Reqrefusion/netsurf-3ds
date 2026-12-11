@@ -15,17 +15,64 @@ class CanvasRenderingContext2D {
       private int height;
       private size_t stride;
       private dom_event_listener *listener;
+
+      /* Drawing state (transform, styles, text settings) */
+      private double m_a;
+      private double m_b;
+      private double m_c;
+      private double m_d;
+      private double m_e;
+      private double m_f;
+      private uint32_t fill_colour;
+      private uint32_t stroke_colour;
+      private double line_width;
+      private double global_alpha;
+      private double font_size;
+      private int font_weight;
+      private int font_italic;
+      private int font_family;
+      private int text_align;
+      private int text_baseline;
+
+      /* Current path, stored as a stream of commands and coordinates */
+      private double *path;
+      private int path_len;
+      private int path_cap;
+      private double last_x;
+      private double last_y;
+      private double sub_x;
+      private double sub_y;
+
+      /* Saved drawing states */
+      private void *save_stack;
+      private int save_depth;
+
       prologue %{
 /* prologue */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include <libnsfb.h>
+#include <libnsfb_plot.h>
+
 #include "desktop/gui_internal.h"
 #include "desktop/gui_table.h"
 #include "netsurf/bitmap.h"
+#include "netsurf/content.h"
+#include "netsurf/layout.h"
+#include "netsurf/plotters.h"
+#include "netsurf/plot_style.h"
 #include "utils/corestrings.h"
 /* It's a smidge naughty of us to read
  * this particular header, but we're needing
  * to redraw the node we represent
  */
 #include "content/handlers/html/private.h"
+#include "content/handlers/html/box.h"
+struct fbtk_bitmap;
+#include "framebuffer/framebuffer.h"
 
 static void redraw_node(dom_node *node)
 {
@@ -203,6 +250,46 @@ static nserror canvas2d_create_bitmap(dom_node *node, struct bitmap **bitmap_out
 	return NSERROR_OK;
 }
 
+/* Recreate the backing bitmap if the canvas dimensions changed */
+static void canvas2d__resize(canvas_rendering_context2d_private_t *priv)
+{
+	dom_ulong width;
+	dom_ulong height;
+	struct bitmap *newbitmap, *oldbitmap = NULL;
+	size_t stride;
+	dom_exception exc;
+
+	exc = dom_html_canvas_element_get_width(priv->canvas, &width);
+	if (exc != DOM_NO_ERR) return;
+	exc = dom_html_canvas_element_get_height(priv->canvas, &height);
+	if (exc != DOM_NO_ERR) return;
+
+	if ((int)width == priv->width && (int)height == priv->height) return;
+
+	newbitmap = guit->bitmap->create((int)width, (int)height, BITMAP_NONE);
+	if (newbitmap == NULL) return;
+
+	stride = guit->bitmap->get_rowstride(newbitmap);
+	memset(guit->bitmap->get_buffer(newbitmap), 0, stride * height);
+	guit->bitmap->modified(newbitmap);
+
+	if (dom_node_set_user_data(priv->canvas,
+				   corestring_dom___ns_key_canvas_node_data,
+				   newbitmap, canvas2d_user_data_handler,
+				   &oldbitmap) != DOM_NO_ERR) {
+		guit->bitmap->destroy(newbitmap);
+		return;
+	}
+	if (oldbitmap != NULL) {
+		guit->bitmap->destroy(oldbitmap);
+	}
+
+	priv->bitmap = newbitmap;
+	priv->width = (int)width;
+	priv->height = (int)height;
+	priv->stride = stride;
+}
+
 /**
  * Handle subtree modified events for our canvas node
  *
@@ -217,58 +304,15 @@ static void
 canvas2d__handle_dom_event(dom_event *evt, void *pw)
 {
 	canvas_rendering_context2d_private_t *priv = pw;
-	dom_ulong width;
-	dom_ulong height;
-	dom_exception exc;
-	struct bitmap *newbitmap, *oldbitmap = NULL;
-	size_t stride;
 	dom_event_flow_phase phase;
-	
+	dom_exception exc;
+
 	exc = dom_event_get_event_phase(evt, &phase);
 	assert(exc == DOM_NO_ERR);
 	/* If we're not being hit right now, we're not up for it */
 	if (phase != DOM_AT_TARGET) return;
-	
-	/* Rather than being complex about things, let's just work out
-	 * what the width and height are and hope nothing else matters
-	 */
-	
-	exc = dom_html_canvas_element_get_width(priv->canvas, &width);
-	if (exc != DOM_NO_ERR) return;
-	exc = dom_html_canvas_element_get_height(priv->canvas, &height);
-	if (exc != DOM_NO_ERR) return;
-	
-	if ((int)height == priv->height && (int)width == priv->width) return;
-	
-	/* Okay, we need to reallocate our bitmap and re-cache values */
-	
-	newbitmap = guit->bitmap->create(width, height, BITMAP_NONE);
-	stride = guit->bitmap->get_rowstride(newbitmap);
 
-	if (newbitmap != NULL) {
-		memset(guit->bitmap->get_buffer(newbitmap),
-		       0,
-		       stride * height);
-		guit->bitmap->modified(newbitmap);
-	}
-
-	if (dom_node_set_user_data(priv->canvas,
-				   corestring_dom___ns_key_canvas_node_data,
-				   newbitmap, canvas2d_user_data_handler,
-				   &oldbitmap) == DOM_NO_ERR) {
-		if (oldbitmap != NULL)
-			guit->bitmap->destroy(oldbitmap);
-	} else {
-		guit->bitmap->destroy(newbitmap);
-		/* We'll stick with the old, odd though that might be */
-		return;
-	}
-
-	/* Cache the new values */
-	priv->width = (int)width;
-	priv->height = (int)height;
-	priv->stride = stride;
-	priv->bitmap = newbitmap;
+	canvas2d__resize(priv);
 }
 
 typedef struct {
@@ -337,6 +381,724 @@ canvas2d__copy_bitmap_to_bitmap(copy_operation *op)
 	return true;
 }
 
+/* ------------------------------------------------------------------ */
+/* Canvas 2D drawing helpers                                          */
+/* ------------------------------------------------------------------ */
+
+#define CANVAS2D_PI 3.14159265358979323846
+#define CANVAS2D_SAVE_MAX 16
+
+/* Path command opcodes, followed by their coordinates in priv->path */
+#define CANVAS2D_OP_MOVE  0.0
+#define CANVAS2D_OP_LINE  1.0
+#define CANVAS2D_OP_QUAD  2.0
+#define CANVAS2D_OP_CUBIC 3.0
+#define CANVAS2D_OP_CLOSE 4.0
+
+/* One entry on the save()/restore() stack */
+typedef struct canvas2d_gstate {
+	double a, b, c, d, e, f;
+	uint32_t fill_colour;
+	uint32_t stroke_colour;
+	double line_width;
+	double global_alpha;
+	double font_size;
+	int font_weight;
+	int font_italic;
+	int font_family;
+	int text_align;
+	int text_baseline;
+} canvas2d_gstate;
+
+/* Round a double to the nearest integer */
+static int canvas2d__round(double v)
+{
+	return (int)(v + (v >= 0 ? 0.5 : -0.5));
+}
+
+/* Read a numeric argument, mapping NaN and infinities to zero */
+static double canvas2d__num(duk_context *ctx, duk_idx_t idx)
+{
+	double v = duk_get_number(ctx, idx);
+	if (isnan(v) || isinf(v)) return 0;
+	return v;
+}
+
+/* Convert a CSS ARGB colour and global alpha to an nsfb AABBGGRR colour */
+static nsfb_colour_t canvas2d__css_to_nsfb(uint32_t css, double global_alpha)
+{
+	uint32_t a = (css >> 24) & 0xff;
+	uint32_t r = (css >> 16) & 0xff;
+	uint32_t g = (css >> 8) & 0xff;
+	uint32_t b = css & 0xff;
+	double aa = a * global_alpha;
+
+	if (aa < 0) aa = 0;
+	if (aa > 255) aa = 255;
+	a = (uint32_t)(aa + 0.5);
+
+	return (a << 24) | (b << 16) | (g << 8) | r;
+}
+
+static int canvas2d__hex_digit(char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+/* Parse a CSS colour string into 0xAARRGGBB */
+static bool canvas2d__parse_colour(const char *str, size_t len, uint32_t *out)
+{
+	while (len > 0 && (*str == ' ' || *str == '\t')) { str++; len--; }
+	while (len > 0 && (str[len - 1] == ' ' || str[len - 1] == '\t')) len--;
+
+	if (len == 0) return false;
+
+	if (str[0] == '#') {
+		int v[8];
+		size_t i, n = len - 1;
+		if (n != 3 && n != 4 && n != 6 && n != 8) return false;
+		for (i = 0; i < n; i++) {
+			v[i] = canvas2d__hex_digit(str[i + 1]);
+			if (v[i] < 0) return false;
+		}
+		if (n == 3) {
+			*out = 0xff000000u | ((uint32_t)(v[0] * 17) << 16) |
+				((uint32_t)(v[1] * 17) << 8) | (uint32_t)(v[2] * 17);
+		} else if (n == 4) {
+			*out = ((uint32_t)(v[3] * 17) << 24) |
+				((uint32_t)(v[0] * 17) << 16) |
+				((uint32_t)(v[1] * 17) << 8) | (uint32_t)(v[2] * 17);
+		} else if (n == 6) {
+			*out = 0xff000000u |
+				((uint32_t)(v[0] * 16 + v[1]) << 16) |
+				((uint32_t)(v[2] * 16 + v[3]) << 8) |
+				(uint32_t)(v[4] * 16 + v[5]);
+		} else {
+			*out = ((uint32_t)(v[6] * 16 + v[7]) << 24) |
+				((uint32_t)(v[0] * 16 + v[1]) << 16) |
+				((uint32_t)(v[2] * 16 + v[3]) << 8) |
+				(uint32_t)(v[4] * 16 + v[5]);
+		}
+		return true;
+	}
+
+	if ((len >= 4 && strncmp(str, "rgb(", 4) == 0) ||
+	    (len >= 5 && strncmp(str, "rgba(", 5) == 0)) {
+		const char *p = str + (str[3] == 'a' ? 5 : 4);
+		const char *end = str + len;
+		double comp[4] = { 0, 0, 0, 1 };
+		int i;
+		for (i = 0; i < 4 && p < end; i++) {
+			char *ep;
+			comp[i] = strtod(p, &ep);
+			if (ep == p) break;
+			p = ep;
+			while (p < end && (*p == ',' || *p == ' ')) p++;
+			if (p < end && *p == ')') break;
+		}
+		for (i = 0; i < 4; i++) {
+			if (comp[i] < 0) comp[i] = 0;
+			if (i == 3) {
+				if (comp[i] > 1) comp[i] = 1;
+			} else if (comp[i] > 255) {
+				comp[i] = 255;
+			}
+		}
+		*out = ((uint32_t)(comp[3] * 255 + 0.5) << 24) |
+			((uint32_t)(comp[0] + 0.5) << 16) |
+			((uint32_t)(comp[1] + 0.5) << 8) |
+			(uint32_t)(comp[2] + 0.5);
+		return true;
+	}
+
+	{
+		static const struct {
+			const char *name;
+			uint32_t argb;
+		} named[] = {
+			{ "black", 0xff000000 }, { "white", 0xffffffff },
+			{ "red", 0xffff0000 }, { "green", 0xff008000 },
+			{ "lime", 0xff00ff00 }, { "blue", 0xff0000ff },
+			{ "yellow", 0xffffff00 }, { "cyan", 0xff00ffff },
+			{ "aqua", 0xff00ffff }, { "magenta", 0xffff00ff },
+			{ "fuchsia", 0xffff00ff }, { "gray", 0xff808080 },
+			{ "grey", 0xff808080 }, { "silver", 0xffc0c0c0 },
+			{ "maroon", 0xff800000 }, { "olive", 0xff808000 },
+			{ "navy", 0xff000080 }, { "teal", 0xff008080 },
+			{ "purple", 0xff800080 }, { "orange", 0xffffa500 },
+			{ "pink", 0xffffc0cb }, { "brown", 0xffa52a2a },
+			{ "gold", 0xffffd700 },
+			{ "transparent", 0x00000000 },
+		};
+		size_t i;
+		for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+			size_t nl = strlen(named[i].name);
+			if (nl == len && strncasecmp(str, named[i].name, nl) == 0) {
+				*out = named[i].argb;
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+/* Parse a CSS font shorthand into the context's font state */
+static void canvas2d__parse_font(canvas_rendering_context2d_private_t *priv,
+				const char *str)
+{
+	double size = 10;
+	int weight = 400;
+	int italic = 0;
+	int family = 0;
+	const char *p = str;
+
+	if (str == NULL) return;
+
+	/* Find the size token (a number followed by a unit) */
+	while (*p != '\0') {
+		if ((*p >= '0' && *p <= '9') || *p == '.') {
+			char *end;
+			double v = strtod(p, &end);
+			if (end != p) {
+				if (strncmp(end, "px", 2) == 0) {
+					size = v;
+					break;
+				} else if (strncmp(end, "pt", 2) == 0) {
+					size = v * 4.0 / 3.0;
+					break;
+				} else if (strncmp(end, "em", 2) == 0) {
+					size = v * 16;
+					break;
+				} else if (strncmp(end, "%", 1) == 0) {
+					size = v * 0.16;
+					break;
+				}
+				p = end;
+				continue;
+			}
+		}
+		p++;
+	}
+
+	if (size < 1) size = 1;
+	if (size > 512) size = 512;
+
+	if (strstr(str, "bold") != NULL ||
+	    strstr(str, "700") != NULL ||
+	    strstr(str, "800") != NULL ||
+	    strstr(str, "900") != NULL)
+		weight = 700;
+
+	if (strstr(str, "italic") != NULL || strstr(str, "oblique") != NULL)
+		italic = 1;
+
+	if (strstr(str, "monospace") != NULL) family = 2;
+	else if (strstr(str, "sans-serif") != NULL) family = 0;
+	else if (strstr(str, "serif") != NULL) family = 1;
+	else if (strstr(str, "cursive") != NULL) family = 3;
+	else if (strstr(str, "fantasy") != NULL) family = 4;
+
+	priv->font_size = size;
+	priv->font_weight = weight;
+	priv->font_italic = italic;
+	priv->font_family = family;
+}
+
+/* Build a plot font style from the current context state */
+static void canvas2d__fill_fstyle(canvas_rendering_context2d_private_t *priv,
+				 plot_font_style_t *fstyle,
+				 uint32_t colour)
+{
+	memset(fstyle, 0, sizeof(*fstyle));
+	fstyle->families = NULL;
+	fstyle->family = (plot_font_generic_family_t)priv->font_family;
+	fstyle->size = (plot_style_fixed)((priv->font_size * 0.75 *
+					  PLOT_STYLE_SCALE) + 0.5);
+	if (fstyle->size < plot_style_int_to_fixed(1))
+		fstyle->size = plot_style_int_to_fixed(1);
+	fstyle->weight = priv->font_weight;
+	fstyle->flags = priv->font_italic ? FONTF_ITALIC : FONTF_NONE;
+	fstyle->background = 0;
+	fstyle->foreground = canvas2d__css_to_nsfb(colour, priv->global_alpha);
+}
+
+/* Apply the current transform to a point */
+static void canvas2d__transform_point(canvas_rendering_context2d_private_t *priv,
+				     double *x, double *y)
+{
+	double tx = priv->m_a * (*x) + priv->m_c * (*y) + priv->m_e;
+	double ty = priv->m_b * (*x) + priv->m_d * (*y) + priv->m_f;
+	*x = tx;
+	*y = ty;
+}
+
+/* ------------------------------------------------------------------ */
+/* Path building                                                      */
+/* ------------------------------------------------------------------ */
+
+static bool canvas2d__path_reserve(canvas_rendering_context2d_private_t *priv,
+				  int needed)
+{
+	int newcap;
+	double *np;
+
+	if (priv->path_cap >= needed) return true;
+
+	newcap = priv->path_cap > 0 ? priv->path_cap : 64;
+	while (newcap < needed) newcap *= 2;
+
+	np = realloc(priv->path, (size_t)newcap * sizeof(double));
+	if (np == NULL) return false;
+
+	priv->path = np;
+	priv->path_cap = newcap;
+	return true;
+}
+
+static bool canvas2d__path_push(canvas_rendering_context2d_private_t *priv,
+			       const double *values, int count)
+{
+	if (!canvas2d__path_reserve(priv, priv->path_len + count))
+		return false;
+	memcpy(priv->path + priv->path_len, values, (size_t)count * sizeof(double));
+	priv->path_len += count;
+	return true;
+}
+
+static void canvas2d__path_move_to(canvas_rendering_context2d_private_t *priv,
+				  double x, double y)
+{
+	double v[3] = { CANVAS2D_OP_MOVE, x, y };
+	canvas2d__path_push(priv, v, 3);
+	priv->last_x = x;
+	priv->last_y = y;
+	priv->sub_x = x;
+	priv->sub_y = y;
+}
+
+/* Return the opcode of the last command in the path, or -1 */
+static double canvas2d__path_last_op(canvas_rendering_context2d_private_t *priv)
+{
+	int i = 0;
+	double last = -1;
+
+	while (i < priv->path_len) {
+		last = priv->path[i];
+		if (last == CANVAS2D_OP_MOVE || last == CANVAS2D_OP_LINE) {
+			i += 3;
+		} else if (last == CANVAS2D_OP_QUAD) {
+			i += 5;
+		} else if (last == CANVAS2D_OP_CUBIC) {
+			i += 7;
+		} else {
+			i += 1;
+		}
+	}
+	return last;
+}
+
+static void canvas2d__path_line_to(canvas_rendering_context2d_private_t *priv,
+				  double x, double y)
+{
+	double v[3] = { CANVAS2D_OP_LINE, x, y };
+
+	if (priv->path_len == 0 ||
+	    canvas2d__path_last_op(priv) == CANVAS2D_OP_CLOSE) {
+		/* No current subpath: lineTo behaves like moveTo */
+		double m[3] = { CANVAS2D_OP_MOVE, priv->sub_x, priv->sub_y };
+		canvas2d__path_push(priv, m, 3);
+	}
+	canvas2d__path_push(priv, v, 3);
+	priv->last_x = x;
+	priv->last_y = y;
+}
+
+static void canvas2d__path_quad_to(canvas_rendering_context2d_private_t *priv,
+				  double cx, double cy, double x, double y)
+{
+	double v[5] = { CANVAS2D_OP_QUAD, cx, cy, x, y };
+	canvas2d__path_push(priv, v, 5);
+	priv->last_x = x;
+	priv->last_y = y;
+}
+
+static void canvas2d__path_cubic_to(canvas_rendering_context2d_private_t *priv,
+				   double c1x, double c1y,
+				   double c2x, double c2y,
+				   double x, double y)
+{
+	double v[7] = { CANVAS2D_OP_CUBIC, c1x, c1y, c2x, c2y, x, y };
+	canvas2d__path_push(priv, v, 7);
+	priv->last_x = x;
+	priv->last_y = y;
+}
+
+static void canvas2d__path_close(canvas_rendering_context2d_private_t *priv)
+{
+	double v = CANVAS2D_OP_CLOSE;
+	if (priv->path_len == 0) return;
+	canvas2d__path_push(priv, &v, 1);
+	priv->last_x = priv->sub_x;
+	priv->last_y = priv->sub_y;
+}
+
+/* Append an elliptical arc, flattened into line segments */
+static void canvas2d__path_arc(canvas_rendering_context2d_private_t *priv,
+			      double cx, double cy,
+			      double rx, double ry,
+			      double rotation,
+			      double start, double end,
+			      bool anticlockwise)
+{
+	double sweep;
+	double cosr = cos(rotation);
+	double sinr = sin(rotation);
+	int segments;
+	int i;
+	double angle;
+
+	if (rx < 0) rx = -rx;
+	if (ry < 0) ry = -ry;
+
+	if (anticlockwise) {
+		while (end > start) end -= 2 * CANVAS2D_PI;
+		sweep = end - start;
+	} else {
+		while (end < start) end += 2 * CANVAS2D_PI;
+		sweep = end - start;
+	}
+	if (fabs(sweep) < 1e-9) return;
+
+	segments = (int)(fabs(sweep) / 0.1) + 1;
+	if (segments < 8) segments = 8;
+	if (segments > 360) segments = 360;
+
+	for (i = 0; i <= segments; i++) {
+		double ex, ey, px, py;
+		angle = start + sweep * i / segments;
+		ex = rx * cos(angle);
+		ey = ry * sin(angle);
+		px = cx + ex * cosr - ey * sinr;
+		py = cy + ex * sinr + ey * cosr;
+		if (i == 0 && priv->path_len == 0) {
+			canvas2d__path_move_to(priv, px, py);
+		} else {
+			canvas2d__path_line_to(priv, px, py);
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Path rendering                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Convert the accumulated canvas path into libnsfb path operations,
+ * applying the current transform.
+ */
+static bool
+canvas2d__path_to_nsfb(canvas_rendering_context2d_private_t *priv,
+		       nsfb_plot_pathop_t **ops_out,
+		       int *opc_out)
+{
+	nsfb_plot_pathop_t *ops;
+	int i = 0;
+	int n = 0;
+	int sx = 0, sy = 0;
+
+	if (priv->path_len <= 0) return false;
+
+	ops = malloc((size_t)(priv->path_len + 1) * sizeof(*ops));
+	if (ops == NULL) return false;
+
+	while (i < priv->path_len) {
+		double op = priv->path[i];
+		if (op == CANVAS2D_OP_MOVE || op == CANVAS2D_OP_LINE) {
+			double x = priv->path[i + 1];
+			double y = priv->path[i + 2];
+			canvas2d__transform_point(priv, &x, &y);
+			ops[n].operation = (op == CANVAS2D_OP_MOVE) ?
+				NFSB_PLOT_PATHOP_MOVE : NFSB_PLOT_PATHOP_LINE;
+			ops[n].point.x = canvas2d__round(x);
+			ops[n].point.y = canvas2d__round(y);
+			if (op == CANVAS2D_OP_MOVE) {
+				sx = ops[n].point.x;
+				sy = ops[n].point.y;
+			}
+			n++;
+			i += 3;
+		} else if (op == CANVAS2D_OP_QUAD) {
+			double cx = priv->path[i + 1];
+			double cy = priv->path[i + 2];
+			double x = priv->path[i + 3];
+			double y = priv->path[i + 4];
+			canvas2d__transform_point(priv, &cx, &cy);
+			canvas2d__transform_point(priv, &x, &y);
+			ops[n].operation = NFSB_PLOT_PATHOP_LINE;
+			ops[n].point.x = canvas2d__round(cx);
+			ops[n].point.y = canvas2d__round(cy);
+			n++;
+			ops[n].operation = NFSB_PLOT_PATHOP_QUAD;
+			ops[n].point.x = canvas2d__round(x);
+			ops[n].point.y = canvas2d__round(y);
+			n++;
+			i += 5;
+		} else if (op == CANVAS2D_OP_CUBIC) {
+			double c1x = priv->path[i + 1];
+			double c1y = priv->path[i + 2];
+			double c2x = priv->path[i + 3];
+			double c2y = priv->path[i + 4];
+			double x = priv->path[i + 5];
+			double y = priv->path[i + 6];
+			canvas2d__transform_point(priv, &c1x, &c1y);
+			canvas2d__transform_point(priv, &c2x, &c2y);
+			canvas2d__transform_point(priv, &x, &y);
+			ops[n].operation = NFSB_PLOT_PATHOP_LINE;
+			ops[n].point.x = canvas2d__round(c1x);
+			ops[n].point.y = canvas2d__round(c1y);
+			n++;
+			ops[n].operation = NFSB_PLOT_PATHOP_LINE;
+			ops[n].point.x = canvas2d__round(c2x);
+			ops[n].point.y = canvas2d__round(c2y);
+			n++;
+			ops[n].operation = NFSB_PLOT_PATHOP_CUBIC;
+			ops[n].point.x = canvas2d__round(x);
+			ops[n].point.y = canvas2d__round(y);
+			n++;
+			i += 7;
+		} else if (op == CANVAS2D_OP_CLOSE) {
+			ops[n].operation = NFSB_PLOT_PATHOP_LINE;
+			ops[n].point.x = sx;
+			ops[n].point.y = sy;
+			n++;
+			i += 1;
+		} else {
+			i++;
+		}
+	}
+
+	*ops_out = ops;
+	*opc_out = n;
+	return n > 0;
+}
+
+/* Draw the current path with the given style(s) */
+static bool
+canvas2d__draw_path(canvas_rendering_context2d_private_t *priv,
+		    bool do_fill, bool do_stroke)
+{
+	nsfb_plot_pathop_t *ops = NULL;
+	int opc = 0;
+	nsfb_plot_pen_t pen;
+
+	if (priv->bitmap == NULL || priv->path_len == 0) return false;
+
+	if (!canvas2d__path_to_nsfb(priv, &ops, &opc)) {
+		free(ops);
+		return false;
+	}
+
+	memset(&pen, 0, sizeof(pen));
+	if (do_fill) {
+		pen.fill_type = NFSB_PLOT_OPTYPE_SOLID;
+		pen.fill_colour = canvas2d__css_to_nsfb(priv->fill_colour,
+						       priv->global_alpha);
+	}
+	if (do_stroke) {
+		pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
+		pen.stroke_colour = canvas2d__css_to_nsfb(priv->stroke_colour,
+							 priv->global_alpha);
+		pen.stroke_width = canvas2d__round(priv->line_width);
+		if (pen.stroke_width < 1) pen.stroke_width = 1;
+	}
+
+	nsfb_plot_path((nsfb_t *)priv->bitmap, opc, ops, &pen);
+	free(ops);
+
+	guit->bitmap->modified(priv->bitmap);
+	redraw_node((dom_node *)priv->canvas);
+	return true;
+}
+
+/* Draw a rectangle without disturbing the current path */
+static void
+canvas2d__draw_rect(canvas_rendering_context2d_private_t *priv,
+		    double x, double y, double w, double h,
+		    bool do_fill, bool do_stroke, bool clear)
+{
+	nsfb_plot_pathop_t ops[5];
+	nsfb_plot_pen_t pen;
+	double px[4], py[4];
+	int i;
+	int minx, maxx, miny, maxy;
+
+	if (priv->bitmap == NULL) return;
+
+	px[0] = x;     py[0] = y;
+	px[1] = x + w; py[1] = y;
+	px[2] = x + w; py[2] = y + h;
+	px[3] = x;     py[3] = y + h;
+
+	for (i = 0; i < 4; i++) {
+		canvas2d__transform_point(priv, &px[i], &py[i]);
+	}
+
+	if (clear) {
+		nsfb_bbox_t rect;
+		minx = canvas2d__round(px[0]);
+		maxx = canvas2d__round(px[0]);
+		miny = canvas2d__round(py[0]);
+		maxy = canvas2d__round(py[0]);
+		for (i = 1; i < 4; i++) {
+			int ix = canvas2d__round(px[i]);
+			int iy = canvas2d__round(py[i]);
+			if (ix < minx) minx = ix;
+			if (ix > maxx) maxx = ix;
+			if (iy < miny) miny = iy;
+			if (iy > maxy) maxy = iy;
+		}
+		rect.x0 = minx;
+		rect.y0 = miny;
+		rect.x1 = maxx;
+		rect.y1 = maxy;
+		nsfb_plot_rectangle_fill((nsfb_t *)priv->bitmap, &rect, 0);
+	} else {
+		for (i = 0; i < 4; i++) {
+			ops[i].operation = (i == 0) ?
+				NFSB_PLOT_PATHOP_MOVE : NFSB_PLOT_PATHOP_LINE;
+			ops[i].point.x = canvas2d__round(px[i]);
+			ops[i].point.y = canvas2d__round(py[i]);
+		}
+		ops[4].operation = NFSB_PLOT_PATHOP_LINE;
+		ops[4].point.x = ops[0].point.x;
+		ops[4].point.y = ops[0].point.y;
+
+		memset(&pen, 0, sizeof(pen));
+		if (do_fill) {
+			pen.fill_type = NFSB_PLOT_OPTYPE_SOLID;
+			pen.fill_colour = canvas2d__css_to_nsfb(
+				priv->fill_colour, priv->global_alpha);
+		}
+		if (do_stroke) {
+			pen.stroke_type = NFSB_PLOT_OPTYPE_SOLID;
+			pen.stroke_colour = canvas2d__css_to_nsfb(
+				priv->stroke_colour, priv->global_alpha);
+			pen.stroke_width = canvas2d__round(priv->line_width);
+			if (pen.stroke_width < 1) pen.stroke_width = 1;
+		}
+		nsfb_plot_path((nsfb_t *)priv->bitmap, 5, ops, &pen);
+	}
+
+	guit->bitmap->modified(priv->bitmap);
+	redraw_node((dom_node *)priv->canvas);
+}
+
+/* Plot text using the frontend font machinery */
+static void
+canvas2d__draw_text(canvas_rendering_context2d_private_t *priv,
+		    const char *text, size_t len,
+		    double x, double y, bool use_stroke)
+{
+	plot_font_style_t fstyle;
+	struct redraw_context rctx;
+	nsfb_t *old;
+	int width = 0;
+	double scale;
+	int px;
+
+	if (priv->bitmap == NULL || text == NULL || len == 0) return;
+
+	canvas2d__fill_fstyle(priv, &fstyle,
+			     use_stroke ? priv->stroke_colour :
+			     priv->fill_colour);
+
+	canvas2d__transform_point(priv, &x, &y);
+
+	/* Approximate the effect of the transform on the text */
+	scale = sqrt(fabs(priv->m_a * priv->m_d - priv->m_b * priv->m_c));
+	if (scale > 0) {
+		fstyle.size = (plot_style_fixed)(fstyle.size * scale);
+	}
+
+	if (guit->layout != NULL &&
+	    guit->layout->width(&fstyle, text, len, &width) != NSERROR_OK) {
+		width = 0;
+	}
+
+	if (priv->text_align == 1) {
+		x -= width / 2.0;
+	} else if (priv->text_align == 2) {
+		x -= width;
+	}
+
+	px = (plot_style_fixed_to_int(fstyle.size) * 4) / 3;
+	switch (priv->text_baseline) {
+	case 1: /* top */
+	case 4: /* hanging */
+		y += (px * 3) / 4;
+		break;
+	case 2: /* middle */
+		y += (px * 3) / 8;
+		break;
+	case 3: /* bottom */
+	case 5: /* ideographic */
+		y -= px / 4;
+		break;
+	default: /* alphabetic */
+		break;
+	}
+
+	rctx.interactive = false;
+	rctx.background_images = false;
+	rctx.plot = &fb_plotters;
+	rctx.priv = NULL;
+
+	old = framebuffer_set_surface((nsfb_t *)priv->bitmap);
+	fb_plotters.text(&rctx, &fstyle, canvas2d__round(x), canvas2d__round(y),
+			 text, len);
+	framebuffer_set_surface(old);
+
+	guit->bitmap->modified(priv->bitmap);
+	redraw_node((dom_node *)priv->canvas);
+}
+
+/* Find a bitmap to use as the source for drawImage() */
+static struct bitmap *
+canvas2d__image_source(duk_context *ctx, duk_idx_t idx)
+{
+	struct bitmap *bitmap = NULL;
+	node_private_t *np = NULL;
+	dom_node *node;
+	struct box *box = NULL;
+	dom_exception exc;
+
+	if (!dukky_instanceof(ctx, idx, PROTO_NAME(NODE))) return NULL;
+
+	duk_get_prop_string(ctx, idx, dukky_magic_string_private);
+	np = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (np == NULL || np->node == NULL) return NULL;
+	node = np->node;
+
+	exc = dom_node_get_user_data(node,
+				     corestring_dom___ns_key_canvas_node_data,
+				     &bitmap);
+	if (exc == DOM_NO_ERR && bitmap != NULL) return bitmap;
+
+	exc = dom_node_get_user_data(node,
+				     corestring_dom___ns_key_box_node_data,
+				     &box);
+	if (exc == DOM_NO_ERR && box != NULL && box->object != NULL) {
+		bitmap = content_get_bitmap(box->object);
+	}
+
+	return bitmap;
+}
+
 /* prologue ends */
 %};
 };
@@ -347,7 +1109,35 @@ init CanvasRenderingContext2D(struct dom_html_canvas_element *canvas)
 	dom_exception exc;
 
 	assert(canvas != NULL);
-	
+
+	/* Default drawing state */
+	priv->m_a = 1;
+	priv->m_b = 0;
+	priv->m_c = 0;
+	priv->m_d = 1;
+	priv->m_e = 0;
+	priv->m_f = 0;
+	priv->fill_colour = 0xff000000u;
+	priv->stroke_colour = 0xff000000u;
+	priv->line_width = 1;
+	priv->global_alpha = 1;
+	priv->font_size = 10;
+	priv->font_weight = 400;
+	priv->font_italic = 0;
+	priv->font_family = 0;
+	priv->text_align = 0;
+	priv->text_baseline = 0;
+	priv->path = NULL;
+	priv->path_len = 0;
+	priv->path_cap = 0;
+	priv->last_x = 0;
+	priv->last_y = 0;
+	priv->sub_x = 0;
+	priv->sub_y = 0;
+	priv->save_stack = calloc(CANVAS2D_SAVE_MAX,
+				 sizeof(canvas2d_gstate));
+	priv->save_depth = 0;
+
 	priv->canvas = canvas;
 	dom_node_ref(canvas);
 	
@@ -398,6 +1188,10 @@ fini CanvasRenderingContext2D()
 	assert(exc == DOM_NO_ERR);
 	dom_event_listener_unref(priv->listener);
 	dom_node_unref(priv->canvas);
+	free(priv->path);
+	priv->path = NULL;
+	free(priv->save_stack);
+	priv->save_stack = NULL;
 %}
 
 getter CanvasRenderingContext2D::canvas()
@@ -426,6 +1220,7 @@ setter CanvasRenderingContext2D::width()
 	exc = dom_html_canvas_element_set_width(priv->canvas, width);
 	if (exc != DOM_NO_ERR) return 0;
 
+	canvas2d__resize(priv);
 	return 1;
 %}
 
@@ -449,6 +1244,7 @@ setter CanvasRenderingContext2D::height()
 	exc = dom_html_canvas_element_set_height(priv->canvas, height);
 	if (exc != DOM_NO_ERR) return 0;
 
+	canvas2d__resize(priv);
 	return 1;
 %}
 
@@ -600,4 +1396,742 @@ method CanvasRenderingContext2D::putImageData()
 	}
 
 	return 0;
+%}
+
+/* ------------------------------------------------------------------ */
+/* Path construction                                                  */
+/* ------------------------------------------------------------------ */
+
+method CanvasRenderingContext2D::beginPath()
+%{
+	priv->path_len = 0;
+	priv->last_x = 0;
+	priv->last_y = 0;
+	priv->sub_x = 0;
+	priv->sub_y = 0;
+	return 0;
+%}
+
+method CanvasRenderingContext2D::closePath()
+%{
+	canvas2d__path_close(priv);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::moveTo()
+%{
+	canvas2d__path_move_to(priv,
+			       canvas2d__num(ctx, 0),
+			       canvas2d__num(ctx, 1));
+	return 0;
+%}
+
+method CanvasRenderingContext2D::lineTo()
+%{
+	canvas2d__path_line_to(priv,
+			       canvas2d__num(ctx, 0),
+			       canvas2d__num(ctx, 1));
+	return 0;
+%}
+
+method CanvasRenderingContext2D::quadraticCurveTo()
+%{
+	canvas2d__path_quad_to(priv,
+			       canvas2d__num(ctx, 0),
+			       canvas2d__num(ctx, 1),
+			       canvas2d__num(ctx, 2),
+			       canvas2d__num(ctx, 3));
+	return 0;
+%}
+
+method CanvasRenderingContext2D::bezierCurveTo()
+%{
+	canvas2d__path_cubic_to(priv,
+				canvas2d__num(ctx, 0),
+				canvas2d__num(ctx, 1),
+				canvas2d__num(ctx, 2),
+				canvas2d__num(ctx, 3),
+				canvas2d__num(ctx, 4),
+				canvas2d__num(ctx, 5));
+	return 0;
+%}
+
+method CanvasRenderingContext2D::rect()
+%{
+	double x = canvas2d__num(ctx, 0);
+	double y = canvas2d__num(ctx, 1);
+	double w = canvas2d__num(ctx, 2);
+	double h = canvas2d__num(ctx, 3);
+
+	canvas2d__path_move_to(priv, x, y);
+	canvas2d__path_line_to(priv, x + w, y);
+	canvas2d__path_line_to(priv, x + w, y + h);
+	canvas2d__path_line_to(priv, x, y + h);
+	canvas2d__path_close(priv);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::arc()
+%{
+	canvas2d__path_arc(priv,
+			   canvas2d__num(ctx, 0),
+			   canvas2d__num(ctx, 1),
+			   canvas2d__num(ctx, 2),
+			   canvas2d__num(ctx, 2),
+			   0,
+			   canvas2d__num(ctx, 3),
+			   canvas2d__num(ctx, 4),
+			   duk_get_boolean(ctx, 5));
+	return 0;
+%}
+
+method CanvasRenderingContext2D::arcTo()
+%{
+	double x0 = priv->last_x;
+	double y0 = priv->last_y;
+	double x1 = canvas2d__num(ctx, 0);
+	double y1 = canvas2d__num(ctx, 1);
+	double x2 = canvas2d__num(ctx, 2);
+	double y2 = canvas2d__num(ctx, 3);
+	double radius = canvas2d__num(ctx, 4);
+	double dx1, dy1, dx2, dy2, len1, len2, cosang, theta, t;
+	double sx, sy, ex, ey, astart, aend, diff;
+
+	if (priv->path_len == 0) {
+		canvas2d__path_move_to(priv, x0, y0);
+	}
+
+	dx1 = x0 - x1;
+	dy1 = y0 - y1;
+	dx2 = x2 - x1;
+	dy2 = y2 - y1;
+	len1 = sqrt(dx1 * dx1 + dy1 * dy1);
+	len2 = sqrt(dx2 * dx2 + dy2 * dy2);
+
+	if (len1 < 1e-9 || len2 < 1e-9 || radius < 0) {
+		canvas2d__path_line_to(priv, x1, y1);
+		return 0;
+	}
+
+	cosang = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
+	if (cosang <= -1) cosang = -1;
+	if (cosang >= 1) cosang = 1;
+	theta = acos(cosang);
+	if (theta < 1e-6 || theta > CANVAS2D_PI - 1e-6) {
+		canvas2d__path_line_to(priv, x1, y1);
+		return 0;
+	}
+
+	t = radius / tan(theta / 2);
+	sx = x1 + dx1 / len1 * t;
+	sy = y1 + dy1 / len1 * t;
+	ex = x1 + dx2 / len2 * t;
+	ey = y1 + dy2 / len2 * t;
+
+	canvas2d__path_line_to(priv, sx, sy);
+
+	astart = atan2(sy - y1, sx - x1);
+	aend = atan2(ey - y1, ex - x1);
+	diff = aend - astart;
+	while (diff > CANVAS2D_PI) diff -= 2 * CANVAS2D_PI;
+	while (diff < -CANVAS2D_PI) diff += 2 * CANVAS2D_PI;
+
+	canvas2d__path_arc(priv, x1, y1, radius, radius, 0,
+			   astart, astart + diff, diff < 0);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::ellipse()
+%{
+	canvas2d__path_arc(priv,
+			   canvas2d__num(ctx, 0),
+			   canvas2d__num(ctx, 1),
+			   canvas2d__num(ctx, 2),
+			   canvas2d__num(ctx, 3),
+			   canvas2d__num(ctx, 4),
+			   canvas2d__num(ctx, 5),
+			   canvas2d__num(ctx, 6),
+			   duk_get_boolean(ctx, 7));
+	return 0;
+%}
+
+/* ------------------------------------------------------------------ */
+/* Path drawing                                                       */
+/* ------------------------------------------------------------------ */
+
+method CanvasRenderingContext2D::fill()
+%{
+	canvas2d__draw_path(priv, true, false);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::stroke()
+%{
+	canvas2d__draw_path(priv, false, true);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::fillRect()
+%{
+	canvas2d__draw_rect(priv,
+			    canvas2d__num(ctx, 0),
+			    canvas2d__num(ctx, 1),
+			    canvas2d__num(ctx, 2),
+			    canvas2d__num(ctx, 3),
+			    true, false, false);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::strokeRect()
+%{
+	canvas2d__draw_rect(priv,
+			    canvas2d__num(ctx, 0),
+			    canvas2d__num(ctx, 1),
+			    canvas2d__num(ctx, 2),
+			    canvas2d__num(ctx, 3),
+			    false, true, false);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::clearRect()
+%{
+	canvas2d__draw_rect(priv,
+			    canvas2d__num(ctx, 0),
+			    canvas2d__num(ctx, 1),
+			    canvas2d__num(ctx, 2),
+			    canvas2d__num(ctx, 3),
+			    false, false, true);
+	return 0;
+%}
+
+/* ------------------------------------------------------------------ */
+/* Text                                                               */
+/* ------------------------------------------------------------------ */
+
+method CanvasRenderingContext2D::fillText()
+%{
+	const char *text;
+	size_t len = 0;
+
+	if (priv->bitmap == NULL) return 0;
+	text = duk_get_lstring(ctx, 0, &len);
+	if (text != NULL && len > 0) {
+		canvas2d__draw_text(priv, text, len,
+				    canvas2d__num(ctx, 1),
+				    canvas2d__num(ctx, 2), false);
+	}
+	return 0;
+%}
+
+method CanvasRenderingContext2D::strokeText()
+%{
+	const char *text;
+	size_t len = 0;
+
+	if (priv->bitmap == NULL) return 0;
+	text = duk_get_lstring(ctx, 0, &len);
+	if (text != NULL && len > 0) {
+		canvas2d__draw_text(priv, text, len,
+				    canvas2d__num(ctx, 1),
+				    canvas2d__num(ctx, 2), true);
+	}
+	return 0;
+%}
+
+method CanvasRenderingContext2D::measureText()
+%{
+	const char *text;
+	size_t len = 0;
+	plot_font_style_t fstyle;
+	int width = 0;
+
+	text = duk_get_lstring(ctx, 0, &len);
+	canvas2d__fill_fstyle(priv, &fstyle, priv->fill_colour);
+	if (text != NULL && guit->layout != NULL) {
+		if (guit->layout->width(&fstyle, text, len, &width) != NSERROR_OK)
+			width = 0;
+	}
+
+	if (dukky_create_object(ctx, PROTO_NAME(TEXTMETRICS), 0) != DUK_EXEC_SUCCESS) {
+		return duk_error(ctx, DUK_ERR_ERROR, "Unable to create TextMetrics");
+	}
+	duk_push_int(ctx, width);
+	duk_def_prop(ctx, -2,
+		     DUK_DEFPROP_HAVE_VALUE |
+		     DUK_DEFPROP_SET_WRITABLE |
+		     DUK_DEFPROP_SET_ENUMERABLE |
+		     DUK_DEFPROP_SET_CONFIGURABLE);
+	return 1;
+%}
+
+/* ------------------------------------------------------------------ */
+/* Image drawing                                                      */
+/* ------------------------------------------------------------------ */
+
+method CanvasRenderingContext2D::drawImage()
+%{
+	struct bitmap *src_bitmap;
+	nsfb_t *src;
+	nsfb_t *dst = (nsfb_t *)priv->bitmap;
+	int src_width = 0, src_height = 0;
+	enum nsfb_format_e src_format;
+	uint8_t *src_ptr = NULL;
+	int src_stride = 0;
+	double sx, sy, sw, sh, dx, dy, dw, dh;
+	double x0, y0, x1, y1, tx, ty;
+	nsfb_bbox_t loc;
+	bool alpha;
+	int argc = duk_get_top(ctx);
+
+	if (dst == NULL || argc < 3) return 0;
+
+	src_bitmap = canvas2d__image_source(ctx, 0);
+	if (src_bitmap == NULL) return 0;
+
+	src = (nsfb_t *)src_bitmap;
+	nsfb_get_geometry(src, &src_width, &src_height, &src_format);
+	nsfb_get_buffer(src, &src_ptr, &src_stride);
+	if (src_width <= 0 || src_height <= 0 || src_ptr == NULL) return 0;
+
+	alpha = (src_format == NSFB_FMT_ABGR8888);
+
+	if (argc >= 9) {
+		sx = canvas2d__num(ctx, 1);
+		sy = canvas2d__num(ctx, 2);
+		sw = canvas2d__num(ctx, 3);
+		sh = canvas2d__num(ctx, 4);
+		dx = canvas2d__num(ctx, 5);
+		dy = canvas2d__num(ctx, 6);
+		dw = canvas2d__num(ctx, 7);
+		dh = canvas2d__num(ctx, 8);
+	} else if (argc >= 5) {
+		sx = 0; sy = 0; sw = src_width; sh = src_height;
+		dx = canvas2d__num(ctx, 1);
+		dy = canvas2d__num(ctx, 2);
+		dw = canvas2d__num(ctx, 3);
+		dh = canvas2d__num(ctx, 4);
+	} else {
+		sx = 0; sy = 0; sw = src_width; sh = src_height;
+		dx = canvas2d__num(ctx, 1);
+		dy = canvas2d__num(ctx, 2);
+		dw = sw; dh = sh;
+	}
+
+	/* Clip the source rectangle to the source bitmap */
+	if (sx < 0) { sw += sx; sx = 0; }
+	if (sy < 0) { sh += sy; sy = 0; }
+	if (sx + sw > src_width) sw = src_width - sx;
+	if (sy + sh > src_height) sh = src_height - sy;
+	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
+
+	/* Transform the destination rectangle (bounding box) */
+	tx = dx; ty = dy;
+	canvas2d__transform_point(priv, &tx, &ty);
+	x0 = x1 = tx; y0 = y1 = ty;
+	tx = dx + dw; ty = dy;
+	canvas2d__transform_point(priv, &tx, &ty);
+	if (tx < x0) x0 = tx; if (tx > x1) x1 = tx;
+	if (ty < y0) y0 = ty; if (ty > y1) y1 = ty;
+	tx = dx; ty = dy + dh;
+	canvas2d__transform_point(priv, &tx, &ty);
+	if (tx < x0) x0 = tx; if (tx > x1) x1 = tx;
+	if (ty < y0) y0 = ty; if (ty > y1) y1 = ty;
+	tx = dx + dw; ty = dy + dh;
+	canvas2d__transform_point(priv, &tx, &ty);
+	if (tx < x0) x0 = tx; if (tx > x1) x1 = tx;
+	if (ty < y0) y0 = ty; if (ty > y1) y1 = ty;
+
+	loc.x0 = canvas2d__round(x0);
+	loc.y0 = canvas2d__round(y0);
+	loc.x1 = canvas2d__round(x1);
+	loc.y1 = canvas2d__round(y1);
+	if (loc.x1 <= loc.x0 || loc.y1 <= loc.y0) return 0;
+
+	if ((int)sw == (int)(loc.x1 - loc.x0) &&
+	    (int)sh == (int)(loc.y1 - loc.y0)) {
+		/* No scaling: copy straight from the source */
+		src_ptr += (int)sy * src_stride + (int)sx * 4;
+		nsfb_plot_bitmap(dst, &loc, (nsfb_colour_t *)(void *)src_ptr,
+				 (int)sw, (int)sh, src_stride / 4, alpha);
+	} else {
+		/* Scale through a temporary surface */
+		struct bitmap *temp = guit->bitmap->create((int)sw, (int)sh,
+							  BITMAP_NONE);
+		if (temp != NULL) {
+			nsfb_t *tmp = (nsfb_t *)temp;
+			nsfb_bbox_t tmploc;
+			uint8_t *tmp_ptr = NULL;
+			int tmp_stride = 0;
+
+			tmploc.x0 = 0;
+			tmploc.y0 = 0;
+			tmploc.x1 = (int)sw;
+			tmploc.y1 = (int)sh;
+			src_ptr += (int)sy * src_stride + (int)sx * 4;
+			nsfb_plot_bitmap(tmp, &tmploc,
+					 (nsfb_colour_t *)(void *)src_ptr,
+					 (int)sw, (int)sh, src_stride / 4,
+					 alpha);
+			nsfb_get_buffer(tmp, &tmp_ptr, &tmp_stride);
+			nsfb_plot_bitmap(dst, &loc,
+					 (nsfb_colour_t *)(void *)tmp_ptr,
+					 (int)sw, (int)sh, tmp_stride / 4,
+					 alpha);
+			guit->bitmap->destroy(temp);
+		}
+	}
+
+	guit->bitmap->modified(priv->bitmap);
+	redraw_node((dom_node *)priv->canvas);
+	return 0;
+%}
+
+/* ------------------------------------------------------------------ */
+/* State and transforms                                               */
+/* ------------------------------------------------------------------ */
+
+method CanvasRenderingContext2D::save()
+%{
+	canvas2d_gstate *stack = (canvas2d_gstate *)priv->save_stack;
+
+	if (stack != NULL && priv->save_depth < CANVAS2D_SAVE_MAX) {
+		canvas2d_gstate *st = &stack[priv->save_depth];
+		st->a = priv->m_a;
+		st->b = priv->m_b;
+		st->c = priv->m_c;
+		st->d = priv->m_d;
+		st->e = priv->m_e;
+		st->f = priv->m_f;
+		st->fill_colour = priv->fill_colour;
+		st->stroke_colour = priv->stroke_colour;
+		st->line_width = priv->line_width;
+		st->global_alpha = priv->global_alpha;
+		st->font_size = priv->font_size;
+		st->font_weight = priv->font_weight;
+		st->font_italic = priv->font_italic;
+		st->font_family = priv->font_family;
+		st->text_align = priv->text_align;
+		st->text_baseline = priv->text_baseline;
+		priv->save_depth++;
+	}
+	return 0;
+%}
+
+method CanvasRenderingContext2D::restore()
+%{
+	canvas2d_gstate *stack = (canvas2d_gstate *)priv->save_stack;
+
+	if (stack != NULL && priv->save_depth > 0) {
+		canvas2d_gstate *st;
+		priv->save_depth--;
+		st = &stack[priv->save_depth];
+		priv->m_a = st->a;
+		priv->m_b = st->b;
+		priv->m_c = st->c;
+		priv->m_d = st->d;
+		priv->m_e = st->e;
+		priv->m_f = st->f;
+		priv->fill_colour = st->fill_colour;
+		priv->stroke_colour = st->stroke_colour;
+		priv->line_width = st->line_width;
+		priv->global_alpha = st->global_alpha;
+		priv->font_size = st->font_size;
+		priv->font_weight = st->font_weight;
+		priv->font_italic = st->font_italic;
+		priv->font_family = st->font_family;
+		priv->text_align = st->text_align;
+		priv->text_baseline = st->text_baseline;
+	}
+	return 0;
+%}
+
+method CanvasRenderingContext2D::translate()
+%{
+	double x = canvas2d__num(ctx, 0);
+	double y = canvas2d__num(ctx, 1);
+	priv->m_e += priv->m_a * x + priv->m_c * y;
+	priv->m_f += priv->m_b * x + priv->m_d * y;
+	return 0;
+%}
+
+method CanvasRenderingContext2D::scale()
+%{
+	priv->m_a *= canvas2d__num(ctx, 0);
+	priv->m_b *= canvas2d__num(ctx, 0);
+	priv->m_c *= canvas2d__num(ctx, 1);
+	priv->m_d *= canvas2d__num(ctx, 1);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::rotate()
+%{
+	double angle = canvas2d__num(ctx, 0);
+	double cs = cos(angle);
+	double sn = sin(angle);
+	double na = priv->m_a * cs + priv->m_c * sn;
+	double nb = priv->m_b * cs + priv->m_d * sn;
+	double nc = priv->m_a * (-sn) + priv->m_c * cs;
+	double nd = priv->m_b * (-sn) + priv->m_d * cs;
+	priv->m_a = na;
+	priv->m_b = nb;
+	priv->m_c = nc;
+	priv->m_d = nd;
+	return 0;
+%}
+
+method CanvasRenderingContext2D::transform()
+%{
+	double a = canvas2d__num(ctx, 0);
+	double b = canvas2d__num(ctx, 1);
+	double c = canvas2d__num(ctx, 2);
+	double d = canvas2d__num(ctx, 3);
+	double e = canvas2d__num(ctx, 4);
+	double f = canvas2d__num(ctx, 5);
+	double na = priv->m_a * a + priv->m_c * b;
+	double nb = priv->m_b * a + priv->m_d * b;
+	double nc = priv->m_a * c + priv->m_c * d;
+	double nd = priv->m_b * c + priv->m_d * d;
+	double ne = priv->m_a * e + priv->m_c * f + priv->m_e;
+	double nf = priv->m_b * e + priv->m_d * f + priv->m_f;
+	priv->m_a = na;
+	priv->m_b = nb;
+	priv->m_c = nc;
+	priv->m_d = nd;
+	priv->m_e = ne;
+	priv->m_f = nf;
+	return 0;
+%}
+
+method CanvasRenderingContext2D::setTransform()
+%{
+	priv->m_a = canvas2d__num(ctx, 0);
+	priv->m_b = canvas2d__num(ctx, 1);
+	priv->m_c = canvas2d__num(ctx, 2);
+	priv->m_d = canvas2d__num(ctx, 3);
+	priv->m_e = canvas2d__num(ctx, 4);
+	priv->m_f = canvas2d__num(ctx, 5);
+	return 0;
+%}
+
+method CanvasRenderingContext2D::resetTransform()
+%{
+	priv->m_a = 1;
+	priv->m_b = 0;
+	priv->m_c = 0;
+	priv->m_d = 1;
+	priv->m_e = 0;
+	priv->m_f = 0;
+	return 0;
+%}
+
+/* ------------------------------------------------------------------ */
+/* Styles                                                             */
+/* ------------------------------------------------------------------ */
+
+getter CanvasRenderingContext2D::fillStyle()
+%{
+	char buf[40];
+	unsigned int a = (priv->fill_colour >> 24) & 0xff;
+	unsigned int r = (priv->fill_colour >> 16) & 0xff;
+	unsigned int g = (priv->fill_colour >> 8) & 0xff;
+	unsigned int b = priv->fill_colour & 0xff;
+
+	if (a == 0xff) {
+		snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+	} else {
+		snprintf(buf, sizeof(buf), "rgba(%u, %u, %u, %.2f)",
+			 r, g, b, a / 255.0);
+	}
+	duk_push_string(ctx, buf);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::fillStyle()
+%{
+	const char *str;
+	size_t len = 0;
+	uint32_t colour;
+
+	if (!duk_is_string(ctx, 0)) return 0;
+	str = duk_get_lstring(ctx, 0, &len);
+	if (str != NULL && canvas2d__parse_colour(str, len, &colour)) {
+		priv->fill_colour = colour;
+	}
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::strokeStyle()
+%{
+	char buf[40];
+	unsigned int a = (priv->stroke_colour >> 24) & 0xff;
+	unsigned int r = (priv->stroke_colour >> 16) & 0xff;
+	unsigned int g = (priv->stroke_colour >> 8) & 0xff;
+	unsigned int b = priv->stroke_colour & 0xff;
+
+	if (a == 0xff) {
+		snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+	} else {
+		snprintf(buf, sizeof(buf), "rgba(%u, %u, %u, %.2f)",
+			 r, g, b, a / 255.0);
+	}
+	duk_push_string(ctx, buf);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::strokeStyle()
+%{
+	const char *str;
+	size_t len = 0;
+	uint32_t colour;
+
+	if (!duk_is_string(ctx, 0)) return 0;
+	str = duk_get_lstring(ctx, 0, &len);
+	if (str != NULL && canvas2d__parse_colour(str, len, &colour)) {
+		priv->stroke_colour = colour;
+	}
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::lineWidth()
+%{
+	duk_push_number(ctx, priv->line_width);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::lineWidth()
+%{
+	double v = canvas2d__num(ctx, 0);
+	if (v > 0) {
+		priv->line_width = v;
+	}
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::globalAlpha()
+%{
+	duk_push_number(ctx, priv->global_alpha);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::globalAlpha()
+%{
+	double v = canvas2d__num(ctx, 0);
+	if (v < 0) v = 0;
+	if (v > 1) v = 1;
+	priv->global_alpha = v;
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::font()
+%{
+	static const char *family_names[] = {
+		"sans-serif", "serif", "monospace", "cursive", "fantasy"
+	};
+	char buf[80];
+	int family = priv->font_family;
+	if (family < 0 || family > 4) family = 0;
+	snprintf(buf, sizeof(buf), "%s%s%.0fpx %s",
+		 priv->font_italic ? "italic " : "",
+		 priv->font_weight >= 700 ? "bold " : "",
+		 priv->font_size, family_names[family]);
+	duk_push_string(ctx, buf);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::font()
+%{
+	if (duk_is_string(ctx, 0)) {
+		canvas2d__parse_font(priv, duk_get_string(ctx, 0));
+	}
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::textAlign()
+%{
+	static const char *align_names[] = { "start", "center", "right" };
+	int align = priv->text_align;
+	if (align < 0 || align > 2) align = 0;
+	duk_push_string(ctx, align_names[align]);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::textAlign()
+%{
+	const char *str = duk_get_string(ctx, 0);
+	if (str == NULL) return 0;
+	if (strcmp(str, "center") == 0) {
+		priv->text_align = 1;
+	} else if (strcmp(str, "right") == 0 || strcmp(str, "end") == 0) {
+		priv->text_align = 2;
+	} else {
+		priv->text_align = 0;
+	}
+	return 0;
+%}
+
+getter CanvasRenderingContext2D::textBaseline()
+%{
+	static const char *baseline_names[] = {
+		"alphabetic", "top", "middle", "bottom", "hanging", "ideographic"
+	};
+	int baseline = priv->text_baseline;
+	if (baseline < 0 || baseline > 5) baseline = 0;
+	duk_push_string(ctx, baseline_names[baseline]);
+	return 1;
+%}
+
+setter CanvasRenderingContext2D::textBaseline()
+%{
+	const char *str = duk_get_string(ctx, 0);
+	if (str == NULL) return 0;
+	if (strcmp(str, "top") == 0) {
+		priv->text_baseline = 1;
+	} else if (strcmp(str, "middle") == 0) {
+		priv->text_baseline = 2;
+	} else if (strcmp(str, "bottom") == 0) {
+		priv->text_baseline = 3;
+	} else if (strcmp(str, "hanging") == 0) {
+		priv->text_baseline = 4;
+	} else if (strcmp(str, "ideographic") == 0) {
+		priv->text_baseline = 5;
+	} else {
+		priv->text_baseline = 0;
+	}
+	return 0;
+%}
+
+method CanvasRenderingContext2D::setLineDash()
+%{
+	/* Dashed lines are not supported by the plotter */
+	return 0;
+%}
+
+method CanvasRenderingContext2D::getLineDash()
+%{
+	duk_push_array(ctx);
+	return 1;
+%}
+
+method CanvasRenderingContext2D::createLinearGradient()
+%{
+	if (dukky_create_object(ctx, PROTO_NAME(CANVASGRADIENT), 0) != DUK_EXEC_SUCCESS) {
+		return duk_error(ctx, DUK_ERR_ERROR, "Unable to create CanvasGradient");
+	}
+	return 1;
+%}
+
+method CanvasRenderingContext2D::createRadialGradient()
+%{
+	if (dukky_create_object(ctx, PROTO_NAME(CANVASGRADIENT), 0) != DUK_EXEC_SUCCESS) {
+		return duk_error(ctx, DUK_ERR_ERROR, "Unable to create CanvasGradient");
+	}
+	return 1;
+%}
+
+method CanvasRenderingContext2D::createPattern()
+%{
+	if (dukky_create_object(ctx, PROTO_NAME(CANVASPATTERN), 0) != DUK_EXEC_SUCCESS) {
+		return duk_error(ctx, DUK_ERR_ERROR, "Unable to create CanvasPattern");
+	}
+	return 1;
 %}

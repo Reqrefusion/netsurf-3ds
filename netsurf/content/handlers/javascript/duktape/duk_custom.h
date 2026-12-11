@@ -22,6 +22,15 @@
 
 #include "utils/config.h"
 
+#ifdef __3DS__
+/* devkitARM falls back to second-resolution time() in Duktape's default
+ * platform selection. Web timers and animation need the system's ms clock.
+ */
+#include <sys/time.h>
+#undef DUK_USE_DATE_NOW_TIME
+#define DUK_USE_DATE_NOW_GETTIMEOFDAY
+#endif
+
 #ifndef HAVE_STRPTIME
 #undef DUK_USE_DATE_PRS_STRPTIME
 #undef DUK_USE_DATE_PRS_GETDATE

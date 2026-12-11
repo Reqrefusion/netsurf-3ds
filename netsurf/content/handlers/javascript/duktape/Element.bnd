@@ -12,6 +12,112 @@ class Element {
 	prologue %{
 #include <utils/corestrings.h>
 #include <dom/bindings/hubbub/parser.h>
+#include <limits.h>
+#include "netsurf/types.h"
+#include "netsurf/mouse.h"
+#include "desktop/scrollbar.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+
+/* Check whether `node` matches the CSS selector at stack index `sel_idx`.
+ *
+ * Selector matching is delegated to the querySelectorAll() shim which
+ * polyfill.js installs on the document object, keeping Element::matches()
+ * and Element::closest() consistent with querySelector() support.
+ * The helper restores the stack top before returning.
+ */
+static bool
+dukky_node_matches_selector(duk_context *ctx, dom_node *node, duk_idx_t sel_idx)
+{
+	duk_idx_t top = duk_get_top(ctx);
+	dom_node *doc = NULL;
+	bool matched = false;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return false;
+	}
+
+	if (dukky_push_node(ctx, doc)) {
+		duk_get_prop_string(ctx, -1, "querySelectorAll");
+		if (duk_is_callable(ctx, -1)) {
+			duk_dup(ctx, sel_idx);
+			if (duk_pcall_method(ctx, 1) == DUK_EXEC_SUCCESS) {
+				duk_size_t len = duk_get_length(ctx, -1);
+				for (duk_size_t i = 0; i < len && !matched; i++) {
+					duk_get_prop_index(ctx, -1, i);
+					if (duk_is_object(ctx, -1)) {
+						duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
+						node_private_t *np = duk_get_pointer(ctx, -1);
+						duk_pop(ctx);
+						if (np != NULL && np->node == node) {
+							matched = true;
+						}
+					}
+					duk_pop(ctx);
+				}
+			}
+		}
+	}
+	dom_node_unref(doc);
+	duk_set_top(ctx, top);
+	return matched;
+}
+
+/* Insert a Node or DOMString argument at stack index `idx` into `parent`,
+ * before `ref` (NULL means append).  Used by Element::append/prepend.
+ */
+static bool
+dukky_parent_node_insert_arg(duk_context *ctx, dom_node *parent, duk_idx_t idx, dom_node *ref)
+{
+	dom_node *child = NULL;
+	dom_node *inserted = NULL;
+	dom_exception exc;
+
+	if (dukky_instanceof(ctx, idx, PROTO_NAME(NODE))) {
+		duk_get_prop_string(ctx, idx, PRIVATE_MAGIC);
+		node_private_t *np = duk_get_pointer(ctx, -1);
+		duk_pop(ctx);
+		if (np == NULL || np->node == NULL) {
+			return false;
+		}
+		child = np->node;
+		dom_node_ref(child);
+	} else {
+		dom_string *text = NULL;
+		dom_document *doc = NULL;
+		dom_text *text_node = NULL;
+		duk_size_t len;
+		const char *str = duk_safe_to_lstring(ctx, idx, &len);
+
+		if (dom_string_create((const uint8_t *) str, len, &text) != DOM_NO_ERR) {
+			return false;
+		}
+		exc = dom_node_get_owner_document(parent, &doc);
+		if (exc != DOM_NO_ERR || doc == NULL) {
+			dom_string_unref(text);
+			return false;
+		}
+		exc = dom_document_create_text_node(doc, text, &text_node);
+		dom_node_unref(doc);
+		dom_string_unref(text);
+		if (exc != DOM_NO_ERR || text_node == NULL) {
+			return false;
+		}
+		child = (dom_node *) text_node;
+	}
+
+	if (ref == NULL) {
+		exc = dom_node_append_child(parent, child, &inserted);
+	} else {
+		exc = dom_node_insert_before(parent, child, ref, &inserted);
+	}
+	dom_node_unref(child);
+	if (inserted != NULL) {
+		dom_node_unref(inserted);
+	}
+	return exc == DOM_NO_ERR;
+}
 %};
 };
 
@@ -154,6 +260,53 @@ getter Element::nextElementSibling()
 		return 0;
 	}
 	dom_node_unref(element);
+	return 1;
+%}
+
+getter Element::clientWidth()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	duk_push_int(ctx, box != NULL && box->width >= 0 && box->width != UNKNOWN_WIDTH ?
+			box->width + box->padding[LEFT] + box->padding[RIGHT] : 0);
+	return 1;
+%}
+
+getter Element::clientHeight()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	duk_push_int(ctx, box != NULL && box->height >= 0 && box->height != UNKNOWN_WIDTH ?
+			box->height + box->padding[TOP] + box->padding[BOTTOM] : 0);
+	return 1;
+%}
+
+getter Element::scrollTop()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	int offset = box != NULL && box->scroll_y != NULL ?
+			scrollbar_get_offset(box->scroll_y) : 0;
+	duk_push_int(ctx, offset);
+	return 1;
+%}
+
+setter Element::scrollTop()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	double value = duk_to_number(ctx, 0);
+
+	if (box != NULL && box->scroll_y != NULL) {
+		int offset = value > 0 ? (value >= INT_MAX ? INT_MAX : (int)value) : 0;
+		scrollbar_set(box->scroll_y, offset, false);
+	}
+	return 0;
+%}
+
+getter Element::children()
+%{
+	if (!duk_get_global_string(ctx, "__nsElementChildren")) {
+		return 0;
+	}
+	duk_push_this(ctx);
+	duk_call(ctx, 1);
 	return 1;
 %}
 
@@ -572,4 +725,106 @@ getter Element::attributes()
 		duk_put_prop_string(ctx, 0, MAGIC(attributes));
 	}
 	return 1;
+%}
+
+method Element::matches()
+%{
+	if (duk_get_top(ctx) < 1) {
+		return duk_error(ctx, DUK_RET_TYPE_ERROR,
+				 "matches() requires a selector");
+	}
+	duk_push_boolean(ctx,
+		dukky_node_matches_selector(ctx, priv->parent.node, 0));
+	return 1;
+%}
+
+method Element::closest()
+%{
+	dom_node *cur;
+
+	if (duk_get_top(ctx) < 1) {
+		return duk_error(ctx, DUK_RET_TYPE_ERROR,
+				 "closest() requires a selector");
+	}
+
+	cur = priv->parent.node;
+	dom_node_ref(cur);
+	while (cur != NULL) {
+		dom_node_type ntype = DOM_NODE_TYPE_COUNT;
+		dom_node *parent = NULL;
+		dom_exception exc;
+
+		if (dom_node_get_node_type(cur, &ntype) == DOM_NO_ERR &&
+		    ntype == DOM_ELEMENT_NODE &&
+		    dukky_node_matches_selector(ctx, cur, 0)) {
+			dukky_push_node(ctx, cur);
+			dom_node_unref(cur);
+			return 1;
+		}
+		exc = dom_node_get_parent_node(cur, &parent);
+		dom_node_unref(cur);
+		cur = (exc == DOM_NO_ERR) ? parent : NULL;
+	}
+	duk_push_null(ctx);
+	return 1;
+%}
+
+method Element::remove()
+%{
+	dom_node *parent = NULL;
+	dom_node *removed = NULL;
+	dom_exception exc;
+
+	exc = dom_node_get_parent_node(priv->parent.node, &parent);
+	if (exc != DOM_NO_ERR || parent == NULL) {
+		return 0;
+	}
+	exc = dom_node_remove_child(parent, priv->parent.node, &removed);
+	dom_node_unref(parent);
+	if (removed != NULL) {
+		dom_node_unref(removed);
+	}
+	if (exc != DOM_NO_ERR) {
+		return 0;
+	}
+	return 0;
+%}
+
+method Element::append()
+%{
+	duk_idx_t argc = duk_get_top(ctx);
+	for (duk_idx_t i = 0; i < argc; i++) {
+		if (!dukky_parent_node_insert_arg(ctx, priv->parent.node, i, NULL)) {
+			return duk_error(ctx, DUK_ERR_ERROR,
+					 "append: unable to insert argument %d",
+					 (int) i);
+		}
+	}
+	return 0;
+%}
+
+method Element::prepend()
+%{
+	duk_idx_t argc = duk_get_top(ctx);
+	dom_node *ref = NULL;
+	dom_exception exc;
+
+	exc = dom_node_get_first_child(priv->parent.node, &ref);
+	if (exc != DOM_NO_ERR) {
+		return 0;
+	}
+	for (duk_idx_t i = 0; i < argc; i++) {
+		if (!dukky_parent_node_insert_arg(ctx, priv->parent.node, i, ref)) {
+			if (ref != NULL) {
+				dom_node_unref(ref);
+			}
+			return duk_error(ctx, DUK_ERR_ERROR,
+					 "prepend: unable to insert argument %d",
+					 (int) i);
+		}
+	}
+	if (ref != NULL) {
+		dom_node_unref(ref);
+	}
+	return 0;
 %}

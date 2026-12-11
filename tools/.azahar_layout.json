@@ -1,0 +1,20 @@
+{
+    "top":  [
+                574,
+                33,
+                1328,
+                485
+            ],
+    "bottom":  [
+                   650,
+                   485,
+                   1252,
+                   937
+               ],
+    "scale":  1.8833,
+    "fallback":  false,
+    "clientWidth":  1902,
+    "clientHeight":  967,
+    "clientX":  9,
+    "clientY":  32
+}

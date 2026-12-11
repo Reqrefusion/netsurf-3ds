@@ -58,6 +58,7 @@
 #include "html/form_internal.h"
 #include "html/private.h"
 #include "html/imagemap.h"
+#include "html/html.h"
 #include "html/interaction.h"
 
 static bool
@@ -1664,6 +1665,44 @@ html_mouse_action(struct content *c,
 	return res;
 }
 
+
+struct textarea *html_focused_textarea(struct hlcache_handle *h,
+		struct dom_node **node, bool *password)
+{
+	html_content *html;
+	struct form_control *gadget;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML)
+		return NULL;
+	html = (html_content *)hlcache_handle_get_content(h);
+	if (html->focus_type != HTML_FOCUS_TEXTAREA)
+		return NULL;
+	gadget = html->focus_owner.textarea->gadget;
+	if (gadget == NULL || !textarea_is_editable(gadget->data.text.ta))
+		return NULL;
+	*node = gadget->node;
+	*password = gadget->type == GADGET_PASSWORD;
+	return gadget->data.text.ta;
+}
+
+bool html_dispatch_key(struct hlcache_handle *h, uint32_t key, bool pressed)
+{
+	html_content *html = (html_content *)hlcache_handle_get_content(h);
+	dom_node *target;
+
+	if (html->layout == NULL || html->layout->node == NULL) {
+		return false;
+	}
+	target = html->layout->node;
+	if (html->focus_type == HTML_FOCUS_TEXTAREA &&
+	    html->focus_owner.textarea->node != NULL) {
+		target = html->focus_owner.textarea->node;
+	}
+
+	return !fire_dom_keyboard_event(
+		pressed ? corestring_dom_keydown : corestring_dom_keyup,
+		target, true, true, key);
+}
 
 /**
  * Handle keypresses.

@@ -48,7 +48,8 @@ NETSURF_FRAMEBUFFER_BIN := $(PREFIX)/bin
 NETSURF_FRAMEBUFFER_RESOURCES := romfs;/
 
 # Default framebuffer search path
-NETSURF_FB_RESPATH := $${HOME}/.netsurf/:$${NETSURFRES}:$(NETSURF_FRAMEBUFFER_RESOURCES):./frontends/framebuffer/res
+# (NETSURFRES is not expanded on the 3DS build; the resources are in romfs)
+NETSURF_FB_RESPATH := $${HOME}/.netsurf/:$(NETSURF_FRAMEBUFFER_RESOURCES):./frontends/framebuffer/res
 
 # freetype compiled in font serch path
 # NETSURF_FB_FONTPATH := /share/netsurf

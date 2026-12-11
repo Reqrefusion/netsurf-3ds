@@ -19,6 +19,9 @@
 #ifndef NETSURF_FB_FONT_H
 #define NETSURF_FB_FONT_H
 
+/* Framebuffer-only font flag for controls that use antialiased glyphs. */
+#define FB_FONT_FLAG_ANTIALIAS ((plot_font_flags_t)(1u << 7))
+
 extern struct gui_layout_table *framebuffer_layout_table;
 extern struct gui_utf8_table *framebuffer_utf8_table;
 

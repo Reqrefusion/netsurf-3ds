@@ -396,7 +396,7 @@ content_textsearch_step(struct textsearch_context *textsearch,
  *
  * \param c content to clear
  */
-static nserror content_textsearch__clear(struct content *c)
+nserror content_textsearch__clear(struct content *c)
 {
 	free(c->textsearch.string);
 	c->textsearch.string = NULL;

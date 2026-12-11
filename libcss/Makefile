@@ -28,12 +28,18 @@ ifneq ($(HOST),i586-pc-haiku)
   endif
 endif
 
-CFLAGS := -D_BSD_SOURCE -D_DEFAULT_SOURCE \
-	-I$(CURDIR)/include/ -I$(CURDIR)/src \
+# 3DS target flags (only when cross-building for the ARM target)
+ifneq ($(findstring arm-none-eabi,$(HOST)),)
+CSS_3DS_CFLAGS := \
 	-I$(DEVKITPRO)/portlibs/3ds/include \
 	-I$(DEVKITPRO)/libctru/include \
-  -I$(DEVKITPRO)/devkitARM/arm-none-eabi/include/ \
-  -D__3DS__ -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft\
+	-I$(DEVKITPRO)/devkitARM/arm-none-eabi/include/ \
+	-D__3DS__ -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
+endif
+
+CFLAGS := -D_BSD_SOURCE -D_DEFAULT_SOURCE \
+	-I$(CURDIR)/include/ -I$(CURDIR)/src \
+	$(CSS_3DS_CFLAGS) \
 	$(WARNFLAGS) $(CFLAGS) 
 
 #  -nostdinc -nostdinc++ \

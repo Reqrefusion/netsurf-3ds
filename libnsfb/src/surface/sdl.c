@@ -552,6 +552,13 @@ static int sdl_initialise(nsfb_t *nsfb)
         fprintf(stderr,"FAILED TO INIT 3DS SOCKET SERVICE! socInit");
 	}
 
+	// Initialise SSLC as well. Mbed TLS on 3DS gathers its entropy through
+	// sslcGenerateRandomData and never checks the result: without an open
+	// SSLC session TLS keys would be derived from stale stack contents.
+	if (R_FAILED(ret = sslcInit(0))) {
+        fprintf(stderr,"FAILED TO INIT 3DS SSL SERVICE! sslcInit");
+	}
+
 	// register socShutdown to run at exit
 	atexit(socShutdown);
 
@@ -600,6 +607,7 @@ static int sdl_initialise(nsfb_t *nsfb)
 void socShutdown(void) {
 //---------------------------------------------------------------------------------
 	printf("waiting for socExit...\n");
+	sslcExit();
 	socExit();
 }
 
@@ -706,7 +714,18 @@ static bool sdl_3ds_button_action(struct sdl_3ds_button *button,
     return true;
 }
 
-static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
+static enum nsfb_key_code_e sdl_3ds_dpad_key(u32 direction)
+{
+    if (direction & KEY_DUP)
+        return NSFB_KEY_UP;
+    if (direction & KEY_DDOWN)
+        return NSFB_KEY_DOWN;
+    if (direction & KEY_DLEFT)
+        return NSFB_KEY_LEFT;
+    return NSFB_KEY_RIGHT;
+}
+
+static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed, u32 *released)
 {
     u32 k = *pressed;
     u32 held = hidKeysHeld();
@@ -716,6 +735,7 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
     u64 now = osGetTime();
     const u32 dpad = KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
     u32 direction = k & dpad;
+    u32 released_direction = *released & dpad;
     circlePosition circle;
     int dx, dy;
 
@@ -739,6 +759,21 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
         *pressed &= ~(KEY_Y | KEY_CSTICK_DOWN);
         event->type = NSFB_EVENT_KEY_DOWN;
         event->value.keycode = NSFB_KEY_ZOOM_OUT;
+        return true;
+    }
+
+    if ((k & KEY_A) || (*released & KEY_A)) {
+        bool down = (k & KEY_A) != 0;
+
+        if (down) {
+            *pressed &= ~KEY_A;
+            a.started = now;
+            a.pending = true;
+        } else {
+            *released &= ~KEY_A;
+        }
+        event->type = down ? NSFB_EVENT_KEY_DOWN : NSFB_EVENT_KEY_UP;
+        event->value.keycode = NSFB_KEY_PAD_A;
         return true;
     }
 
@@ -772,21 +807,24 @@ static bool sdl_3ds_controls(nsfb_event_t *event, u32 *pressed)
         return true;
     }
 
-    /* The D-pad selects links. Give each initial press time before repeating. */
+    if (released_direction != 0) {
+        u32 key = released_direction & (0u - released_direction);
+
+        *released &= ~key;
+        event->type = NSFB_EVENT_KEY_UP;
+        event->value.keycode = sdl_3ds_dpad_key(key);
+        return true;
+    }
+
+    /* Give each initial D-pad press time before repeating browser navigation. */
     if (direction != 0 || ((held & dpad) != 0 && now >= next_dpad)) {
+        u32 keys = direction != 0 ? direction : (held & dpad);
+        u32 key = keys & (0u - keys);
+
         next_dpad = now + (direction != 0 ? 245 : 110);
-        if (direction == 0)
-            direction = held & dpad;
+        *pressed &= ~key;
         event->type = NSFB_EVENT_KEY_DOWN;
-        if (direction & KEY_DUP)
-            event->value.keycode = NSFB_KEY_UP;
-        else if (direction & KEY_DDOWN)
-            event->value.keycode = NSFB_KEY_DOWN;
-        else if (direction & KEY_DLEFT)
-            event->value.keycode = NSFB_KEY_LEFT;
-        else
-            event->value.keycode = NSFB_KEY_RIGHT;
-        *pressed &= ~dpad;
+        event->value.keycode = sdl_3ds_dpad_key(key);
         return true;
     }
 
@@ -835,13 +873,14 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
         }
     }
 
-    static u32 pressed;
+    static u32 pressed, released;
     const u32 browser_keys = KEY_START | KEY_SELECT | KEY_X | KEY_Y |
             KEY_A | KEY_B | KEY_L | KEY_R | KEY_DUP | KEY_DDOWN |
             KEY_DLEFT | KEY_DRIGHT | KEY_ZL | KEY_ZR |
             KEY_CSTICK_UP | KEY_CSTICK_DOWN;
 
     pressed |= hidKeysDown() & browser_keys;
+    released |= hidKeysUp() & (KEY_A | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT);
     if (dual_screen && got_event != 0 &&
         (sdlevent.type == SDL_MOUSEMOTION ||
          ((sdlevent.type == SDL_MOUSEBUTTONDOWN ||
@@ -851,7 +890,7 @@ static bool sdl_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
     if (dual_screen && got_event == 0 && sdl_3ds_touch(nsfb, event))
         return true;
     if (got_event == 0)
-        return sdl_3ds_controls(event, &pressed);
+        return sdl_3ds_controls(event, &pressed, &released);
 
     event->type = NSFB_EVENT_NONE;
 

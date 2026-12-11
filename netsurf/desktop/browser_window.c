@@ -1407,6 +1407,12 @@ browser_window__handle_error(struct browser_window *bw,
 		message = messages_get(message);
 	}
 
+	/* Always log the reason at a level shown by the default filter so
+	 * fetch failures can be diagnosed from the log. */
+	NSLOG(netsurf, ERROR, "Fetch error %d (%s) for %s",
+	      (int)code, message,
+	      url == NULL ? "?" : nsurl_access(url));
+
 	if (c == bw->loading_content) {
 		bw->loading_content = NULL;
 	} else if (c == bw->current_content) {

@@ -173,6 +173,8 @@ static void ns_X509_free(ns_X509 *cert)
 	if (cert->references == 0) {
 		// X509_free(cert);
 		mbedtls_x509_crt_free(cert->cert);
+		free(cert->cert);
+		free(cert);
 	}
 }
 // #else
@@ -189,6 +191,7 @@ static void X509_free(X509 *cert)
 {
 	free(cert);
 }
+#define ns_X509_free X509_free
 
 #endif
 
@@ -1114,16 +1117,13 @@ static int
 // fetch_curl_verify_callback(int verify_ok, X509_STORE_CTX *x509_ctx)
 fetch_curl_verify_callback(void *parameter, mbedtls_x509_crt *crt, int depth, uint32_t* flags)
 {
-
-	int verify_ok = 0;
-	struct curl_fetch_info *fetch;
-
-	fetch = parameter;
+	struct curl_fetch_info *fetch = parameter;
+	mbedtls_x509_crt *parsed;
+	ns_X509 *cert;
 
 	/* certificate chain is excessively deep so fail verification */
 	if (depth >= MAX_CERT_DEPTH) {
-		fetch->cert_data[depth].err = MBEDTLS_ERR_X509_FATAL_ERROR;
-		fetch_curl_store_certs_in_cache(fetch);
+		/* Do not touch cert_data here: depth is out of its bounds. */
 		return MBEDTLS_ERR_X509_FATAL_ERROR;
 	}
 
@@ -1132,40 +1132,46 @@ fetch_curl_verify_callback(void *parameter, mbedtls_x509_crt *crt, int depth, ui
 		fetch->cert_depth = depth;
 	}
 
-	/* save the certificate by incrementing the reference count and
-	 * keeping a pointer.
-	 */
-	if (!fetch->cert_data[depth].cert) {
-
-		mbedtls_x509_crt tmp;
-		mbedtls_x509_crt_init(&tmp);
-		mbedtls_x509_crt_parse_der(&tmp,crt->raw.p,crt->raw.len);
-		ns_X509* cert = malloc(sizeof(ns_X509));
-		cert->references = 1;
-		cert->cert = tmp.next;
-		fetch->cert_data[depth].cert = cert;
-		fetch->cert_data[depth].err = *flags;
-	}
-
-	/* allow certificate chain to be completed */
-	if (depth > 0) {
-		verify_ok = 0;
-	} else {
-		/* search for deeper certificates in the chain with errors */
-		for (depth = fetch->cert_depth; depth > 0; depth--) {
-			if (fetch->cert_data[depth].err != 0) {
-				/* error in previous certificate so fail verification */
-				verify_ok = fetch->cert_data[depth].err;
-				// X509_STORE_CTX_set_error(x509_ctx, fetch->cert_data[depth].err);
+	/* Save the certificate for the certificate page. Parse a private
+	 * copy: mbedtls writes a single DER certificate into the head of the
+	 * chain, so the parsed certificate is the allocated struct itself
+	 * (not its "next" entry). */
+	if (fetch->cert_data[depth].cert == NULL) {
+		parsed = malloc(sizeof(*parsed));
+		cert = malloc(sizeof(*cert));
+		if (parsed != NULL && cert != NULL) {
+			mbedtls_x509_crt_init(parsed);
+			if (mbedtls_x509_crt_parse_der(parsed,
+					crt->raw.p, crt->raw.len) == 0) {
+				cert->references = 1;
+				cert->cert = parsed;
+				fetch->cert_data[depth].cert = cert;
+				fetch->cert_data[depth].err = *flags;
+			} else {
+				mbedtls_x509_crt_free(parsed);
+				free(parsed);
+				free(cert);
+				fetch->cert_data[depth].err =
+						MBEDTLS_ERR_X509_FATAL_ERROR;
 			}
+		} else {
+			free(parsed);
+			free(cert);
+			fetch->cert_data[depth].err = MBEDTLS_ERR_X509_FATAL_ERROR;
 		}
 	}
 
-	if(crt->next == NULL){
+	if (crt->next == NULL) {
 		fetch_curl_store_certs_in_cache(fetch);
 	}
 
-	return verify_ok;
+	/* Never abort the handshake here: leave the flags untouched and let
+	 * mbedtls complete the verification. Returning the raw flag value
+	 * would abort with a bogus positive error code, curl would report a
+	 * generic SSL error and NetSurf could never show its certificate
+	 * page. With the flags intact mbedtls fails cleanly and curl reports
+	 * a certificate error instead. */
+	return 0;
 }
 
 
@@ -1896,7 +1902,7 @@ static void fetch_curl_free(void *vf)
 	/* free certificate data */
 	for (i = 0; i < MAX_CERT_DEPTH; i++) {
 		if (f->cert_data[i].cert != NULL) {
-			X509_free(f->cert_data[i].cert);
+			ns_X509_free(f->cert_data[i].cert);
 		}
 	}
 
@@ -2033,7 +2039,7 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
 		 */
 		cert = true;
 	} else {
-		NSLOG(netsurf, INFO, "Unknown cURL response code %d", result);
+		NSLOG(netsurf, WARNING, "Unknown cURL response code %d", result);
 		error = true;
 	}
 
@@ -2136,7 +2142,7 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 			NSLOG(netsurf, WARNING,
 			      "curl_multi_perform: %i %s",
 			      codem, curl_multi_strerror(codem));
-			return;
+			goto out;
 		}
 	} while (codem == CURLM_CALL_MULTI_PERFORM);
 
@@ -2153,6 +2159,11 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
 		}
 		curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
 	}
+
+out:
+	/* Always release the interlock, even when the multi handle reported
+	 * an error, otherwise every later fetch would be deferred forever.
+	 */
 	inside_curl = false;
 }
 

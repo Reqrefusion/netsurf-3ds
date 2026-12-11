@@ -44,8 +44,12 @@ ifeq ($(NETSURF_FB_FONTLIB),freetype)
       LDFLAGS += $(shell freetype-config --libs)
       $(info FT2.CNFG: freetype2 (freetype2)	enabled)
     else
-      $(info FT2.CNFG: freetype2 (freetype2)	failed)
-      $(error Unable to find library for: freetype2)
+      # Fall back to the built-in font renderer instead of failing the
+      # whole build when FreeType is not available for the target.
+      # "override" is needed because Makefile.config sets the option with
+      # override itself.
+      $(info FT2.CNFG: freetype2 (freetype2)	failed - using internal font)
+      override NETSURF_FB_FONTLIB := internal
     endif
   endif
 endif

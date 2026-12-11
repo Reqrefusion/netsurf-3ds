@@ -1,0 +1,10 @@
+NetSurf keyboard word lists
+
+Source: Hermit Dave, FrequencyWords, 2018 lists based on OpenSubtitles2018.
+https://github.com/hermitdave/FrequencyWords/tree/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018
+Licensed under Creative Commons Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Changes: Removed counts and duplicate entries. Normalized words to lowercase NFC.
+Kept the first 8,000 words of 2–24 letters in the language's primary script.
+The English list includes the additional keyboard term qwerty.

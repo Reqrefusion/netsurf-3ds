@@ -20,6 +20,7 @@
 
 #include <sys/types.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
 
@@ -46,6 +47,9 @@ fbtk_input(fbtk_widget_t *root, nsfb_event_t *event)
 {
 	fbtk_widget_t *input;
 
+	if (fbtk_osk_handle_key(event))
+		return;
+
 #ifdef __3DS__
 	if (gui_3ds_handle_control(event))
 		return;
@@ -64,6 +68,7 @@ fbtk_input(fbtk_widget_t *root, nsfb_event_t *event)
 }
 
 /* exported function documented in fbtk.h */
+
 void
 fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 {
@@ -77,10 +82,6 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 
 	nsfb_cursor_loc_get(root->u.root.fb, &cloc);
 
-#ifdef __3DS__
-	clicked = root->u.root.grabbed;
-	if (clicked == NULL)
-#endif
 		clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
 #ifdef __3DS__

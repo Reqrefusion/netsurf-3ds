@@ -141,6 +141,9 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 
 	if (is_special) {
 		switch (key) {
+		case NS_KEY_CR:
+			dom_key = dom_string_ref(corestring_dom_Enter);
+			break;
 		case NS_KEY_ESCAPE:
 			dom_key = dom_string_ref(corestring_dom_Escape);
 			break;
@@ -180,14 +183,14 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		exc = dom_string_create((const uint8_t *)utf8, strlen(utf8),
 				&dom_key);
 		if (exc != DOM_NO_ERR) {
-			return exc;
+			return true;
 		}
 	}
 
 	exc = dom_keyboard_event_create(&evt);
 	if (exc != DOM_NO_ERR) {
 		dom_string_unref(dom_key);
-		return false;
+		return true;
 	}
 
 	exc = dom_keyboard_event_init(evt, type, bubbles, cancelable, NULL,
@@ -196,7 +199,7 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 	dom_string_unref(dom_key);
 	if (exc != DOM_NO_ERR) {
 		dom_event_unref(evt);
-		return false;
+		return true;
 	}
 
 	NSLOG(netsurf, INFO, "Dispatching '%*s' against %p",
@@ -296,6 +299,10 @@ html_proceed_to_done(html_content *html)
 				html->initial_scroll_pending = false;
 				content_broadcast(&html->base, CONTENT_MSG_SCROLL, &msg);
 			}
+			if (html->jsthread != NULL && !html->load_event_fired) {
+				html->load_event_fired = true;
+				js_fire_event(html->jsthread, "load", html->document, NULL);
+			}
 			return NSERROR_OK;
 		}
 		break;
@@ -387,14 +394,6 @@ void html_finish_conversion(html_content *htmlc)
 	}
 
 
-	/* fire a simple event named load at the Document's Window
-	 * object, but with its target set to the Document object (and
-	 * the currentTarget set to the Window object)
-	 */
-	if (htmlc->jsthread != NULL) {
-		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
-	}
-
 	/* convert dom tree to box tree */
 	NSLOG(netsurf, INFO, "DOM to box (%p)", htmlc);
 	content_set_status(&htmlc->base, messages_get("Processing"));
@@ -482,6 +481,9 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->aborted = false;
 	c->refresh = false;
 	c->reflowing = false;
+	c->display_rebuild_pending = false;
+	c->display_assets_pending = false;
+	c->load_event_fired = false;
 	c->title = NULL;
 	c->bctx = NULL;
 	c->layout = NULL;
@@ -1202,8 +1204,84 @@ static void html_free_layout(html_content *htmlc)
 		 * set be destroyed
 		 */
 		talloc_free(htmlc->bctx);
+		htmlc->bctx = NULL;
+		htmlc->layout = NULL;
 	}
 }
+
+static void html_free_forms(html_content *html)
+{
+	while (html->forms != NULL) {
+		struct form *form = html->forms;
+		html->forms = form->prev;
+		form_free(form);
+	}
+}
+
+static void html_display_rebuild_done(html_content *html, bool success)
+{
+	if (!success) {
+		html_object_free_objects(html);
+		html_free_layout(html);
+		content_broadcast_error(&html->base, NSERROR_BOX_CONVERT, NULL);
+		content_set_error(&html->base);
+		return;
+	}
+	html->display_assets_pending = html->base.active != 0;
+	content__reformat(&html->base, false, html->base.available_width,
+			html->base.available_height);
+	content__request_redraw(&html->base, 0, 0, html->base.width, html->base.height);
+}
+
+static void html_rebuild_display(void *pw)
+{
+	html_content *html = pw;
+	dom_node *document_element = NULL;
+	nserror err;
+
+	html->display_rebuild_pending = false;
+	if (html->aborted || html->base.status == CONTENT_STATUS_ERROR ||
+	    html->frameset != NULL || html->iframe != NULL)
+		return;
+	if (html->base.active != 0 || html->base.locked ||
+	    html->drag_type != HTML_DRAG_NONE) {
+		html->display_rebuild_pending =
+			guit->misc->schedule(40, html_rebuild_display, html) == NSERROR_OK;
+		return;
+	}
+	if (dom_document_get_document_element(html->document, &document_element) != DOM_NO_ERR ||
+	    document_element == NULL)
+		return;
+
+	html_set_selection(html, HTML_SELECTION_NONE, (union html_selection_owner){.none = true}, true);
+	html_set_focus(html, HTML_FOCUS_SELF, (union html_focus_owner){.self = true}, true,
+			0, 0, 0, NULL);
+	html->visible_select_menu = NULL;
+	content_textsearch__clear(&html->base);
+	html->had_initial_layout = false;
+
+	/* Rebuild from the same live DOM. Timers and form values in DOM nodes are kept. */
+	html_object_free_objects(html);
+	html->num_objects = 0;
+	html_free_forms(html);
+	html_free_layout(html);
+	html->unit_len_ctx.root_style = NULL;
+	html->forms = html_forms_get_forms(html->encoding, (dom_html_document *)html->document);
+
+	err = dom_to_box_sync(document_element, html, html_display_rebuild_done);
+	dom_node_unref(document_element);
+	if (err != NSERROR_OK)
+		html_display_rebuild_done(html, false);
+}
+
+void html_schedule_display_rebuild(html_content *html)
+{
+	if (html->display_rebuild_pending || html->frameset != NULL || html->iframe != NULL)
+		return;
+	html->display_rebuild_pending =
+		guit->misc->schedule(0, html_rebuild_display, html) == NSERROR_OK;
+}
+
 
 /**
  * Destroy a CONTENT_HTML and free all resources it owns.
@@ -1212,9 +1290,10 @@ static void html_free_layout(html_content *htmlc)
 static void html_destroy(struct content *c)
 {
 	html_content *html = (html_content *) c;
-	struct form *f, *g;
-
 	NSLOG(netsurf, INFO, "content %p", c);
+
+	if (html->display_rebuild_pending)
+		guit->misc->schedule(-1, html_rebuild_display, html);
 
 	/* If we're still converting a layout, cancel it */
 	if (html->box_conversion_context != NULL) {
@@ -1225,12 +1304,7 @@ static void html_destroy(struct content *c)
 
 	selection_destroy(html->sel);
 
-	/* Destroy forms */
-	for (f = html->forms; f != NULL; f = g) {
-		g = f->prev;
-
-		form_free(f);
-	}
+	html_free_forms(html);
 
 	imagemap_destroy(html);
 

@@ -73,6 +73,16 @@
 /** The fdset timeout in ms */
 #define FDSET_TIMEOUT 1000
 
+/** The number of times a fetch start is retried before the fetch is failed.
+ *
+ * A fetcher may refuse to start a fetch temporarily (for example cURL
+ * defers new fetches while it is inside a multi handle callback), so a
+ * failure is not fatal immediately. If it persists, a FETCH_ERROR event
+ * is generated so the browser can display an error page instead of
+ * waiting forever.
+ */
+#define MAX_FETCH_START_RETRIES 5
+
 /**
  * Information about a fetcher for a given scheme.
  */
@@ -97,6 +107,7 @@ struct fetch {
 	int fetcherd;           /**< Fetcher descriptor for this fetch */
 	void *fetcher_handle;	/**< The handle for the fetcher. */
 	bool fetch_is_active;	/**< This fetch is active. */
+	unsigned int start_retries;	/**< Failed attempts to start this fetch */
 	fetch_msg_type last_msg;/**< The last message sent for this fetch */
 	struct fetch *r_prev;	/**< Previous active fetch in ::fetch_ring. */
 	struct fetch *r_next;	/**< Next active fetch in ::fetch_ring. */
@@ -154,11 +165,23 @@ static bool fetch_dispatch_job(struct fetch *fetch)
 	      nsurl_access(fetch->url));
 
 	if (!fetchers[fetch->fetcherd].ops.start(fetch->fetcher_handle)) {
-		RING_INSERT(queue_ring, fetch); /* Put it back on the end of the queue */
+		if (fetch->start_retries < MAX_FETCH_START_RETRIES) {
+			fetch->start_retries++;
+			NSLOG(fetch, WARNING,
+			      "Unable to start fetch %p (attempt %u), retrying",
+			      fetch, fetch->start_retries);
+		}
+		/* Put it back on the end of the queue. fetcher_poll()
+		 * reports a persistent failure as a FETCH_ERROR event; it
+		 * is not done here because this can run from inside
+		 * fetch_start(), where llcache is not reentrant.
+		 */
+		RING_INSERT(queue_ring, fetch);
 		return false;
 	} else {
 		RING_INSERT(fetch_ring, fetch);
 		fetch->fetch_is_active = true;
+		fetch->start_retries = 0;
 		return true;
 	}
 }
@@ -262,8 +285,39 @@ static bool fetch_dispatch_jobs(void)
 static void fetcher_poll(void *unused)
 {
 	int fetcherd;
+	struct fetch *f;
 
-	if (fetch_dispatch_jobs()) {
+	fetch_dispatch_jobs();
+
+	/* Fail queued fetches which could not be started. Without this
+	 * they would sit in the queue forever and the browser would never
+	 * receive an error event. Only one fetch is failed per poll since
+	 * the error callback may modify the fetch queues.
+	 */
+	f = queue_ring;
+	if (f != NULL) {
+		do {
+			if (f->start_retries >= MAX_FETCH_START_RETRIES) {
+				fetch_msg msg;
+
+				RING_REMOVE(queue_ring, f);
+
+				msg.type = FETCH_ERROR;
+				msg.data.error = "FetchStartFailed";
+
+				NSLOG(fetch, ERROR,
+				      "Fetch %p for %s failed to start",
+				      f, nsurl_access(f->url));
+
+				fetch_send_callback(&msg, f);
+				fetch_free(f);
+				break;
+			}
+			f = f->r_next;
+		} while (f != queue_ring);
+	}
+
+	if (fetch_ring != NULL) {
 		NSLOG(fetch, DEBUG, "Polling fetchers");
 		for (fetcherd = 0; fetcherd < MAX_FETCHERS; fetcherd++) {
 			if (fetchers[fetcherd].refcount > 0) {
@@ -271,8 +325,13 @@ static void fetcher_poll(void *unused)
 				fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
 			}
 		}
+	}
 
-		/* schedule active fetchers to run again in 10ms */
+	/* Keep the poll chain alive while there is any work queued or
+	 * active. This must not depend on a successful dispatch, otherwise
+	 * a fetch which failed to start stops the chain forever.
+	 */
+	if (fetch_ring != NULL || queue_ring != NULL) {
 		guit->misc->schedule(SCHEDULE_TIME, fetcher_poll, NULL);
 	}
 }
@@ -520,11 +579,15 @@ fetch_start(nsurl *url,
 	/* Dump new fetch in the queue. */
 	RING_INSERT(queue_ring, fetch);
 
-	/* Ask the queue to run. */
-	if (fetch_dispatch_jobs()) {
+	/* Ask the queue to run. Keep polling while anything is queued or
+	 * active, even if the dispatch failed this time, so the chain
+	 * cannot stop with work left to do.
+	 */
+	fetch_dispatch_jobs();
+	if (fetch_ring != NULL || queue_ring != NULL) {
 		NSLOG(fetch, DEBUG, "scheduling poll");
 		/* schedule active fetchers to run again in 10ms */
-		guit->misc->schedule(10, fetcher_poll, NULL);
+		guit->misc->schedule(SCHEDULE_TIME, fetcher_poll, NULL);
 	}
 
 	*fetch_out = fetch;

@@ -27,7 +27,12 @@
 #define FB_COLOUR_WHITE 0xFFFFFFFF
 
 #define FBTK_WIDGET_PADDING 30 /**< percentage of widget size used for padding */ 
-#define FBTK_DPI 90 /**< screen DPI */
+/* Use a 1:1 CSS pixel scale for pages authored for the 3DS screens. */
+#ifdef __3DS__
+#define FBTK_DPI 96
+#else
+#define FBTK_DPI 90
+#endif
 
 typedef struct fbtk_widget_s fbtk_widget_t;
 
@@ -357,6 +362,18 @@ fbtk_widget_t *fbtk_create_window(fbtk_widget_t *parent, int x, int y, int width
 fbtk_widget_t *
 fbtk_create_fill(fbtk_widget_t *window, int x, int y, int width, int height, colour c);
 
+/** Plot an opaque vertical gradient within the current surface clip. */
+void fbtk_plot_vertical_gradient(nsfb_t *surface, const nsfb_bbox_t *bounds,
+		colour top, colour bottom);
+
+/** Interpolate packed colour channels, including alpha. */
+colour fbtk_mix_colour(colour first, colour last, unsigned int step,
+		unsigned int range);
+
+/** Paint a rounded rectangle with an antialiased edge and vertical gradient. */
+void fbtk_plot_rounded_gradient(nsfb_t *surface, int x, int y, int w, int h,
+		int radius, colour top, colour bottom);
+
 
 /**
  * Create a horizontal scroll widget
@@ -587,6 +604,23 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
  */
 void fbtk_set_text(fbtk_widget_t *widget, const char *text);
 
+/**
+ * Insert UTF-8 text into a writable text widget at the caret.
+ *
+ * Used for characters that have no nsfb keycode (kana from the osk).
+ *
+ * @param widget Text widget.
+ * @param text The UTF-8 text to insert.
+ */
+void fbtk_text_insert(fbtk_widget_t *widget, const char *text);
+
+/** Replace bytes immediately before the caret with UTF-8 text. */
+void fbtk_text_replace_before_caret(fbtk_widget_t *widget, size_t bytes,
+		const char *text);
+
+/** Move the caret to a UTF-8 byte boundary in a text widget. */
+void fbtk_text_move_caret(fbtk_widget_t *widget, size_t offset);
+
 /** Show a static hint while a text field is empty. NULL clears the hint. */
 void fbtk_set_text_hint(fbtk_widget_t *widget, const char *hint);
 
@@ -616,6 +650,19 @@ void fbtk_enable_oskb(fbtk_widget_t *widget);
 
 
 /**
+ * check whether the osk has been created.
+ */
+bool fbtk_osk_available(void);
+
+/**
+ * check whether the osk is currently mapped (visible).
+ */
+bool fbtk_osk_visible(void);
+
+/** Dispatch hardware keys while the on-screen keyboard's language dialog is modal. */
+bool fbtk_osk_handle_key(const nsfb_event_t *event);
+
+/**
  * show the osk.
  */
 void map_osk(void);
@@ -624,5 +671,11 @@ void map_osk(void);
  * hide the osk.
  */
 void unmap_osk(void);
+
+/**
+ * Re-request a redraw of the osk so it is drawn on top again after
+ * lower widgets painted over its area (there is no backing store).
+ */
+void fbtk_osk_raise(void);
 
 #endif

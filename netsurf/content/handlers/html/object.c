@@ -483,6 +483,11 @@ html_object_callback(hlcache_handle *object,
 		content__reformat(&c->base, false, c->base.available_width,
 				c->base.available_height);
 		html_proceed_to_done(c);
+	} else if (c->display_assets_pending && c->base.active == 0 &&
+		   c->base.status == CONTENT_STATUS_DONE) {
+		c->display_assets_pending = false;
+		content__reformat(&c->base, false, c->base.available_width,
+				c->base.available_height);
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
 		   box != NULL &&

@@ -61,6 +61,11 @@ struct gui_window {
 	struct fbtk_widget_s *menu;
 	struct fbtk_widget_s *menu_url;
 	struct fbtk_widget_s *menu_status;
+	struct fbtk_widget_s *menu_find;
+	struct fbtk_widget_s *menu_add_label;
+	struct fbtk_widget_s *menu_add_icon;
+	struct fbtk_widget_s *menu_wrap_icon;
+	struct fbtk_widget_s *menu_mobile_icon;
 	struct fbtk_widget_s *menu_wrap_label;
 	struct fbtk_widget_s *menu_mobile_label;
 	struct fbtk_widget_s *menu_wrap_toggle;
@@ -68,7 +73,11 @@ struct gui_window {
 	struct fbtk_widget_s *menu_address_bar;
 	struct fbtk_widget_s *menu_actions;
 	struct fbtk_widget_s *start_panel;
+	bool start_page_shown;
+	bool home_list_history;
 	struct fbtk_widget_s *new_tab_shortcuts;
+	struct fbtk_widget_s *scroll_up;
+	struct fbtk_widget_s *scroll_down;
 	struct fbtk_widget_s *menu_button;
 	struct fbtk_widget_s *zoom_in;
 	struct fbtk_widget_s *zoom_out;
@@ -95,22 +104,22 @@ struct gui_window {
 	bool bookmark_reorder;
 	bool bookmark_edit_tap;
 	bool bookmark_history;
-	bool history_clear_pending;
+	struct fbtk_widget_s *history_confirmation;
 	struct fbtk_widget_s *bookmark_edit_window;
 	struct fbtk_widget_s *bookmark_edit_title;
 	struct fbtk_widget_s *bookmark_edit_url;
 	struct fbtk_widget_s *settings_window;
-	struct fbtk_widget_s *settings_search;
-	struct fbtk_widget_s *settings_js;
-	struct fbtk_widget_s *settings_images;
-	struct fbtk_widget_s *settings_engine;
-	struct fbtk_widget_s *settings_status;
+	struct fbtk_widget_s *settings_list;
 	struct fbtk_widget_s *settings_help;
-	struct fbtk_widget_s *settings_engine_help;
-	struct fbtk_widget_s *settings_js_help;
-	struct fbtk_widget_s *settings_clear_cookies;
+	const char *settings_notice;
 	int settings_help_topic;
-	bool settings_clear_pending;
+	int settings_confirmation;
+	int settings_scroll;
+	int settings_touch_x;
+	int settings_touch_y;
+	int settings_scroll_start;
+	bool settings_drag;
+	bool settings_drag_thumb;
 	struct fbtk_widget_s *info_window;
 	struct fbtk_widget_s *info_title;
 	struct fbtk_widget_s *info_url;
@@ -127,6 +136,16 @@ struct gui_window {
 	struct fbtk_widget_s *context_action;
 	struct fbtk_widget_s *context_status;
 	struct fbtk_widget_s *image_preview;
+	struct fbtk_widget_s *find_bar;
+	struct fbtk_widget_s *find_field;
+	struct fbtk_widget_s *find_status;
+	struct fbtk_widget_s *find_prev;
+	struct fbtk_widget_s *find_next;
+	struct gui_download_window *download;
+	struct fbtk_widget_s *download_panel;
+	struct fbtk_widget_s *download_name;
+	struct fbtk_widget_s *download_status;
+	struct fbtk_widget_s *download_cancel;
 	struct fbtk_widget_s *tabs_panel;
 	struct fbtk_widget_s *tabs_popup;
 	struct fbtk_widget_s *tabs_list;
@@ -162,6 +181,7 @@ struct gui_window {
 	int wifi_level;
 	bool network_connected;
 	int battery_level;
+	bool battery_charging;
 	struct fbtk_widget_s *search_engine_button;
 	bool menu_visible;
 	bool toolbar_hidden;
@@ -169,6 +189,11 @@ struct gui_window {
 	bool menu_search_selection;
 	bool overlay_visible;
 	bool link_selected;
+#ifdef __3DS__
+	bool pad_a_canceled;
+	struct fbtk_widget_s *page_editor;
+	struct dom_node *page_edit_node;
+#endif
 	int link_index;
 	int link_x;
 	int link_y;
@@ -186,6 +211,7 @@ extern struct gui_window *window_list;
 
 #ifdef __3DS__
 bool gui_3ds_handle_control(const struct nsfb_event_s *event);
+void gui_3ds_cancel_address_input(void);
 #endif
 
 void gui_resize(struct fbtk_widget_s *root, int width, int height);

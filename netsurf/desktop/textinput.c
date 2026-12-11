@@ -34,12 +34,14 @@
 #include "utils/utf8.h"
 #include "utils/utils.h"
 #include "netsurf/types.h"
+#include "netsurf/content.h"
 #include "netsurf/mouse.h"
 #include "netsurf/form.h"
 #include "netsurf/window.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/keypress.h"
 #include "content/content.h"
+#include "content/handlers/html/html.h"
 
 #include "desktop/browser_private.h"
 #include "desktop/textinput.h"
@@ -117,5 +119,16 @@ bool browser_window_key_press(struct browser_window *bw, uint32_t key)
 		return false;
 
 	return content_keypress(focus->current_content, key);
+}
+
+bool browser_window_dispatch_key(struct browser_window *bw, uint32_t key, bool pressed)
+{
+	struct browser_window *focus = bw->focus != NULL ? bw->focus : bw;
+	struct hlcache_handle *content = focus->current_content;
+
+	if (content == NULL || content_get_type(content) != CONTENT_HTML) {
+		return false;
+	}
+	return html_dispatch_key(content, key, pressed);
 }
 

@@ -38,6 +38,8 @@
 #include "html/interaction.h"
 #include "html/box.h"
 #include "html/box_manipulate.h"
+#include "html/box_construct.h"
+#include "utils/corestrings.h"
 
 
 /**
@@ -66,6 +68,11 @@ static int box_talloc_destructor(struct box *b)
 	lwc_string_unref(b->id);
 
 	if (b->node != NULL) {
+		if (box_for_node(b->node) == b) {
+			void *old;
+			dom_node_set_user_data(b->node,
+				corestring_dom___ns_key_box_node_data, NULL, NULL, &old);
+		}
 		dom_node_unref(b->node);
 	}
 

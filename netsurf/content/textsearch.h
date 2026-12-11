@@ -28,6 +28,7 @@
 
 struct textsearch_context;
 struct content;
+struct content;
 struct hlcache_handle;
 struct box;
 
@@ -48,6 +49,9 @@ nserror content_textsearch(struct hlcache_handle *h, void *context, search_flags
  * \param[in] h Handle to content to clear search from.
  */
 nserror content_textsearch_clear(struct hlcache_handle *h);
+
+/** Clear search state before changing a content's render tree. */
+nserror content_textsearch__clear(struct content *c);
 
 /**
  * Ends the search process, invalidating all state freeing the list of

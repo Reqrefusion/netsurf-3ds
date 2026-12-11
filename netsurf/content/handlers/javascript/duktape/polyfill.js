@@ -50,6 +50,16 @@
         }
     }
 
+    Object.defineProperty(window, '__nsElementChildren', {
+        value: function (parent) {
+            var result = [];
+            for (var child = parent.firstElementChild; child; child = child.nextElementSibling) {
+                result.push(child);
+            }
+            return makeCollection(result);
+        }
+    });
+
     function kebab(name) {
         return String(name).replace(/[A-Z]/g, function (m) {
             return '-' + m.toLowerCase();
@@ -319,17 +329,49 @@
         if (typeof window.devicePixelRatio === 'undefined') window.devicePixelRatio = 1;
     } catch (e) {}
 
-    /* Minimal localStorage so score-saving code does not throw. */
+    /* localStorage: in-memory store that lives as long as the document.
+     * NetSurf has no Storage implementation (html.idl declares
+     * localStorage/sessionStorage but no .bnd binds them) and this port
+     * has nowhere writable to persist to, so nothing survives a reload.
+     * Values are kept in a JSON object: a future persistence hook can
+     * read window.__nsLocalStorageJSON after the page and feed it back
+     * on load. */
     try {
         if (typeof window.localStorage === 'undefined') {
-            var store = {};
-            window.localStorage = {
-                getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
-                setItem: function (k, v) { store[k] = String(v); },
-                removeItem: function (k) { delete store[k]; },
-                clear: function () { store = {}; },
-                key: function (i) { var n = 0; for (var k in store) { if (n === i) return k; n++; } return null; }
+            var lsData = {};
+            try { lsData = JSON.parse(window.__nsLocalStorageJSON || '{}') || {}; } catch (e) { lsData = {}; }
+            var lsKeys = function () {
+                var keys = [];
+                for (var k in lsData) {
+                    if (Object.prototype.hasOwnProperty.call(lsData, k)) keys.push(k);
+                }
+                return keys;
             };
+            var lsSave = function () {
+                try { window.__nsLocalStorageJSON = JSON.stringify(lsData); } catch (e) {}
+            };
+            window.localStorage = {
+                getItem: function (k) {
+                    k = String(k);
+                    return Object.prototype.hasOwnProperty.call(lsData, k) ? String(lsData[k]) : null;
+                },
+                setItem: function (k, v) { lsData[String(k)] = String(v); lsSave(); },
+                removeItem: function (k) { delete lsData[String(k)]; lsSave(); },
+                clear: function () { lsData = {}; lsSave(); },
+                key: function (i) {
+                    var keys = lsKeys();
+                    return i >= 0 && i < keys.length ? keys[i] : null;
+                }
+            };
+            try {
+                Object.defineProperty(window.localStorage, 'length', {
+                    get: function () { return lsKeys().length; },
+                    configurable: true
+                });
+            } catch (e) {
+                window.localStorage.length = 0;
+            }
+            lsSave();
         }
     } catch (e) {}
 
@@ -644,7 +686,7 @@
     } catch (e) {}
 })();
 
-/* Third pass: form child names, children collection, mouse coordinates. */
+/* Third pass: form child names and mouse coordinates. */
 (function () {
     var doc;
     try { doc = document; } catch (e) { return; }
@@ -745,20 +787,6 @@
             proto = Object.getPrototypeOf(proto);
         }
         if (proto) {
-            if (!('children' in proto)) {
-                Object.defineProperty(proto, 'children', {
-                    get: function () {
-                        var out = [];
-                        var child = this.firstChild;
-                        while (child) {
-                            if (child.nodeType === 1) out.push(child);
-                            child = child.nextSibling;
-                        }
-                        return collection(out);
-                    },
-                    configurable: true
-                });
-            }
             if (!('getElementsByName' in proto)) {
                 proto.getElementsByName = function (name) {
                     var all = eachElement(this, []);
@@ -877,6 +905,262 @@
     } catch (e) {}
 })();
 
+/* ES6 builtins that Duktape does not provide: globalThis, Map, Set,
+ * WeakMap and WeakSet. Kept in ES5 syntax. */
+(function () {
+    var g = this;
+    if (!g) return;
+    if (typeof g.globalThis === 'undefined') g.globalThis = g;
+
+    function indexOfKey(list, key) {
+        for (var i = 0; i < list.length; i++) {
+            var item = list[i];
+            if (item === key || (item !== item && key !== key)) return i;
+        }
+        return -1;
+    }
+
+    if (typeof g.Map === 'undefined') {
+        var Map = function (entries) {
+            this._keys = [];
+            this._values = [];
+            this.size = 0;
+            if (entries && typeof entries.length === 'number') {
+                for (var i = 0; i < entries.length; i++)
+                    this.set(entries[i][0], entries[i][1]);
+            }
+        };
+        Map.prototype.get = function (key) {
+            var i = indexOfKey(this._keys, key);
+            return i < 0 ? undefined : this._values[i];
+        };
+        Map.prototype.has = function (key) {
+            return indexOfKey(this._keys, key) >= 0;
+        };
+        Map.prototype.set = function (key, value) {
+            var i = indexOfKey(this._keys, key);
+            if (i < 0) {
+                this._keys.push(key);
+                this._values.push(value);
+            } else {
+                this._values[i] = value;
+            }
+            this.size = this._keys.length;
+            return this;
+        };
+        Map.prototype['delete'] = function (key) {
+            var i = indexOfKey(this._keys, key);
+            if (i < 0) return false;
+            this._keys.splice(i, 1);
+            this._values.splice(i, 1);
+            this.size = this._keys.length;
+            return true;
+        };
+        Map.prototype.clear = function () {
+            this._keys = [];
+            this._values = [];
+            this.size = 0;
+        };
+        Map.prototype.forEach = function (callback, thisArg) {
+            for (var i = 0; i < this._keys.length; i++)
+                callback.call(thisArg, this._values[i], this._keys[i], this);
+        };
+        g.Map = Map;
+    }
+
+    if (typeof g.Set === 'undefined') {
+        var Set = function (items) {
+            this._items = [];
+            this.size = 0;
+            if (items && typeof items.length === 'number') {
+                for (var i = 0; i < items.length; i++) this.add(items[i]);
+            }
+        };
+        Set.prototype.add = function (value) {
+            if (indexOfKey(this._items, value) < 0) this._items.push(value);
+            this.size = this._items.length;
+            return this;
+        };
+        Set.prototype.has = function (value) {
+            return indexOfKey(this._items, value) >= 0;
+        };
+        Set.prototype['delete'] = function (value) {
+            var i = indexOfKey(this._items, value);
+            if (i < 0) return false;
+            this._items.splice(i, 1);
+            this.size = this._items.length;
+            return true;
+        };
+        Set.prototype.clear = function () {
+            this._items = [];
+            this.size = 0;
+        };
+        Set.prototype.forEach = function (callback, thisArg) {
+            for (var i = 0; i < this._items.length; i++)
+                callback.call(thisArg, this._items[i], this._items[i], this);
+        };
+        g.Set = Set;
+    }
+
+    /* Without weak references the collections fall back to their
+     * strong counterparts: keys are compared with the same semantics,
+     * only memory is not reclaimed early. */
+    if (typeof g.WeakMap === 'undefined') g.WeakMap = g.Map;
+    if (typeof g.WeakSet === 'undefined') g.WeakSet = g.Set;
+
+    /* Other ES5/ES6 helpers that modern scripts commonly rely on. */
+    if (typeof g.Object.assign === 'undefined') {
+        g.Object.assign = function (target) {
+            if (target === null || target === undefined)
+                throw new TypeError('Cannot convert undefined or null to object');
+            var to = Object(target);
+            for (var i = 1; i < arguments.length; i++) {
+                var src = arguments[i];
+                if (src === null || src === undefined) continue;
+                for (var key in src) {
+                    if (Object.prototype.hasOwnProperty.call(src, key))
+                        to[key] = src[key];
+                }
+            }
+            return to;
+        };
+    }
+
+    if (typeof g.Object.entries === 'undefined') {
+        g.Object.entries = function (obj) {
+            var out = [];
+            for (var key in obj) {
+                if (Object.prototype.hasOwnProperty.call(obj, key))
+                    out.push([key, obj[key]]);
+            }
+            return out;
+        };
+    }
+
+    if (typeof g.Object.values === 'undefined') {
+        g.Object.values = function (obj) {
+            var out = [];
+            for (var key in obj) {
+                if (Object.prototype.hasOwnProperty.call(obj, key))
+                    out.push(obj[key]);
+            }
+            return out;
+        };
+    }
+
+    if (typeof g.Array.from === 'undefined') {
+        g.Array.from = function (items, mapFn, thisArg) {
+            var out = [];
+            if (items === null || items === undefined) return out;
+            var len = items.length >>> 0;
+            for (var i = 0; i < len; i++) {
+                var value = items[i];
+                out.push(mapFn ? mapFn.call(thisArg, value, i) : value);
+            }
+            return out;
+        };
+    }
+
+    if (typeof g.Array.prototype.includes === 'undefined') {
+        g.Array.prototype.includes = function (value, from) {
+            var len = this.length >>> 0;
+            var i = from === undefined ? 0 : (from | 0);
+            if (i < 0) i = Math.max(0, len + i);
+            for (; i < len; i++) {
+                var item = this[i];
+                if (item === value || (item !== item && value !== value))
+                    return true;
+            }
+            return false;
+        };
+    }
+
+    if (typeof g.Array.prototype.find === 'undefined') {
+        g.Array.prototype.find = function (callback, thisArg) {
+            for (var i = 0; i < this.length; i++) {
+                if (callback.call(thisArg, this[i], i, this))
+                    return this[i];
+            }
+            return undefined;
+        };
+    }
+
+    if (typeof g.Array.prototype.findIndex === 'undefined') {
+        g.Array.prototype.findIndex = function (callback, thisArg) {
+            for (var i = 0; i < this.length; i++) {
+                if (callback.call(thisArg, this[i], i, this))
+                    return i;
+            }
+            return -1;
+        };
+    }
+
+    if (typeof g.String.prototype.startsWith === 'undefined') {
+        g.String.prototype.startsWith = function (search, pos) {
+            pos = pos | 0;
+            search = String(search);
+            return String(this).substring(pos, pos + search.length) === search;
+        };
+    }
+
+    if (typeof g.String.prototype.endsWith === 'undefined') {
+        g.String.prototype.endsWith = function (search, pos) {
+            var str = String(this);
+            var needle = String(search);
+            var end = pos === undefined ? str.length : Math.min(pos | 0, str.length);
+            return str.substring(end - needle.length, end) === needle;
+        };
+    }
+
+    if (typeof g.String.prototype.includes === 'undefined') {
+        g.String.prototype.includes = function (search, pos) {
+            return String(this).indexOf(String(search), pos | 0) !== -1;
+        };
+    }
+
+    if (typeof g.String.prototype.repeat === 'undefined') {
+        g.String.prototype.repeat = function (count) {
+            var out = '';
+            var str = String(this);
+            count = count | 0;
+            for (var i = 0; i < count; i++) out += str;
+            return out;
+        };
+    }
+
+    if (typeof g.Number.isNaN === 'undefined') {
+        g.Number.isNaN = function (value) {
+            return typeof value === 'number' && value !== value;
+        };
+    }
+
+    if (typeof g.Number.isFinite === 'undefined') {
+        g.Number.isFinite = function (value) {
+            return typeof value === 'number' && isFinite(value);
+        };
+    }
+
+    if (typeof g.Number.isInteger === 'undefined') {
+        g.Number.isInteger = function (value) {
+            return typeof value === 'number' && isFinite(value) &&
+                    Math.floor(value) === value;
+        };
+    }
+
+    if (typeof g.Math.trunc === 'undefined') {
+        g.Math.trunc = function (value) {
+            return value < 0 ? Math.ceil(value) : Math.floor(value);
+        };
+    }
+
+    if (typeof g.Math.sign === 'undefined') {
+        g.Math.sign = function (value) {
+            value = +value;
+            return (value > 0) - (value < 0) || value;
+        };
+    }
+})();
+
 /* Touch handler properties (element.ontouchstart = fn). */
 (function () {
     var doc;
@@ -906,4 +1190,255 @@
             })(names[i]);
         }
     } catch (e) {}
+})();
+
+/* window.event: legacy handlers read the latest event from a global.
+ * addEventListener is wrapped so window.event is set while a listener
+ * runs, layered on top of the touch wrappers above. */
+(function () {
+    var g = this;
+    if (!g) return;
+    if (typeof g.event !== 'undefined') return;
+    g.event = null;
+
+    var wrappers = [];
+
+    function captureOf(opts) {
+        return (typeof opts === 'object' && opts !== null) ? !!opts.capture : !!opts;
+    }
+
+    function findProto(obj) {
+        var p = obj ? Object.getPrototypeOf(obj) : null;
+        while (p) {
+            if (typeof p.addEventListener === 'function') return p;
+            p = Object.getPrototypeOf(p);
+        }
+        return null;
+    }
+
+    function install(proto) {
+        if (!proto || typeof proto.addEventListener !== 'function') return;
+        var add = proto.addEventListener;
+        var rem = proto.removeEventListener;
+        if (typeof rem !== 'function' || add.__nsEventShim) return;
+
+        var shimAdd = function (type, listener, opts) {
+            var capture = captureOf(opts);
+            for (var i = 0; i < wrappers.length; i++) {
+                var w = wrappers[i];
+                if (w.target === this && w.type === type &&
+                    w.listener === listener && w.capture === capture)
+                    return;
+            }
+            var fn = listener;
+            if (typeof fn !== 'function' && listener && listener.handleEvent)
+                fn = function (ev) { return listener.handleEvent(ev); };
+            if (typeof fn !== 'function')
+                return add.call(this, type, listener, opts);
+            var wrapped = function (ev) {
+                g.event = ev;
+                return fn.call(this, ev);
+            };
+            wrappers.push({
+                target: this, type: type, listener: listener,
+                capture: capture, wrapped: wrapped, remove: rem
+            });
+            return add.call(this, type, wrapped, opts);
+        };
+        shimAdd.__nsEventShim = true;
+
+        proto.addEventListener = shimAdd;
+        proto.removeEventListener = function (type, listener, opts) {
+            var capture = captureOf(opts);
+            for (var i = 0; i < wrappers.length; i++) {
+                var w = wrappers[i];
+                if (w.target === this && w.type === type &&
+                    w.listener === listener && w.capture === capture) {
+                    wrappers.splice(i, 1);
+                    return w.remove.call(this, type, w.wrapped, opts);
+                }
+            }
+            return rem.call(this, type, listener, opts);
+        };
+    }
+
+    try { install(findProto(document)); } catch (e) {}
+    try { install(findProto(document.createElement('div'))); } catch (e) {}
+    try { install(findProto(window)); } catch (e) {}
+})();
+
+/* XMLHttpRequest: API skeleton only.
+ *
+ * The duktape bindings do not implement XMLHttpRequest and this port has
+ * no window.fetch, so JS cannot reach the network yet.  The C side does
+ * have a fetcher stack (netsurf/content/fetchers: curl, file, data, ...)
+ * and fetch_start(); what is missing is a binding that gives JS the
+ * browser window's fetch context and copies the response back.
+ *
+ * Until then send() completes with status 0 and fires onerror, like a
+ * network failure, rather than pretending the request succeeded.  If
+ * window.fetch ever appears, send() will use it. */
+(function () {
+    var g = this;
+    if (!g) return;
+    if (typeof g.XMLHttpRequest !== 'undefined') return;
+
+    function fire(xhr, type) {
+        var ev = {
+            type: type, target: xhr, currentTarget: xhr,
+            bubbles: false, cancelable: false,
+            preventDefault: function () {},
+            stopPropagation: function () {}
+        };
+        try { g.event = ev; } catch (e) {}
+        var handler = xhr['on' + type];
+        if (typeof handler === 'function') handler.call(xhr, ev);
+        var list = xhr._listeners[type];
+        if (list) {
+            list = list.slice();
+            for (var i = 0; i < list.length; i++) {
+                try { list[i].call(xhr, ev); } catch (e) {}
+            }
+        }
+    }
+
+    function parseJson(text) {
+        try { return JSON.parse(text); } catch (e) { return null; }
+    }
+
+    function done(xhr, status, statusText, text) {
+        xhr.status = status;
+        xhr.statusText = statusText;
+        xhr.responseText = text;
+        xhr.response = xhr.responseType === 'json' ? parseJson(text) : text;
+        xhr.readyState = 4;
+        fire(xhr, 'readystatechange');
+        fire(xhr, status ? 'load' : 'error');
+    }
+
+    function XMLHttpRequest() {
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = '';
+        this.responseText = '';
+        this.response = '';
+        this.responseType = '';
+        this.responseXML = null;
+        this.timeout = 0;
+        this.withCredentials = false;
+        this.onreadystatechange = null;
+        this.onload = null;
+        this.onerror = null;
+        this.onabort = null;
+        this.ontimeout = null;
+        this.onprogress = null;
+        this._method = 'GET';
+        this._url = '';
+        this._async = true;
+        this._headers = {};
+        this._listeners = {};
+        this._sent = false;
+    }
+
+    XMLHttpRequest.UNSENT = 0;
+    XMLHttpRequest.OPENED = 1;
+    XMLHttpRequest.HEADERS_RECEIVED = 2;
+    XMLHttpRequest.LOADING = 3;
+    XMLHttpRequest.DONE = 4;
+    XMLHttpRequest.prototype.UNSENT = 0;
+    XMLHttpRequest.prototype.OPENED = 1;
+    XMLHttpRequest.prototype.HEADERS_RECEIVED = 2;
+    XMLHttpRequest.prototype.LOADING = 3;
+    XMLHttpRequest.prototype.DONE = 4;
+
+    XMLHttpRequest.prototype.open = function (method, url, async, user, password) {
+        this._method = String(method || 'GET').toUpperCase();
+        this._url = String(url || '');
+        this._async = async === undefined ? true : !!async;
+        this._user = user;
+        this._password = password;
+        this._headers = {};
+        this._sent = false;
+        this.status = 0;
+        this.statusText = '';
+        this.responseText = '';
+        this.response = '';
+        this.readyState = 1;
+        fire(this, 'readystatechange');
+    };
+
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+        if (this.readyState !== 1 || this._sent) return;
+        name = String(name).toLowerCase();
+        this._headers[name] = Object.prototype.hasOwnProperty.call(this._headers, name)
+            ? this._headers[name] + ', ' + String(value)
+            : String(value);
+    };
+
+    XMLHttpRequest.prototype.send = function (body) {
+        if (this.readyState !== 1)
+            throw new Error('XMLHttpRequest: send() called before open()');
+        var xhr = this;
+        this._sent = true;
+        this._body = body === undefined ? null : body;
+
+        if (typeof g.fetch === 'function') {
+            var opts = { method: this._method, headers: this._headers };
+            if (this._body !== null) opts.body = this._body;
+            try {
+                g.fetch(this._url, opts).then(function (res) {
+                    var text = res.text();
+                    if (text && typeof text.then === 'function') {
+                        text.then(function (bodyText) {
+                            done(xhr, res.status, res.statusText || '', String(bodyText));
+                        }, function () { done(xhr, 0, '', ''); });
+                    } else {
+                        done(xhr, res.status, res.statusText || '', String(text));
+                    }
+                }, function () { done(xhr, 0, '', ''); });
+            } catch (e) {
+                done(this, 0, '', '');
+            }
+            return;
+        }
+
+        /* No JS-visible network primitive in this build: fail through
+         * the regular event surface instead of hanging. */
+        done(this, 0, '', '');
+    };
+
+    XMLHttpRequest.prototype.abort = function () {
+        if (this.readyState === 0) return;
+        this.readyState = 0;
+        this.status = 0;
+        this.responseText = '';
+        this.response = '';
+        fire(this, 'readystatechange');
+        fire(this, 'abort');
+    };
+
+    XMLHttpRequest.prototype.getResponseHeader = function () { return null; };
+    XMLHttpRequest.prototype.getAllResponseHeaders = function () { return ''; };
+    XMLHttpRequest.prototype.overrideMimeType = function () {};
+
+    XMLHttpRequest.prototype.addEventListener = function (type, fn) {
+        if (typeof fn !== 'function') return;
+        if (!this._listeners[type]) this._listeners[type] = [];
+        this._listeners[type].push(fn);
+    };
+
+    XMLHttpRequest.prototype.removeEventListener = function (type, fn) {
+        var list = this._listeners[type];
+        if (!list) return;
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] === fn) { list.splice(i, 1); return; }
+        }
+    };
+
+    XMLHttpRequest.prototype.dispatchEvent = function (ev) {
+        if (ev && ev.type) fire(this, ev.type);
+        return true;
+    };
+
+    g.XMLHttpRequest = XMLHttpRequest;
 })();

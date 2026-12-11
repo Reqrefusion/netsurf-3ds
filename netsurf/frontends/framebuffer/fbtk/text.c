@@ -55,8 +55,45 @@
 	 ((((7 * ((c1 >> 8) & 0xff)) >> 3) + 32) << 8) |	\
 	 ((((7 * (c1 & 0xff)) >> 3) + 32) << 0))
 
-/* Convert pixels to points, assuming a DPI of 90 */
+/* Convert framebuffer pixels to points. */
 #define px_to_pt(x) (((x) * 72) / FBTK_DPI)
+
+/* Length in bytes of the UTF-8 sequence starting at \a s (at least 1,
+ * never past the NUL terminator). */
+static size_t
+fb_utf8_len(const char *s)
+{
+	unsigned char c = (unsigned char)s[0];
+	size_t len = 1;
+	size_t i;
+
+	if (c >= 0xC0) {
+		len = 2;
+		if (c >= 0xE0) {
+			len = 3;
+			if (c >= 0xF0)
+				len = 4;
+		}
+	}
+
+	for (i = 1; i < len; i++) {
+		if (s[i] == '\0')
+			return i;
+	}
+	return len;
+}
+
+/* Start of the UTF-8 sequence that ends at byte \a idx. */
+static size_t
+fb_utf8_prev(const char *s, size_t idx)
+{
+	size_t start = idx - 1;
+
+	while (start > 0 && ((unsigned char)s[start] & 0xC0) == 0x80)
+		start--;
+
+	return start;
+}
 
 /* Get a font style for a text input */
 static inline void
@@ -113,7 +150,14 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	};
 
 	fb_text_font_style(widget, &fh, &padding, &font_style);
-	if (length == 0 && widget->u.text.hint != NULL) {
+
+	root = fbtk_get_root_widget(widget);
+
+	/* A hint stands in for missing text, but not while the widget is
+	 * being edited: the first key press would look like it erased the
+	 * "address" shown by the hint. */
+	if (length == 0 && widget->u.text.hint != NULL &&
+			root->u.root.input != widget) {
 		text = widget->u.text.hint;
 		length = strlen(text);
 		font_style.foreground = 0xFF776A5B;
@@ -122,8 +166,6 @@ fb_redraw_text(fbtk_widget_t *widget, fbtk_callback_info *cbi )
 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
 		caret = true;
 	}
-
-	root = fbtk_get_root_widget(widget);
 
 	fbtk_get_bbox(widget, &bbox);
 
@@ -368,12 +410,19 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_BACKSPACE:
 		if (widget->u.text.idx <= 0)
 			break;
-		memmove(widget->u.text.text + widget->u.text.idx - 1,
-				widget->u.text.text + widget->u.text.idx,
-				widget->u.text.len - widget->u.text.idx);
-		widget->u.text.idx--;
-		widget->u.text.len--;
-		widget->u.text.text[widget->u.text.len] = 0;
+		{
+			/* delete a whole UTF-8 character, not one byte */
+			size_t start = fb_utf8_prev(widget->u.text.text,
+					widget->u.text.idx);
+			size_t count = widget->u.text.idx - start;
+
+			memmove(widget->u.text.text + start,
+					widget->u.text.text + widget->u.text.idx,
+					widget->u.text.len - widget->u.text.idx);
+			widget->u.text.idx = start;
+			widget->u.text.len -= count;
+			widget->u.text.text[widget->u.text.len] = 0;
+		}
 
 		fb_font_width(&font_style, widget->u.text.text,
 				widget->u.text.len, &widget->u.text.width);
@@ -382,13 +431,16 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		break;
 
 	case NSFB_KEY_RETURN:
+		/* The address was opened: hide the in-app keyboard. */
+		unmap_osk();
 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
 		break;
 
 	case NSFB_KEY_RIGHT:
 		if (widget->u.text.idx < widget->u.text.len) {
 			if (modifier == FBTK_MOD_CLEAR)
-				widget->u.text.idx++;
+				widget->u.text.idx += fb_utf8_len(
+					widget->u.text.text + widget->u.text.idx);
 			else
 				widget->u.text.idx = widget->u.text.len;
 
@@ -399,7 +451,8 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	case NSFB_KEY_LEFT:
 		if (widget->u.text.idx > 0) {
 			if (modifier == FBTK_MOD_CLEAR)
-				widget->u.text.idx--;
+				widget->u.text.idx = fb_utf8_prev(
+					widget->u.text.text, widget->u.text.idx);
 			else
 				widget->u.text.idx = 0;
 
@@ -501,16 +554,127 @@ text_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 0;
 }
 
+/* Insert a UTF-8 string into a writable text widget at the caret.
+ * Used by the on-screen keyboard for characters that have no nsfb
+ * keycode (kana). */
+void
+fbtk_text_insert(fbtk_widget_t *widget, const char *text)
+{
+	fbtk_text_replace_before_caret(widget, 0, text);
+}
+
+void
+fbtk_text_replace_before_caret(fbtk_widget_t *widget, size_t bytes,
+		const char *text)
+{
+	plot_font_style_t font_style;
+	int fh;
+	int border;
+	char *temp;
+	size_t add;
+
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT || text == NULL ||
+	    bytes > widget->u.text.idx)
+		return;
+
+	add = strlen(text);
+	if (add == 0)
+		return;
+
+	if (widget->u.text.text == NULL) {
+		widget->u.text.text = calloc(1, 1);
+		if (widget->u.text.text == NULL)
+			return;
+	}
+
+	if (add > bytes) {
+		temp = realloc(widget->u.text.text, widget->u.text.len - bytes + add + 1);
+		if (temp == NULL)
+			return;
+		widget->u.text.text = temp;
+	}
+
+	memmove(widget->u.text.text + widget->u.text.idx - bytes + add,
+			widget->u.text.text + widget->u.text.idx,
+			widget->u.text.len - widget->u.text.idx + 1);
+	memcpy(widget->u.text.text + widget->u.text.idx - bytes, text, add);
+	widget->u.text.idx = widget->u.text.idx - bytes + add;
+	widget->u.text.len = widget->u.text.len - bytes + add;
+
+	fb_text_font_style(widget, &fh, &border, &font_style);
+	fb_font_width(&font_style, widget->u.text.text,
+			widget->u.text.len, &widget->u.text.width);
+	fbtk_text_move_caret(widget, widget->u.text.idx);
+}
+
+void
+fbtk_text_move_caret(fbtk_widget_t *widget, size_t offset)
+{
+	plot_font_style_t style;
+	int font_height;
+	int border;
+
+	if (widget == NULL || widget->type != FB_WIDGET_TYPE_TEXT ||
+	    widget->u.text.text == NULL || offset > widget->u.text.len)
+		return;
+	widget->u.text.idx = offset;
+	fb_text_font_style(widget, &font_height, &border, &style);
+	fb_font_width(&style, widget->u.text.text, offset, &widget->u.text.idx_offset);
+
+	fbtk_set_caret(widget, true,
+			widget->u.text.idx_offset + border,
+			border,
+			widget->height - border - border,
+			fb_text_input_remove_caret_cb);
+
+	fbtk_request_redraw(widget);
+}
+
 #ifdef __3DS__
+/* Check whether the system keyboard applet is actually installed.
+ * Launching a missing applet hangs the whole system (seen on Azahar
+ * with LLE applets and no swkbd title in the NAND), so swkbd is only
+ * used when APT reports it registered. */
+static bool
+fb_swkbd_available(void)
+{
+	Result res;
+	bool registered = false;
+
+	res = APT_IsRegistered(APPID_SOFTWARE_KEYBOARD, &registered);
+	if (R_FAILED(res)) {
+		NSLOG(netsurf, INFO, "swkbd registration query failed: 0x%08lx",
+		      (unsigned long)res);
+		return false;
+	}
+	NSLOG(netsurf, INFO, "swkbd registered: %d", (int)registered);
+	return registered;
+}
+
 static void
 fb_native_keyboard(fbtk_widget_t *widget)
 {
 	SwkbdState keyboard;
 	char entered[2048];
 	SwkbdButton button;
+	SwkbdResult result;
 
+	/* Prefer the system keyboard applet (swkbd): it is the keyboard the
+	 * user expects on a 3DS. The in-app OSK is the fallback when the
+	 * applet is not installed or cannot be used. */
+	if (!fb_swkbd_available()) {
+		NSLOG(netsurf, INFO, "system keyboard applet unavailable, "
+		      "using in-app OSK");
+		if (fbtk_osk_available())
+			map_osk();
+		return;
+	}
+
+	NSLOG(netsurf, INFO, "opening system keyboard for text widget %p",
+	      (void *)widget);
 	swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, -1);
-	swkbdSetInitialText(&keyboard, widget->u.text.text);
+	swkbdSetInitialText(&keyboard,
+			widget->u.text.text != NULL ? widget->u.text.text : "");
 	if (widget->u.text.hint != NULL)
 		swkbdSetHintText(&keyboard, widget->u.text.hint);
 	swkbdSetButton(&keyboard, SWKBD_BUTTON_LEFT, "Cancel", false);
@@ -522,10 +686,26 @@ fb_native_keyboard(fbtk_widget_t *widget)
 	if (button == SWKBD_BUTTON_RIGHT) {
 		fbtk_set_text(widget, entered);
 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
-	} else if (button == SWKBD_BUTTON_NONE) {
-		NSLOG(netsurf, INFO, "System keyboard result: %d",
-				(int)swkbdGetResult(&keyboard));
+		return;
 	}
+	if (button == SWKBD_BUTTON_LEFT) {
+		/* User cancelled: keep the current text and do not open the
+		 * in-app keyboard behind their back. */
+		return;
+	}
+
+	result = swkbdGetResult(&keyboard);
+	NSLOG(netsurf, INFO, "System keyboard unavailable (result: %d)",
+	      (int)result);
+	if (result == SWKBD_HOMEPRESSED || result == SWKBD_RESETPRESSED ||
+	    result == SWKBD_POWERPRESSED) {
+		/* The user left via a system button; nothing to type into. */
+		return;
+	}
+
+	/* swkbd could not be used: fall back to the in-app OSK. */
+	if (fbtk_osk_available())
+		map_osk();
 }
 #endif
 
@@ -551,6 +731,8 @@ text_input_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			widget->u.text.len, cbi->x - border,
 			&idx,
 			&widget->u.text.idx_offset);
+	if (idx > widget->u.text.len)
+		idx = widget->u.text.len;
 	widget->u.text.idx = idx;
 	fbtk_set_caret(widget, true,
 			widget->u.text.idx_offset + border,

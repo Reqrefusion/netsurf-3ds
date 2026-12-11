@@ -8,7 +8,55 @@
  *         http://www.opensource.org/licenses/mit-license
  */
 
+prologue KeyboardEvent()
+%{
+#include "utils/corestrings.h"
+
+static unsigned int keyboard_legacy_code(dom_event *event)
+{
+	dom_string *key = NULL;
+	unsigned int code = 0;
+
+	if (dom_keyboard_event_get_key(event, &key) != DOM_NO_ERR || key == NULL) {
+		return 0;
+	}
+
+	if (dom_string_isequal(key, corestring_dom_ArrowLeft)) {
+		code = 37;
+	} else if (dom_string_isequal(key, corestring_dom_ArrowUp)) {
+		code = 38;
+	} else if (dom_string_isequal(key, corestring_dom_ArrowRight)) {
+		code = 39;
+	} else if (dom_string_isequal(key, corestring_dom_ArrowDown)) {
+		code = 40;
+	} else if (dom_string_isequal(key, corestring_dom_Enter)) {
+		code = 13;
+	} else if (dom_string_isequal(key, corestring_dom_Escape)) {
+		code = 27;
+	} else if (dom_string_length(key) == 1) {
+		code = (unsigned char) dom_string_data(key)[0];
+		if (code >= 'a' && code <= 'z') {
+			code += 'A' - 'a';
+		}
+	}
+	dom_string_unref(key);
+	return code;
+}
+%}
+
 init KeyboardEvent (struct dom_keyboard_event *evt::ui_event);
+
+getter KeyboardEvent::keyCode ()
+%{
+	duk_push_uint(ctx, keyboard_legacy_code(priv->parent.parent.evt));
+	return 1;
+%}
+
+getter KeyboardEvent::which ()
+%{
+	duk_push_uint(ctx, keyboard_legacy_code(priv->parent.parent.evt));
+	return 1;
+%}
 
 getter KeyboardEvent::key ()
 %{

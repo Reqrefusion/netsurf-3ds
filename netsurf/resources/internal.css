@@ -363,6 +363,84 @@ body#timeout div#buttons input#back {
 }
 
 /*
+ * Small-screen layouts.
+ *
+ * The 3DS viewport is the 400x240 top screen (the 320x240 touch screen is
+ * the lower half of the framebuffer surface), so keep internal pages usable
+ * down to 320 CSS px.
+ */
+@media (max-width: 400px) {
+	html {
+		padding: 0.5em;
+	}
+
+	body {
+		font-size: 100%;
+		line-height: 1.35;
+	}
+
+	h1, h2, h3, h4, h5, h6, h7, p, ul, dl, ol, table {
+		margin-left: 1.5mm;
+		margin-right: 1.5mm;
+	}
+
+	h1 {
+		font-size: 150%;
+		padding: 2mm;
+	}
+
+	h2 {
+		font-size: 130%;
+		padding-top: 2.5mm;
+	}
+
+	h3 {
+		font-size: 115%;
+	}
+
+	h4, h5 {
+		font-size: 105%;
+	}
+
+	/* Long monospace values in the config table need the room. */
+	body#configlist table.config {
+		font-size: 75%;
+	}
+
+	body#configlist table.config td,
+	body#configlist table.config th {
+		padding-left: 0.4em;
+	}
+
+	body#configlist table.config tr *:nth-child(3) {
+		padding-left: 0.6em;
+	}
+
+	body#configlist table.config tr *:nth-child(4) {
+		padding-left: 0.6em;
+		padding-right: 0.4em;
+	}
+
+	body#certificate table.info th {
+		width: 7em;
+		padding-right: 0.5em;
+	}
+
+	body#certificate table.info td.data {
+		font-size: 80%;
+	}
+
+	body#authentication table input {
+		width: 11em;
+		margin-right: 0;
+	}
+
+	p.imagecachelist span {
+		padding: 2px 0.2em;
+	}
+}
+
+/*
  * fetch error query styling
  */
 

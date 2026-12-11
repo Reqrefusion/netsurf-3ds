@@ -64,6 +64,7 @@ struct box_construct_ctx {
 	box_construct_complete_cb cb;	/**< Callback to invoke on completion */
 
 	int *bctx;			/**< talloc context */
+	bool synchronous;
 };
 
 /**
@@ -305,6 +306,21 @@ box_get_style(html_content *c, const css_computed_style *parent_style,
 	return styles;
 }
 
+/* Text and anonymous boxes inherit visibility from the element that
+ * generated them, while element children can select their own value.
+ */
+static void box_update_anonymous_visibility(struct box *box, uint8_t visibility)
+{
+	for (struct box *child = box->children; child != NULL; child = child->next) {
+		if (child->node != NULL)
+			continue;
+		child->paint_visibility = visibility;
+		child->paint_background = box_background_colour(child);
+		child->flags |= PAINT_STYLE_OVERRIDE;
+		box_update_anonymous_visibility(child, visibility);
+	}
+}
+
 /* A style attribute can change paint without rebuilding the layout tree. */
 void html_box_update_paint_style(html_content *html, dom_node *node,
 		dom_string *inline_style)
@@ -321,9 +337,21 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 		return;
 
 	box = box_for_node(node);
-	if (box == NULL || box->style == NULL || !nscss_invalidate_node_style(node))
-		return;
+	if (box == NULL) {
+		dom_node *parent = NULL;
+		struct box *parent_box;
 
+		if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR || parent == NULL)
+			return;
+		parent_box = box_for_node(parent);
+		dom_node_unref(parent);
+		if (parent_box == NULL || parent_box->style == NULL)
+			return;
+	} else if (box->style == NULL) {
+		return;
+	}
+
+	nscss_invalidate_node_style(node);
 	box_extract_properties(node, &props);
 	styles = box_select_style(html, props.parent_style,
 			props.node_is_root ? NULL : html->layout->style,
@@ -332,6 +360,17 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 		return;
 
 	style = styles->styles[CSS_PSEUDO_ELEMENT_NONE];
+	if (ns_computed_display(style, props.node_is_root) !=
+	    (box == NULL ? CSS_DISPLAY_NONE :
+	     ns_computed_display(box->style, props.node_is_root))) {
+		css_select_results_destroy(styles);
+		html_schedule_display_rebuild(html);
+		return;
+	}
+	if (box == NULL) {
+		css_select_results_destroy(styles);
+		return;
+	}
 	css_computed_background_color(style, &background);
 	visibility = css_computed_visibility(style);
 	css_select_results_destroy(styles);
@@ -340,6 +379,8 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 	    visibility == box_visibility(box))
 		return;
 
+	if (visibility != box_visibility(box))
+		box_update_anonymous_visibility(box, visibility);
 	box->paint_background = background;
 	box->paint_visibility = visibility;
 	box->flags |= PAINT_STYLE_OVERRIDE;
@@ -549,6 +590,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		root_style = ctx->root_box->style;
 	}
 
+	/* Rebuilding may select styles for nodes already seen by libcss. */
+	if (ctx->synchronous) {
+		nscss_invalidate_node_style(ctx->n);
+	}
 	styles = box_get_style(ctx->content, props.parent_style, root_style,
 			ctx->n);
 	if (styles == NULL)
@@ -1366,19 +1411,16 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 			free(ctx);
 			return;
 		}
-	} while (++num_processed < max_processed_before_yield);
+	} while (ctx->synchronous || ++num_processed < max_processed_before_yield);
 
 	/* More work to do: schedule a continuation */
 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
 }
 
 
-/* exported function documented in html/box_construct.h */
-nserror
-dom_to_box(dom_node *n,
-	   html_content *c,
-	   box_construct_complete_cb cb,
-	   void **box_conversion_context)
+static nserror
+dom_to_box_begin(dom_node *n, html_content *c, box_construct_complete_cb cb,
+		void **box_conversion_context)
 {
 	struct box_construct_ctx *ctx;
 
@@ -1402,10 +1444,42 @@ dom_to_box(dom_node *n,
 	ctx->root_box = NULL;
 	ctx->cb = cb;
 	ctx->bctx = c->bctx;
+	ctx->synchronous = false;
 
 	*box_conversion_context = ctx;
 
-	return guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
+	return NSERROR_OK;
+}
+
+nserror dom_to_box(dom_node *n, html_content *c, box_construct_complete_cb cb,
+		void **box_conversion_context)
+{
+	nserror err = dom_to_box_begin(n, c, cb, box_conversion_context);
+
+	if (err != NSERROR_OK)
+		return err;
+	err = guit->misc->schedule(0, (void *)convert_xml_to_box, *box_conversion_context);
+	if (err != NSERROR_OK) {
+		struct box_construct_ctx *ctx = *box_conversion_context;
+		dom_node_unref(ctx->n);
+		free(ctx);
+		*box_conversion_context = NULL;
+	}
+	return err;
+}
+
+nserror dom_to_box_sync(dom_node *n, html_content *c, box_construct_complete_cb cb)
+{
+	void *context;
+	nserror err = dom_to_box_begin(n, c, cb, &context);
+	struct box_construct_ctx *ctx;
+
+	if (err != NSERROR_OK)
+		return err;
+	ctx = context;
+	ctx->synchronous = true;
+	convert_xml_to_box(ctx);
+	return NSERROR_OK;
 }
 
 

@@ -188,6 +188,8 @@ enum nsfb_key_code_e {
     NSFB_KEY_OPEN_LINK_TAB	= 343,
     NSFB_KEY_CLOSE_TAB		= 344,
 
+    NSFB_KEY_PAD_A = 345, /**< physical A button */
+
     /* mouse buttons */
     NSFB_KEY_MOUSE_1 = 401,
     NSFB_KEY_MOUSE_2 = 402,

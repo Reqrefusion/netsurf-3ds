@@ -19,6 +19,9 @@
 #ifndef NETSURF_FB_CLIPBOARD_H
 #define NETSURF_FB_CLIPBOARD_H
 
+#include <stdbool.h>
+
 extern struct gui_clipboard_table *framebuffer_clipboard_table;
+bool framebuffer_clipboard_has_text(void);
 
 #endif

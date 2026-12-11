@@ -370,7 +370,7 @@ endif
 
 # Keep the 3DSX as a separate target so a partial build which already has
 # the ELF still creates the package on the next make run.
-$(EXETARGET).3dsx: $(EXETARGET)
+$(EXETARGET).3dsx: $(EXETARGET) $(wildcard resources/keyboard/*.txt)
 	$(VQ)echo "  MAKE 3DSX: $@"
 	$(Q)3dsxtool $(EXETARGET) $@ --smdh=nsfb.smdh --romfs=resources
 

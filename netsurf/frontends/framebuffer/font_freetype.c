@@ -466,6 +466,8 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face; 
         FTC_ImageTypeRec trec; 
+        FT_Int32 mode = (fstyle->flags & FB_FONT_FLAG_ANTIALIAS) ?
+                        FT_LOAD_TARGET_NORMAL : ft_load_type;
 
         fb_fill_scalar(fstyle, &srec);
 
@@ -492,7 +494,7 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
                                             &srec, 
                                             FT_LOAD_RENDER | 
                                             FT_LOAD_FORCE_AUTOHINT | 
-                                            ft_load_type, 
+                                            mode,
                                             glyph_index, 
                                             &glyph, 
                                             NULL);
