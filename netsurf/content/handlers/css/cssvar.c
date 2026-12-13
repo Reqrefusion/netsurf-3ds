@@ -482,11 +482,16 @@ static bool has_var_call(const char *s, size_t len)
 	return false;
 }
 
-static bool has_mask_image(const char *s, size_t len)
+static bool needs_compat_rewrite(const char *s, size_t len)
 {
-	for (size_t i = 0; i + 11 <= len; i++) {
+	for (size_t i = 0; i + 10 <= len; i++) {
 		if ((s[i] == 'm' || s[i] == 'M') &&
-		    strncasecmp(s + i, "mask-image:", 11) == 0) {
+		    strncasecmp(s + i, "mask-image", 10) == 0) {
+			return true;
+		}
+		if (i + 15 <= len &&
+		    (s[i] == 's' || s[i] == 'S') &&
+		    strncasecmp(s + i, "scrollbar-width", 15) == 0) {
 			return true;
 		}
 	}
@@ -595,6 +600,18 @@ static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *ou
 						continue;
 					}
 				}
+			} else if (i + 15 <= len && strncasecmp(s + i, "scrollbar-width", 15) == 0) {
+				size_t j = i + 15;
+				while (j < len && isspace((unsigned char)s[j])) j++;
+				if (j < len && s[j] == ':') {
+					size_t k = j + 1;
+					while (k < len && isspace((unsigned char)s[k])) k++;
+					if (k + 4 <= len && strncasecmp(s + k, "none", 4) == 0) {
+						if (!buf_append(out, "overflow-x:hidden", 17)) return false;
+						i = k + 4;
+						continue;
+					}
+				}
 			}
 		}
 		if (!buf_append(out, &ch, 1)) return false;
@@ -616,7 +633,7 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 	collect_root_vars(input, len);
 
 	bool need_var = has_var_call(input, len);
-	bool need_mask = has_mask_image(input, len);
+	bool need_mask = needs_compat_rewrite(input, len);
 	if (!need_var && !need_mask) {
 		return true;
 	}

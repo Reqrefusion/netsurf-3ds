@@ -65,3 +65,11 @@ body.skin-minerva {
 	display: block !important;
 	line-height: 1.6 !important;
 }
+
+/* 3DS: hide empty ad placeholders and off-screen transform drawers */
+[data-component="ad-slot"],
+[data-testid="ad-unit"],
+.dotcom-ad,
+nav#main-navigation-container {
+	display: none !important;
+}
