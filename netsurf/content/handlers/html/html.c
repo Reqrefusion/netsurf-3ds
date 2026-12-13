@@ -41,6 +41,7 @@
 #include "utils/nsoption.h"
 #include "utils/string.h"
 #include "utils/ascii.h"
+#include "content/handlers/css/cssvar.h"
 #include "netsurf/content.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/utf8.h"
@@ -628,6 +629,8 @@ html_create(const content_handler *handler,
 	html = calloc(1, sizeof(html_content));
 	if (html == NULL)
 		return NSERROR_NOMEM;
+
+	cssvar_reset();
 
 	error = content__init(&html->base, handler, imime_type, params,
 			llcache, fallback_charset, quirks);

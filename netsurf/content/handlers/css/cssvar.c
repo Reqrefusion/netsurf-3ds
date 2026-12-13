@@ -1,0 +1,529 @@
+/*
+ * Copyright 2026 NetSurf 3DS contributors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ *
+ * NetSurf is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "css/cssvar.h"
+
+/*
+ * Tradeoff: NetSurf's core runs single-threaded, so a file-static variable map
+ * reset on top-level HTML document creation lets stylesheets loaded later in
+ * the same page reuse variables defined in earlier sheets without changing
+ * libcss or threading an extra context through every stylesheet handle.
+ */
+#define CSSVAR_BUCKETS 2048
+#define CSSVAR_MAX_ENTRIES 1536
+#define CSSVAR_MAX_DEPTH 8
+
+struct cssvar_entry {
+	char *name;
+	char *value;
+	uint32_t hash;
+	bool used;
+};
+
+static struct cssvar_entry var_table[CSSVAR_BUCKETS];
+static size_t var_count = 0;
+
+struct cssvar_buf {
+	char *data;
+	size_t len;
+	size_t alloc;
+};
+
+static uint32_t fnv1a(const char *s, size_t len)
+{
+	uint32_t h = 2166136261u;
+	for (size_t i = 0; i < len; i++) {
+		h ^= (unsigned char)s[i];
+		h *= 16777619u;
+	}
+	return h ? h : 1u;
+}
+
+void cssvar_reset(void)
+{
+	for (size_t i = 0; i < CSSVAR_BUCKETS; i++) {
+		if (var_table[i].used) {
+			free(var_table[i].name);
+			free(var_table[i].value);
+			var_table[i].name = NULL;
+			var_table[i].value = NULL;
+			var_table[i].hash = 0;
+			var_table[i].used = false;
+		}
+	}
+	var_count = 0;
+}
+
+static const char *cssvar_get(const char *name, size_t name_len, size_t *val_len)
+{
+	uint32_t h = fnv1a(name, name_len);
+	size_t idx = h & (CSSVAR_BUCKETS - 1);
+
+	for (size_t probe = 0; probe < CSSVAR_BUCKETS; probe++) {
+		struct cssvar_entry *e = &var_table[idx];
+		if (!e->used) {
+			return NULL;
+		}
+		if (e->hash == h &&
+		    strlen(e->name) == name_len &&
+		    memcmp(e->name, name, name_len) == 0) {
+			if (val_len != NULL) {
+				*val_len = strlen(e->value);
+			}
+			return e->value;
+		}
+		idx = (idx + 1) & (CSSVAR_BUCKETS - 1);
+	}
+	return NULL;
+}
+
+static void cssvar_set(const char *name, size_t name_len,
+		const char *val, size_t val_len)
+{
+	uint32_t h = fnv1a(name, name_len);
+	size_t idx = h & (CSSVAR_BUCKETS - 1);
+
+	for (size_t probe = 0; probe < CSSVAR_BUCKETS; probe++) {
+		struct cssvar_entry *e = &var_table[idx];
+		if (!e->used) {
+			if (var_count >= CSSVAR_MAX_ENTRIES) {
+				return;
+			}
+			char *n = malloc(name_len + 1);
+			char *v = malloc(val_len + 1);
+			if (n == NULL || v == NULL) {
+				free(n);
+				free(v);
+				return;
+			}
+			memcpy(n, name, name_len);
+			n[name_len] = '\0';
+			memcpy(v, val, val_len);
+			v[val_len] = '\0';
+			e->name = n;
+			e->value = v;
+			e->hash = h;
+			e->used = true;
+			var_count++;
+			return;
+		}
+		if (e->hash == h &&
+		    strlen(e->name) == name_len &&
+		    memcmp(e->name, name, name_len) == 0) {
+			char *v = malloc(val_len + 1);
+			if (v == NULL) {
+				return;
+			}
+			memcpy(v, val, val_len);
+			v[val_len] = '\0';
+			free(e->value);
+			e->value = v;
+			return;
+		}
+		idx = (idx + 1) & (CSSVAR_BUCKETS - 1);
+	}
+}
+
+static bool buf_append(struct cssvar_buf *b, const char *s, size_t n)
+{
+	if (n == 0) {
+		return true;
+	}
+	if (b->len + n + 1 > b->alloc) {
+		size_t next = b->alloc ? b->alloc * 2 : 1024;
+		while (next < b->len + n + 1) {
+			next *= 2;
+		}
+		char *p = realloc(b->data, next);
+		if (p == NULL) {
+			return false;
+		}
+		b->data = p;
+		b->alloc = next;
+	}
+	memcpy(b->data + b->len, s, n);
+	b->len += n;
+	b->data[b->len] = '\0';
+	return true;
+}
+
+static void trim_span(const char *s, size_t *start, size_t *end)
+{
+	size_t a = *start;
+	size_t b = *end;
+	while (a < b && isspace((unsigned char)s[a])) {
+		a++;
+	}
+	while (b > a && isspace((unsigned char)s[b - 1])) {
+		b--;
+	}
+	*start = a;
+	*end = b;
+}
+
+static bool is_single_root_selector(const char *s, size_t a, size_t b)
+{
+	trim_span(s, &a, &b);
+	size_t n = b - a;
+	if (n == 5 && strncasecmp(s + a, ":root", 5) == 0) {
+		return true;
+	}
+	if (n == 4 && strncasecmp(s + a, "html", 4) == 0) {
+		return true;
+	}
+	if (n == 4 && strncasecmp(s + a, "body", 4) == 0) {
+		return true;
+	}
+	return false;
+}
+
+static bool is_root_selector_list(const char *s, size_t a, size_t b)
+{
+	bool any = false;
+	size_t i = a;
+	while (i < b) {
+		size_t comma = i;
+		while (comma < b && s[comma] != ',') {
+			comma++;
+		}
+		if (!is_single_root_selector(s, i, comma)) {
+			return false;
+		}
+		any = true;
+		i = comma + 1;
+	}
+	return any;
+}
+
+static void collect_declarations(const char *s, size_t a, size_t b)
+{
+	size_t i = a;
+	while (i < b) {
+		/* Find end of declaration (';' at paren depth 0 outside strings/comments) */
+		int pdepth = 0;
+		char quote = 0;
+		size_t decl_start = i;
+		while (i < b) {
+			char ch = s[i];
+			if (quote != 0) {
+				if (ch == '\\' && i + 1 < b) {
+					i += 2;
+					continue;
+				}
+				if (ch == quote) {
+					quote = 0;
+				}
+			} else if (ch == '"' || ch == '\'') {
+				quote = ch;
+			} else if (ch == '/' && i + 1 < b && s[i + 1] == '*') {
+				i += 2;
+				while (i + 1 < b && !(s[i] == '*' && s[i + 1] == '/')) {
+					i++;
+				}
+				i += (i + 1 < b) ? 2 : 1;
+				continue;
+			} else if (ch == '(') {
+				pdepth++;
+			} else if (ch == ')' && pdepth > 0) {
+				pdepth--;
+			} else if (ch == ';' && pdepth == 0) {
+				break;
+			}
+			i++;
+		}
+		size_t decl_end = i;
+		if (i < b && s[i] == ';') {
+			i++;
+		}
+
+		/* Find first ':' */
+		size_t colon = decl_start;
+		while (colon < decl_end && s[colon] != ':') {
+			colon++;
+		}
+		if (colon >= decl_end) {
+			continue;
+		}
+		size_t ns = decl_start, ne = colon;
+		trim_span(s, &ns, &ne);
+		if (ne - ns < 3 || s[ns] != '-' || s[ns + 1] != '-') {
+			continue;
+		}
+
+		size_t vs = colon + 1, ve = decl_end;
+		trim_span(s, &vs, &ve);
+		/* Strip trailing !important if present */
+		if (ve - vs >= 10 &&
+		    strncasecmp(s + ve - 9, "important", 9) == 0) {
+			size_t k = ve - 9;
+			while (k > vs && isspace((unsigned char)s[k - 1])) {
+				k--;
+			}
+			if (k > vs && s[k - 1] == '!') {
+				ve = k - 1;
+				trim_span(s, &vs, &ve);
+			}
+		}
+		if (ve > vs) {
+			cssvar_set(s + ns, ne - ns, s + vs, ve - vs);
+		}
+	}
+}
+
+static void collect_root_vars(const char *s, size_t len)
+{
+	int brace_depth = 0;
+	char quote = 0;
+	size_t sel_start = 0;
+	size_t block_start = 0;
+	bool block_is_root = false;
+
+	for (size_t i = 0; i < len; i++) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				continue;
+			}
+			if (ch == quote) {
+				quote = 0;
+			}
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) {
+				i++;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '{') {
+			if (brace_depth == 0) {
+				block_is_root = is_root_selector_list(s, sel_start, i);
+				block_start = i + 1;
+			}
+			brace_depth++;
+		} else if (ch == '}') {
+			if (brace_depth == 1 && block_is_root) {
+				collect_declarations(s, block_start, i);
+				block_is_root = false;
+			}
+			if (brace_depth > 0) {
+				brace_depth--;
+			}
+			if (brace_depth == 0) {
+				sel_start = i + 1;
+			}
+		} else if (ch == ';' && brace_depth == 0) {
+			sel_start = i + 1;
+		}
+	}
+}
+
+static bool is_ident_char(char c)
+{
+	return isalnum((unsigned char)c) || c == '-' || c == '_';
+}
+
+static bool expand_vars_rec(const char *s, size_t len,
+		struct cssvar_buf *out, int depth)
+{
+	char quote = 0;
+	size_t i = 0;
+
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (!buf_append(out, &ch, 1)) {
+				return false;
+			}
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) {
+					return false;
+				}
+			} else if (ch == quote) {
+				quote = 0;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			if (!buf_append(out, &ch, 1)) {
+				return false;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			size_t cstart = i;
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) {
+				i++;
+			}
+			i += (i + 1 < len) ? 2 : (len - i);
+			if (!buf_append(out, s + cstart, i - cstart)) {
+				return false;
+			}
+			continue;
+		}
+
+		if (depth < CSSVAR_MAX_DEPTH &&
+		    i + 4 <= len &&
+		    (ch == 'v' || ch == 'V') &&
+		    strncasecmp(s + i, "var(", 4) == 0 &&
+		    (i == 0 || !is_ident_char(s[i - 1]))) {
+			/* Scan matching ')' */
+			size_t arg_start = i + 4;
+			size_t j = arg_start;
+			int pdepth = 1;
+			char q2 = 0;
+			size_t comma_pos = (size_t)-1;
+
+			while (j < len && pdepth > 0) {
+				char c2 = s[j];
+				if (q2 != 0) {
+					if (c2 == '\\' && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (c2 == q2) {
+						q2 = 0;
+					}
+				} else if (c2 == '"' || c2 == '\'') {
+					q2 = c2;
+				} else if (c2 == '(') {
+					pdepth++;
+				} else if (c2 == ')') {
+					pdepth--;
+					if (pdepth == 0) {
+						break;
+					}
+				} else if (c2 == ',' && pdepth == 1 &&
+					   comma_pos == (size_t)-1) {
+					comma_pos = j;
+				}
+				j++;
+			}
+
+			if (pdepth == 0) {
+				size_t ns = arg_start;
+				size_t ne = (comma_pos != (size_t)-1) ? comma_pos : j;
+				trim_span(s, &ns, &ne);
+
+				if (ne - ns >= 3 && s[ns] == '-' && s[ns + 1] == '-') {
+					size_t val_len = 0;
+					const char *val = cssvar_get(s + ns, ne - ns, &val_len);
+					if (val != NULL) {
+						if (!expand_vars_rec(val, val_len, out, depth + 1)) {
+							return false;
+						}
+						i = j + 1;
+						continue;
+					}
+					if (comma_pos != (size_t)-1) {
+						size_t fs = comma_pos + 1;
+						size_t fe = j;
+						trim_span(s, &fs, &fe);
+						if (!expand_vars_rec(s + fs, fe - fs, out, depth + 1)) {
+							return false;
+						}
+						i = j + 1;
+						continue;
+					}
+				}
+			}
+		}
+
+		if (!buf_append(out, &ch, 1)) {
+			return false;
+		}
+		i++;
+	}
+	return true;
+}
+
+static bool has_var_call(const char *s, size_t len)
+{
+	for (size_t i = 0; i + 4 <= len; i++) {
+		if ((s[i] == 'v' || s[i] == 'V') &&
+		    strncasecmp(s + i, "var(", 4) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool cssvar_resolve_stylesheet(const char *input, size_t len,
+		char **out_buf, size_t *out_len)
+{
+	*out_buf = NULL;
+	*out_len = 0;
+
+	if (input == NULL || len == 0) {
+		return true;
+	}
+
+	collect_root_vars(input, len);
+
+	if (!has_var_call(input, len)) {
+		return true;
+	}
+
+	struct cssvar_buf out = { NULL, 0, 0 };
+	if (!expand_vars_rec(input, len, &out, 0)) {
+		free(out.data);
+		return false;
+	}
+	*out_buf = out.data;
+	*out_len = out.len;
+	return true;
+}
+
+bool cssvar_resolve_inline(const char *input, size_t len,
+		char **out_buf, size_t *out_len)
+{
+	*out_buf = NULL;
+	*out_len = 0;
+
+	if (input == NULL || len == 0 || !has_var_call(input, len)) {
+		return true;
+	}
+
+	struct cssvar_buf out = { NULL, 0, 0 };
+	if (!expand_vars_rec(input, len, &out, 0)) {
+		free(out.data);
+		return false;
+	}
+	*out_buf = out.data;
+	*out_len = out.len;
+	return true;
+}

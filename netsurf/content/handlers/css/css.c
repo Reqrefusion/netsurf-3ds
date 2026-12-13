@@ -34,6 +34,7 @@
 #include "desktop/system_colour.h"
 
 #include "css/css.h"
+#include "css/cssvar.h"
 #include "css/hints.h"
 #include "css/internal.h"
 
@@ -65,6 +66,9 @@ struct content_css_data
 	uint32_t next_to_register;	/**< Index of next import to register */
 	nscss_done_callback done;	/**< Completion callback */
 	void *pw;			/**< Client data */
+	char *buf;			/**< Buffered raw CSS for var() pass */
+	size_t buf_len;			/**< Used bytes in buf */
+	size_t buf_alloc;		/**< Allocated bytes in buf */
 };
 
 /**
@@ -207,6 +211,9 @@ static nserror nscss_create_css_data(struct content_css_data *c,
 
 	c->pw = pw;
 	c->done = done;
+	c->buf = NULL;
+	c->buf_len = 0;
+	c->buf_alloc = 0;
 	c->next_to_register = (uint32_t) -1;
 	c->import_count = 0;
 	c->imports = NULL;
@@ -272,8 +279,25 @@ nscss_process_data(struct content *c, const char *data, unsigned int size)
 static css_error nscss_process_css_data(struct content_css_data *c,
 		const char *data, unsigned int size)
 {
-	return css_stylesheet_append_data(c->sheet,
-			(const uint8_t *) data, size);
+	if (size == 0) {
+		return CSS_OK;
+	}
+	if (c->buf_len + size + 1 > c->buf_alloc) {
+		size_t next = c->buf_alloc ? c->buf_alloc * 2 : 4096;
+		while (next < c->buf_len + size + 1) {
+			next *= 2;
+		}
+		char *p = realloc(c->buf, next);
+		if (p == NULL) {
+			return CSS_NOMEM;
+		}
+		c->buf = p;
+		c->buf_alloc = next;
+	}
+	memcpy(c->buf + c->buf_len, data, size);
+	c->buf_len += size;
+	c->buf[c->buf_len] = '\0';
+	return CSS_OK;
 }
 
 /**
@@ -305,6 +329,31 @@ bool nscss_convert(struct content *c)
 static css_error nscss_convert_css_data(struct content_css_data *c)
 {
 	css_error error;
+
+	if (c->buf != NULL && c->buf_len > 0) {
+		char *resolved = NULL;
+		size_t resolved_len = 0;
+		const uint8_t *src = (const uint8_t *) c->buf;
+		size_t src_len = c->buf_len;
+
+		if (cssvar_resolve_stylesheet(c->buf, c->buf_len,
+				&resolved, &resolved_len) &&
+		    resolved != NULL) {
+			src = (const uint8_t *) resolved;
+			src_len = resolved_len;
+		}
+
+		error = css_stylesheet_append_data(c->sheet, src, src_len);
+		free(resolved);
+		free(c->buf);
+		c->buf = NULL;
+		c->buf_len = 0;
+		c->buf_alloc = 0;
+
+		if (error != CSS_OK && error != CSS_NEEDDATA) {
+			return error;
+		}
+	}
 
 	error = css_stylesheet_data_done(c->sheet);
 
@@ -371,6 +420,10 @@ static void nscss_destroy_css_data(struct content_css_data *c)
 	}
 
 	free(c->charset);
+	free(c->buf);
+	c->buf = NULL;
+	c->buf_len = 0;
+	c->buf_alloc = 0;
 }
 
 nserror nscss_clone(const struct content *old, struct content **newc)

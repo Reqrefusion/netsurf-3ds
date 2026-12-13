@@ -28,6 +28,7 @@
 #include "netsurf/url_db.h"
 #include "desktop/system_colour.h"
 
+#include "css/cssvar.h"
 #include "css/internal.h"
 #include "css/hints.h"
 #include "css/select.h"
@@ -174,7 +175,19 @@ css_stylesheet *nscss_create_inline_style(const uint8_t *data, size_t len,
 		return NULL;
 	}
 
-	error = css_stylesheet_append_data(sheet, data, len);
+	char *resolved = NULL;
+	size_t resolved_len = 0;
+	const uint8_t *src = data;
+	size_t src_len = len;
+
+	if (cssvar_resolve_inline((const char *) data, len,
+			&resolved, &resolved_len) && resolved != NULL) {
+		src = (const uint8_t *) resolved;
+		src_len = resolved_len;
+	}
+
+	error = css_stylesheet_append_data(sheet, src, src_len);
+	free(resolved);
 	if (error != CSS_OK && error != CSS_NEEDDATA) {
 		NSLOG(netsurf, INFO, "failed appending data: %d", error);
 		css_stylesheet_destroy(sheet);

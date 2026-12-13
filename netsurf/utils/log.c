@@ -126,9 +126,20 @@ netsurf_render_log(void *_ctx,
 	/* Log entries aren't newline terminated add one for clarity */
 	fputc('\n', logfile);
 
-	/* Flush every entry: the log is also the only diagnostic available
-	 * when the browser crashes, so it must never sit in a stdio buffer. */
-	fflush(logfile);
+	/* Flush immediately on warnings/errors so diagnostics survive crashes;
+	 * throttle lower-level flushes to at most once per second to reduce SD
+	 * card overhead. */
+	if (ctx->level >= NSLOG_LEVEL_WARNING) {
+		fflush(logfile);
+	} else {
+		static struct timeval last_flush = { 0, 0 };
+		struct timeval now_tv;
+		gettimeofday(&now_tv, NULL);
+		if (now_tv.tv_sec != last_flush.tv_sec) {
+			fflush(logfile);
+			last_flush = now_tv;
+		}
+	}
 }
 
 /* exported interface documented in utils/log.h */
