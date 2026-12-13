@@ -482,6 +482,127 @@ static bool has_var_call(const char *s, size_t len)
 	return false;
 }
 
+static bool has_mask_image(const char *s, size_t len)
+{
+	for (size_t i = 0; i + 11 <= len; i++) {
+		if ((s[i] == 'm' || s[i] == 'M') &&
+		    strncasecmp(s + i, "mask-image:", 11) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * CSS compatibility rewrite (separate from var() resolution):
+ * NetSurf/libcss does not support mask-image, so icon spans using
+ * background-color + mask-image:url(...) render as solid grey boxes.
+ * Inside declaration blocks (brace_depth > 0), rewrite mask-image:url(...)
+ * to background-image:url(...), drop -webkit-mask-image declarations, and
+ * append ;background-color:transparent before closing the rule.
+ */
+static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *out)
+{
+	int brace_depth = 0;
+	int pdepth = 0;
+	char quote = 0;
+	bool rule_had_mask[32];
+	size_t i = 0;
+
+	memset(rule_had_mask, 0, sizeof(rule_had_mask));
+
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (!buf_append(out, &ch, 1)) return false;
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) return false;
+			} else if (ch == quote) {
+				quote = 0;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			size_t cstart = i;
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i += (i + 1 < len) ? 2 : (len - i);
+			if (!buf_append(out, s + cstart, i - cstart)) return false;
+			continue;
+		}
+		if (ch == '(') {
+			pdepth++;
+		} else if (ch == ')' && pdepth > 0) {
+			pdepth--;
+		} else if (ch == '{') {
+			brace_depth++;
+			if (brace_depth < 32) {
+				rule_had_mask[brace_depth] = false;
+			}
+		} else if (ch == '}') {
+			if (brace_depth > 0 && brace_depth < 32 && rule_had_mask[brace_depth]) {
+				if (!buf_append(out, ";background-color:transparent", 29)) return false;
+				rule_had_mask[brace_depth] = false;
+			}
+			if (brace_depth > 0) brace_depth--;
+		} else if (brace_depth > 0 && pdepth == 0 &&
+			   (i == 0 || s[i - 1] == '{' || s[i - 1] == ';' || isspace((unsigned char)s[i - 1]))) {
+			if (i + 18 <= len && strncasecmp(s + i, "-webkit-mask-image", 18) == 0) {
+				size_t j = i + 18;
+				while (j < len && isspace((unsigned char)s[j])) j++;
+				if (j < len && s[j] == ':') {
+					int pd = 0;
+					char q = 0;
+					while (j < len) {
+						if (q != 0) {
+							if (s[j] == '\\' && j + 1 < len) { j += 2; continue; }
+							if (s[j] == q) q = 0;
+						} else if (s[j] == '"' || s[j] == '\'') {
+							q = s[j];
+						} else if (s[j] == '(') {
+							pd++;
+						} else if (s[j] == ')' && pd > 0) {
+							pd--;
+						} else if ((s[j] == ';' || s[j] == '}') && pd == 0) {
+							break;
+						}
+						j++;
+					}
+					if (j < len && s[j] == ';') j++;
+					i = j;
+					continue;
+				}
+			} else if (i + 10 <= len && strncasecmp(s + i, "mask-image", 10) == 0) {
+				size_t j = i + 10;
+				while (j < len && isspace((unsigned char)s[j])) j++;
+				if (j < len && s[j] == ':') {
+					size_t k = j + 1;
+					while (k < len && isspace((unsigned char)s[k])) k++;
+					if (k + 4 <= len && strncasecmp(s + k, "url(", 4) == 0) {
+						if (!buf_append(out, "background-image:", 17)) return false;
+						if (brace_depth < 32) {
+							rule_had_mask[brace_depth] = true;
+						}
+						i = j + 1;
+						continue;
+					}
+				}
+			}
+		}
+		if (!buf_append(out, &ch, 1)) return false;
+		i++;
+	}
+	return true;
+}
+
 bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		char **out_buf, size_t *out_len)
 {
@@ -494,17 +615,40 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 
 	collect_root_vars(input, len);
 
-	if (!has_var_call(input, len)) {
+	bool need_var = has_var_call(input, len);
+	bool need_mask = has_mask_image(input, len);
+	if (!need_var && !need_mask) {
 		return true;
 	}
 
-	struct cssvar_buf out = { NULL, 0, 0 };
-	if (!expand_vars_rec(input, len, &out, 0)) {
-		free(out.data);
-		return false;
+	const char *cur = input;
+	size_t cur_len = len;
+	struct cssvar_buf var_out = { NULL, 0, 0 };
+
+	if (need_var) {
+		if (!expand_vars_rec(input, len, &var_out, 0)) {
+			free(var_out.data);
+			return false;
+		}
+		cur = var_out.data;
+		cur_len = var_out.len;
 	}
-	*out_buf = out.data;
-	*out_len = out.len;
+
+	if (need_mask) {
+		struct cssvar_buf mask_out = { NULL, 0, 0 };
+		if (!rewrite_mask_images(cur, cur_len, &mask_out)) {
+			free(var_out.data);
+			free(mask_out.data);
+			return false;
+		}
+		free(var_out.data);
+		*out_buf = mask_out.data;
+		*out_len = mask_out.len;
+		return true;
+	}
+
+	*out_buf = var_out.data;
+	*out_len = var_out.len;
 	return true;
 }
 

@@ -795,29 +795,72 @@ path(nsfb_t *nsfb, int pathc, nsfb_plot_pathop_t *pathop, nsfb_plot_pen_t *pen)
 	nsfb_point_t *pts;
 	nsfb_point_t *curpt;
 	int ptc = 0;
+	int move_count = 0;
 	nsfb_bbox_t curve;
 	nsfb_point_t ctrla;
 	nsfb_point_t ctrlb;
 	int added_count = 0;
+	int subpath_start = 0;
+	int subpath_len = 0;
+	int *sub_starts = NULL;
+	int *sub_lens = NULL;
+	int sub_count = 0;
 	int bpts;
 
-	/* count the verticies in the path and add N_SEG extra for curves */
+	/* Count vertices, N_SEG extra per curve, and 2 keyhole bridge points per MOVE + 2 at end */
 	for (path_loop = 0; path_loop < pathc; path_loop++) {
 		ptc++;
-		if ((pathop[path_loop].operation == NFSB_PLOT_PATHOP_QUAD) ||
+		if (pathop[path_loop].operation == NFSB_PLOT_PATHOP_MOVE) {
+			move_count++;
+		} else if ((pathop[path_loop].operation == NFSB_PLOT_PATHOP_QUAD) ||
 				(pathop[path_loop].operation ==
-				 NFSB_PLOT_PATHOP_CUBIC))
+				 NFSB_PLOT_PATHOP_CUBIC)) {
 			ptc += N_SEG;
+		}
 	}
+	ptc += (move_count + 1) * 2;
 
 	/* allocate storage for the vertexes */
 	curpt = pts = malloc(ptc * sizeof(nsfb_point_t));
 	if (curpt == NULL) {
 		return false;
 	}
+	if (pen->stroke_type != NFSB_PLOT_OPTYPE_NONE && move_count > 0) {
+		sub_starts = malloc(move_count * sizeof(int));
+		sub_lens = malloc(move_count * sizeof(int));
+		if (sub_starts == NULL || sub_lens == NULL) {
+			free(sub_starts);
+			free(sub_lens);
+			free(pts);
+			return false;
+		}
+	}
 
 	for (path_loop = 0; path_loop < pathc; path_loop++) {
 		switch (pathop[path_loop].operation) {
+		case NFSB_PLOT_PATHOP_MOVE:
+			if (added_count > 0) {
+				subpath_len = added_count - subpath_start;
+				if (sub_starts != NULL && subpath_len > 0) {
+					sub_starts[sub_count] = subpath_start;
+					sub_lens[sub_count] = subpath_len;
+					sub_count++;
+				}
+				/* Close current subpath and bridge back to pts[0] for keyhole fill */
+				if (pts[added_count - 1].x != pts[subpath_start].x ||
+				    pts[added_count - 1].y != pts[subpath_start].y) {
+					*curpt++ = pts[subpath_start];
+					added_count++;
+				}
+				*curpt++ = pts[0];
+				added_count++;
+			}
+			subpath_start = added_count;
+			*curpt = pathop[path_loop].point;
+			curpt++;
+			added_count++;
+			break;
+
 		case NFSB_PLOT_PATHOP_QUAD:
 			curpt-=2;
 			added_count -= 2;
@@ -856,14 +899,41 @@ path(nsfb_t *nsfb, int pathc, nsfb_plot_pathop_t *pathop, nsfb_plot_pen_t *pen)
 		}
 	}
 
+	if (added_count > subpath_start) {
+		subpath_len = added_count - subpath_start;
+		if (sub_starts != NULL && subpath_len > 0) {
+			sub_starts[sub_count] = subpath_start;
+			sub_lens[sub_count] = subpath_len;
+			sub_count++;
+		}
+		if (move_count > 1) {
+			if (pts[added_count - 1].x != pts[subpath_start].x ||
+			    pts[added_count - 1].y != pts[subpath_start].y) {
+				*curpt++ = pts[subpath_start];
+				added_count++;
+			}
+			*curpt++ = pts[0];
+			added_count++;
+		}
+	}
+
 	if (pen->fill_type != NFSB_PLOT_OPTYPE_NONE) {
 		polygon(nsfb, (int *)pts, added_count, pen->fill_colour);
 	}
 
 	if (pen->stroke_type != NFSB_PLOT_OPTYPE_NONE) {
-		polylines(nsfb, added_count, pts, pen);
+		if (sub_starts != NULL) {
+			int s;
+			for (s = 0; s < sub_count; s++) {
+				polylines(nsfb, sub_lens[s], pts + sub_starts[s], pen);
+			}
+		} else {
+			polylines(nsfb, added_count, pts, pen);
+		}
 	}
 
+	free(sub_starts);
+	free(sub_lens);
 	free(pts);
 
 	return true;

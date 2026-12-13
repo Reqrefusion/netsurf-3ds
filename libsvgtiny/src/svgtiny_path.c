@@ -229,7 +229,7 @@ generate_path_hline(struct internal_path_state *state, int relative)
 			state->prev_x = state->cmd.p[cmdpc];
 		state->path.p[state->path.used++] =
 			state->cubic_y =
-			state->quad_x = state->prev_y;
+			state->quad_y = state->prev_y;
 	}
 	return svgtiny_OK;
 }
