@@ -27,6 +27,8 @@
  */
 
 #include <string.h>
+#include <strings.h>
+#include <stdlib.h>
 #include <stdbool.h>
 #include <dom/dom.h>
 
@@ -1143,6 +1145,221 @@ box_iframe(dom_node *n,
 }
 
 
+static bool is_supported_picture_type(const char *type)
+{
+	if (type == NULL || type[0] == '\0') {
+		return true;
+	}
+	return strcasecmp(type, "image/png") == 0 ||
+	       strcasecmp(type, "image/jpeg") == 0 ||
+	       strcasecmp(type, "image/jpg") == 0 ||
+	       strcasecmp(type, "image/gif") == 0 ||
+	       strcasecmp(type, "image/bmp") == 0 ||
+	       strcasecmp(type, "image/webp") == 0 ||
+	       strcasecmp(type, "image/svg+xml") == 0;
+}
+
+static char *pick_srcset_candidate(const char *srcset)
+{
+	const char *p = srcset;
+	const char *best_ge_url = NULL;
+	size_t best_ge_len = 0;
+	int best_ge_w = 0x7fffffff;
+	const char *best_lt_url = NULL;
+	size_t best_lt_len = 0;
+	int best_lt_w = -1;
+	const char *one_x_url = NULL;
+	size_t one_x_len = 0;
+	const char *first_url = NULL;
+	size_t first_len = 0;
+
+	if (srcset == NULL) {
+		return NULL;
+	}
+
+	while (*p != '\0') {
+		while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') {
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+		const char *u = p;
+		while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != ',') {
+			p++;
+		}
+		size_t ulen = (size_t)(p - u);
+		if (ulen >= 5 && strncasecmp(u, "data:", 5) == 0) {
+			while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') {
+				p++;
+			}
+			ulen = (size_t)(p - u);
+		}
+		if (ulen == 0) {
+			continue;
+		}
+		if (first_url == NULL) {
+			first_url = u;
+			first_len = ulen;
+		}
+
+		while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+			p++;
+		}
+		int w = 0;
+		bool is_one_x = false;
+		if (*p == '\0' || *p == ',') {
+			is_one_x = true;
+		} else if (*p >= '0' && *p <= '9') {
+			char *endptr = NULL;
+			double val = strtod(p, &endptr);
+			if (endptr != p && (*endptr == 'w' || *endptr == 'W')) {
+				w = (int)val;
+			} else if (endptr != p && (*endptr == 'x' || *endptr == 'X')) {
+				if (val > 0.99 && val < 1.01) {
+					is_one_x = true;
+				}
+			}
+		}
+		while (*p != '\0' && *p != ',') {
+			p++;
+		}
+
+		if (w >= 320 && w < best_ge_w) {
+			best_ge_w = w;
+			best_ge_url = u;
+			best_ge_len = ulen;
+		} else if (w > 0 && w < 320 && w > best_lt_w) {
+			best_lt_w = w;
+			best_lt_url = u;
+			best_lt_len = ulen;
+		} else if (is_one_x && one_x_url == NULL) {
+			one_x_url = u;
+			one_x_len = ulen;
+		}
+	}
+
+	const char *pick = best_ge_url ? best_ge_url :
+			   (best_lt_url ? best_lt_url :
+			   (one_x_url ? one_x_url : first_url));
+	size_t plen = best_ge_url ? best_ge_len :
+		      (best_lt_url ? best_lt_len :
+		      (one_x_url ? one_x_len : first_len));
+	if (pick == NULL || plen == 0) {
+		return NULL;
+	}
+	char *res = malloc(plen + 1);
+	if (res != NULL) {
+		memcpy(res, pick, plen);
+		res[plen] = '\0';
+	}
+	return res;
+}
+
+static dom_string *pick_image_source_url(dom_node *n)
+{
+	dom_node *parent = NULL;
+	dom_string *s = NULL;
+	dom_exception err;
+
+	/* 1. Prefer img src when non-empty and not a data: placeholder */
+	err = dom_element_get_attribute(n, corestring_dom_src, &s);
+	if (err == DOM_NO_ERR && s != NULL) {
+		size_t slen = dom_string_byte_length(s);
+		const char *sdata = dom_string_data(s);
+		if (slen > 0 && !(slen >= 5 && strncasecmp(sdata, "data:", 5) == 0)) {
+			return s;
+		}
+		dom_string_unref(s);
+		s = NULL;
+	}
+
+	/* 2. Check parent <picture> <source> elements */
+	if (dom_node_get_parent_node(n, &parent) == DOM_NO_ERR && parent != NULL) {
+		dom_string *pname = NULL;
+		if (dom_node_get_node_name(parent, &pname) == DOM_NO_ERR && pname != NULL) {
+			if (strcasecmp(dom_string_data(pname), "picture") == 0) {
+				dom_node *child = NULL;
+				dom_node_get_first_child(parent, &child);
+				while (child != NULL) {
+					dom_node *next = NULL;
+					dom_string *cname = NULL;
+					dom_node_get_next_sibling(child, &next);
+					if (dom_node_get_node_name(child, &cname) == DOM_NO_ERR && cname != NULL) {
+						if (strcasecmp(dom_string_data(cname), "source") == 0) {
+							dom_string *type_str = NULL;
+							dom_string *srcset_str = NULL;
+							bool ok_type = true;
+							if (dom_element_get_attribute(child, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
+								ok_type = is_supported_picture_type(dom_string_data(type_str));
+								dom_string_unref(type_str);
+							}
+							if (ok_type) {
+								dom_string *attr_ss = NULL;
+								if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
+									if (dom_element_get_attribute(child, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
+										char *picked = pick_srcset_candidate(dom_string_data(srcset_str));
+										dom_string_unref(srcset_str);
+										if (picked != NULL) {
+											dom_string *out = NULL;
+											dom_string_create((const uint8_t *)picked, strlen(picked), &out);
+											free(picked);
+											if (out != NULL) {
+												dom_string_unref(attr_ss);
+												dom_string_unref(cname);
+												dom_node_unref(child);
+												dom_string_unref(pname);
+												dom_node_unref(parent);
+												return out;
+											}
+										}
+									}
+									dom_string_unref(attr_ss);
+								}
+							}
+						}
+						dom_string_unref(cname);
+					}
+					dom_node_unref(child);
+					child = next;
+				}
+			}
+			dom_string_unref(pname);
+		}
+		dom_node_unref(parent);
+	}
+
+	/* 3. Check img srcset attribute */
+	dom_string *attr_ss = NULL;
+	if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
+		dom_string *ss = NULL;
+		if (dom_element_get_attribute(n, attr_ss, &ss) == DOM_NO_ERR && ss != NULL) {
+			char *picked = pick_srcset_candidate(dom_string_data(ss));
+			dom_string_unref(ss);
+			if (picked != NULL) {
+				dom_string_create((const uint8_t *)picked, strlen(picked), &s);
+				free(picked);
+				if (s != NULL) {
+					dom_string_unref(attr_ss);
+					return s;
+				}
+			}
+		}
+		dom_string_unref(attr_ss);
+	}
+
+	/* 4. Fallback to data-src */
+	dom_string *attr_ds = NULL;
+	if (dom_string_create((const uint8_t *)"data-src", 8, &attr_ds) == DOM_NO_ERR && attr_ds != NULL) {
+		if (dom_element_get_attribute(n, attr_ds, &s) == DOM_NO_ERR && s != NULL) {
+			dom_string_unref(attr_ds);
+			return s;
+		}
+		dom_string_unref(attr_ds);
+	}
+	return NULL;
+}
+
 /**
  * Embedded image [13.2].
  */
@@ -1190,9 +1407,9 @@ box_image(dom_node *n,
 	if (box->usemap && box->usemap[0] == '#')
 		box->usemap++;
 
-	/* get image URL */
-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
-	if (err != DOM_NO_ERR || s == NULL)
+	/* get image URL (with <picture>/<source>, srcset, and data-src support) */
+	s = pick_image_source_url(n);
+	if (s == NULL)
 		return true;
 
 	if (box_extract_link(content, s, content->base_url, &url) == false) {

@@ -96,6 +96,14 @@ nserror html_script_exec(html_content *c, bool allow_defer)
 				size_t size;
 				data = content_get_source_data(
 						s->data.handle, &size );
+				if (size > 256 * 1024) {
+					NSLOG(netsurf, WARNING,
+					      "Skipping oversized script (%zu bytes): %s",
+					      size,
+					      nsurl_access(hlcache_handle_get_url(s->data.handle)));
+					s->already_started = true;
+					continue;
+				}
 				script_handler(c->jsthread, data, size,
 					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
 				have_run_something = true;
@@ -592,6 +600,9 @@ html_process_script(void *ctx, dom_node *node)
 	exc = dom_element_get_attribute(node, corestring_dom_type, &mimetype);
 	if (exc != DOM_NO_ERR || mimetype == NULL) {
 		mimetype = dom_string_ref(corestring_dom_text_javascript);
+	} else if (strcasecmp(dom_string_data(mimetype), "module") == 0) {
+		dom_string_unref(mimetype);
+		return DOM_HUBBUB_OK;
 	}
 
 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
