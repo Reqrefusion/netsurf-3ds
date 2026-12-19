@@ -22,10 +22,12 @@ enum fb_3ds_icon {
 };
 
 #define FB_3DS_ICON_SIZE 20
+#define FB_3DS_RELOAD_WIDTH 24
+#define FB_3DS_ICON_CAPACITY (FB_3DS_RELOAD_WIDTH * FB_3DS_ICON_SIZE)
 
 /* Each hexadecimal digit is one pixel of 4-bit alpha coverage. */
 static const char fb_3ds_icon_alpha[FB_ICON_COUNT]
-		[FB_3DS_ICON_SIZE * FB_3DS_ICON_SIZE + 1] = {
+		[FB_3DS_ICON_CAPACITY + 1] = {
 	[FB_ICON_BOOKMARK] =
 		"00000000011000000000"
 		"000000000cc000000000"
@@ -173,27 +175,28 @@ static const char fb_3ds_icon_alpha[FB_ICON_COUNT]
 		"00000000000000000000"
 		"00000000000000000000"
 		"00000000000000000000",
+	/* Paired circular arrows, 24x20 at native touch-screen resolution. */
 	[FB_ICON_RELOAD] =
-		"00000000000000000000"
-		"00000000344200000000"
-		"0000028effffe8100046"
-		"00004efc8558dfe400af"
-		"0004fe50000006ff50af"
-		"001ee3000000003ef59f"
-		"008f500000000001cfef"
-		"00ed0000000004879fff"
-		"00420000000009fffffe"
-		"00000000000001333332"
-		"23333310000000000000"
-		"ffffff90000000003400"
-		"fff9784000000000de00"
-		"fefc100000000005f800"
-		"f95fe3000000003ed100"
-		"fa05ff60000005ef4000"
-		"fa004dfd8558cfe40000"
-		"7400018effffe9200000"
-		"00000000344300000000"
-		"00000000000000000000",
+		"000000000257752000000000"
+		"00000005cffffffc50000000"
+		"000001affea88aeffa100000"
+		"000004fe60000006efc10000"
+		"00040062000000002cfa0000"
+		"002e70000000000002ef5000"
+		"00bff30000000000006fc000"
+		"06fffc0000000000000ef200"
+		"2effff8000000000000af500"
+		"bffffff3000000001229f822"
+		"228f9221000000003ffffffb"
+		"005fa0000000000008ffffe2"
+		"002fe0000000000000cfff60"
+		"000cf60000000000003ffb00"
+		"0005fe20000000000007e200"
+		"0000afc20000000026004000"
+		"00001cfe60000006ef400000"
+		"000001affea88aeffa100000"
+		"00000005cffffffc50000000"
+		"000000000257752000000000",
 	[FB_ICON_STOP] =
 		"00000000000000000000"
 		"00000000000000000000"
@@ -282,7 +285,7 @@ static const char fb_3ds_icon_alpha[FB_ICON_COUNT]
 
 struct fb_3ds_icon_cache {
 	struct fbtk_bitmap bitmap;
-	nsfb_colour_t pixels[FB_3DS_ICON_SIZE * FB_3DS_ICON_SIZE];
+	nsfb_colour_t pixels[FB_3DS_ICON_CAPACITY];
 };
 
 static struct fbtk_bitmap *
@@ -293,14 +296,15 @@ fb_3ds_icon_raster(struct fb_3ds_icon_cache *cache, enum fb_3ds_icon icon,
 
 	if (image->pixdata == NULL) {
 		const char *coverage = fb_3ds_icon_alpha[icon];
-		for (int i = 0; i < FB_3DS_ICON_SIZE * FB_3DS_ICON_SIZE; i++) {
+		const int width = icon == FB_ICON_RELOAD ? FB_3DS_RELOAD_WIDTH : FB_3DS_ICON_SIZE;
+		for (int i = 0; i < width * FB_3DS_ICON_SIZE; i++) {
 			char cov = coverage[i];
 			unsigned int alpha = cov <= '9' ?
 					cov - '0' : cov - 'a' + 10;
 
 			cache->pixels[i] = (ink & 0x00FFFFFFu) | ((alpha * 17u) << 24);
 		}
-		image->width = FB_3DS_ICON_SIZE;
+		image->width = width;
 		image->height = FB_3DS_ICON_SIZE;
 		image->pixdata = (uint8_t *)cache->pixels;
 	}
@@ -313,7 +317,8 @@ fb_3ds_chrome_icon(enum fb_3ds_icon icon, bool enabled)
 	static struct fb_3ds_icon_cache cache[FB_ICON_COUNT][2];
 
 	return fb_3ds_icon_raster(&cache[icon][enabled], icon,
-			enabled ? FB_3DS_ICON_INK : FB_3DS_ICON_MUTED);
+			enabled ? FB_3DS_ICON_INK :
+			(icon == FB_ICON_RELOAD ? 0xffacacac : FB_3DS_ICON_MUTED));
 }
 
 enum fb_3ds_action_icon {
@@ -339,5 +344,6 @@ fb_3ds_action_icon(enum fb_3ds_action_icon action, bool enabled)
 			enabled ? FB_3DS_ACTION_ICON_INK : FB_3DS_ACTION_ICON_MUTED);
 }
 
+#undef FB_3DS_ICON_CAPACITY
 #undef FB_3DS_ICON_SIZE
 #endif

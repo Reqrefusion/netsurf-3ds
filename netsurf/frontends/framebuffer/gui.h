@@ -54,6 +54,9 @@ struct gui_window {
 	struct fbtk_widget_s *toolbar;
 	struct fbtk_widget_s *url_bar;
 	struct fbtk_widget_s *url_bar_text;
+#ifdef __3DS__
+	bool url_pressed;
+#endif
 	struct fbtk_widget_s *url_bar_favicon;
 	struct fbtk_widget_s *page_top;
 	struct fbtk_widget_s *bottom_right;
@@ -175,6 +178,7 @@ struct gui_window {
 	int home_x, home_y;
 	bool text_wrap;
 	float page_default_scale;
+	bool viewport_zoom_locked;
 	int layout_width;
 	struct hlcache_handle *layout_content;
 	uint64_t start_globe_last;
@@ -219,6 +223,7 @@ extern struct gui_window *window_list;
 #ifdef __3DS__
 bool gui_3ds_handle_control(const struct nsfb_event_s *event);
 void gui_3ds_cancel_address_input(void);
+void gui_3ds_url_guide(struct fbtk_widget_s *widget);
 void gui_3ds_keyboard_motion(bool language, bool opening);
 bool gui_3ds_toolbar_touch(struct fbtk_widget_s *target, bool down);
 #endif

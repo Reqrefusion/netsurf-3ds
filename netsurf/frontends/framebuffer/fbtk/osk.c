@@ -788,6 +788,17 @@ osk_submit_label(fbtk_widget_t *input)
 	return osk_search_context(input) ? "Search" : "OK";
 }
 
+static bool
+osk_url_input(fbtk_widget_t *input)
+{
+#ifdef __3DS__
+	return input && input->type == FB_WIDGET_TYPE_TEXT && input->u.text.hint &&
+			!strcmp(input->u.text.hint, "Enter web address");
+#else
+	return false;
+#endif
+}
+
 /* Redraw the text being edited (mirrors the focused input widget) and
  * draw its caret, since the input widget itself is hidden by the osk. */
 static int
@@ -824,24 +835,24 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_get_bbox(widget, &box);
 	nsfb_claim(nsfb, &box);
 	nsfb_plot_set_clip(nsfb, &box);
-	nsfb_plot_rectangle_fill(nsfb, &box, OSK_COL_TEXT_BG);
-	for (int line = 22; line < OSK_EDIT_BAR_Y; line += 18) {
+	input = fbtk_get_root_widget(widget)->u.root.input;
+	bool url = osk_url_input(input);
+	nsfb_plot_rectangle_fill(nsfb, &box, url ? 0xffe0e6e7 : OSK_COL_TEXT_BG);
+	for (int line = url ? 23 : 22; line < OSK_EDIT_BAR_Y; line += 18) {
 		const int y = box.y0 + osk_scale_y(line);
 
 		for (int x = box.x0; x < box.x1; x += 4) {
 			nsfb_bbox_t dash = { x, y, x + 2, y + 1 };
 
-			nsfb_plot_rectangle_fill(nsfb, &dash, OSK_COL_PAPER_RULE);
+			nsfb_plot_rectangle_fill(nsfb, &dash, url ? 0xffb9b9b9 : OSK_COL_PAPER_RULE);
 		}
 	}
 
-	px = osk_scale_y(15);
+	px = osk_scale_y(url ? 14 : 15);
 	if (px < 9)
 		px = 9;
 	style.size = px * PLOT_STYLE_SCALE * 72 / FBTK_DPI;
-	padding = osk_scale_x(10);
-
-	input = fbtk_get_root_widget(widget)->u.root.input;
+	padding = osk_scale_x(url ? 20 : 10);
 	if (input != NULL && input->type == FB_WIDGET_TYPE_TEXT &&
 			input->u.text.text != NULL) {
 		text = input->u.text.text;
@@ -877,7 +888,14 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		osk_text_scroll = 0;
 	scroll = osk_text_scroll;
 
-	baseline = box.y0 + osk_scale_y(18);
+	baseline = box.y0 + osk_scale_y(url ? 19 : 18);
+	#ifdef __3DS__
+	if (url && length == 0) {
+		gui_3ds_url_guide(widget);
+		nsfb_update(nsfb, &box);
+		return 0;
+	}
+#endif
 	if (length == 0) {
 		/* empty field: show the original guide text */
 		const char *guide = osk_guide_text(input);
@@ -891,7 +909,7 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 		fb_font_width(&style, text, osk_composition_start, &prefix_width);
 		ctx.plot->text(&ctx, &style, x, baseline, text, osk_composition_start);
-		style.foreground = OSK_COL_COMPOSING;
+		style.foreground = url ? 0xff0000ff : OSK_COL_COMPOSING;
 		ctx.plot->text(&ctx, &style, x + prefix_width, baseline,
 				text + osk_composition_start, idx - osk_composition_start);
 		style.foreground = OSK_COL_TEXT_INK;
@@ -903,11 +921,11 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 
 	caret.x0 = box.x0 + padding + caret_x - scroll;
-	caret.x1 = caret.x0 + 2;
+	caret.x1 = caret.x0 + (url ? 1 : 2);
 	caret.y0 = baseline - px;
 	caret.y1 = baseline + 3;
 	if (length != 0)
-		nsfb_plot_rectangle_fill(nsfb, &caret, OSK_COL_TEXT_INK);
+		nsfb_plot_rectangle_fill(nsfb, &caret, url ? 0xff0000ff : OSK_COL_TEXT_INK);
 
 	free(mask);
 	nsfb_update(nsfb, &box);
@@ -1774,7 +1792,8 @@ static int
 osk_text_caret_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
 	fbtk_widget_t *input = fbtk_get_root_widget(widget)->u.root.input;
-	int pixels = osk_scale_y(15);
+	bool url = osk_url_input(input);
+	int pixels = osk_scale_y(url ? 14 : 15);
 	plot_font_style_t style = {
 		.family = PLOT_FONT_FAMILY_SANS_SERIF,
 		.size = (pixels < 9 ? 9 : pixels) * PLOT_STYLE_SCALE * 72 / FBTK_DPI,
@@ -1783,7 +1802,7 @@ osk_text_caret_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	};
 	size_t offset;
 	int actual_x;
-	int x = cbi->x + osk_text_scroll - osk_scale_x(10);
+	int x = cbi->x + osk_text_scroll - osk_scale_x(url ? 20 : 10);
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP || input == NULL ||
 	    input->type != FB_WIDGET_TYPE_TEXT || input->u.text.len == 0)
