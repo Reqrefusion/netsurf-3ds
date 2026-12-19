@@ -131,7 +131,7 @@
             'width', 'height', 'left', 'top', 'right', 'bottom', 'position',
             'fontSize', 'fontWeight', 'fontFamily', 'textAlign', 'opacity',
             'margin', 'padding', 'border', 'overflow', 'zIndex', 'cursor',
-            'background', 'textDecoration', 'lineHeight'];
+            'background', 'backgroundPosition', 'backgroundSize', 'textDecoration', 'lineHeight'];
         props.forEach(function (prop) {
             var key = kebab(prop);
             Object.defineProperty(obj, prop, {
@@ -140,6 +140,19 @@
             });
         });
 
+        ['X', 'Y'].forEach(function (axis, index) {
+            Object.defineProperty(obj, 'backgroundPosition' + axis, {
+                get: function () {
+                    return obj.backgroundPosition.split(/\s+/)[index] || '';
+                },
+                set: function (value) {
+                    var parts = obj.backgroundPosition.split(/\s+/);
+                    parts[index] = value;
+                    obj.backgroundPosition = parts[0] || parts[1] ?
+                        (parts[0] || '0%') + ' ' + (parts[1] || '0%') : '';
+                }
+            });
+        });
         el.__nsStyleObj = obj;
         return obj;
     }

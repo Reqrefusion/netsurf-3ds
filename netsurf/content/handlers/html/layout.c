@@ -526,6 +526,16 @@ layout_minmax_line(struct box *first,
 			if (min < b->min_width)
 				min = b->min_width;
 			max += b->max_width;
+			/* Keep intrinsic sizing consistent with the space consumed
+			 * between adjacent inline blocks in layout_line. */
+			if (b->next && b->space != 0) {
+				if (b->space == UNKNOWN_WIDTH) {
+					font_plot_style_from_css(&content->unit_len_ctx,
+							b->style, &fstyle);
+					font_func->width(&fstyle, " ", 1, &b->space);
+				}
+				max += b->space;
+			}
 
 			if (b->flags & HAS_HEIGHT)
 				*line_has_height = true;
@@ -1544,7 +1554,7 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 		if (box->height != AUTO &&
 				(overflow_x == CSS_OVERFLOW_SCROLL ||
 				box_hscrollbar_present(box))) {
-			box->padding[BOTTOM] += SCROLLBAR_WIDTH;
+			box->padding[BOTTOM] += HTML_SCROLLBAR_WIDTH;
 		}
 
 	} else if (which == RIGHT &&
@@ -1562,8 +1572,8 @@ static void layout_block_add_scrollbar(struct box *box, int which)
 				htype == CSS_HEIGHT_SET &&
 				(overflow_y == CSS_OVERFLOW_SCROLL ||
 				box_vscrollbar_present(box))) {
-			box->width -= SCROLLBAR_WIDTH;
-			box->padding[RIGHT] += SCROLLBAR_WIDTH;
+			box->width -= HTML_SCROLLBAR_WIDTH;
+			box->padding[RIGHT] += HTML_SCROLLBAR_WIDTH;
 		}
 	}
 }
@@ -1667,12 +1677,12 @@ bool layout_table(
 				if (overflow_x == CSS_OVERFLOW_SCROLL ||
 						overflow_x ==
 						CSS_OVERFLOW_AUTO) {
-					c->padding[BOTTOM] += SCROLLBAR_WIDTH;
+					c->padding[BOTTOM] += HTML_SCROLLBAR_WIDTH;
 				}
 				if (overflow_y == CSS_OVERFLOW_SCROLL ||
 						overflow_y ==
 						CSS_OVERFLOW_AUTO) {
-					c->padding[RIGHT] += SCROLLBAR_WIDTH;
+					c->padding[RIGHT] += HTML_SCROLLBAR_WIDTH;
 				}
 			}
 		}
@@ -2443,11 +2453,11 @@ layout_float_find_dimensions(
 	int scrollbar_width_x =
 			(overflow_x == CSS_OVERFLOW_SCROLL ||
 			 overflow_x == CSS_OVERFLOW_AUTO) ?
-			SCROLLBAR_WIDTH : 0;
+			HTML_SCROLLBAR_WIDTH : 0;
 	int scrollbar_width_y =
 			(overflow_y == CSS_OVERFLOW_SCROLL ||
 			 overflow_y == CSS_OVERFLOW_AUTO) ?
-			SCROLLBAR_WIDTH : 0;
+			HTML_SCROLLBAR_WIDTH : 0;
 
 	layout_find_dimensions(unit_len_ctx, available_width, -1, box, style,
 			&width, &height, &max_width, &min_width,
@@ -2591,7 +2601,12 @@ static bool layout_float(struct box *b, int width, html_content *content)
 		if (b->margin[BOTTOM] == AUTO)
 			b->margin[BOTTOM] = 0;
 	} else {
-		return layout_block_context(b, -1, content);
+		if (!layout_block_context(b, -1, content))
+			return false;
+		if (b->gadget && b->gadget->type == GADGET_BUTTON &&
+		    b->children != NULL && b->children->next == NULL &&
+		    b->children->type == BOX_INLINE_CONTAINER && b->height > b->children->height)
+			b->children->y = b->padding[TOP] + (b->height - b->children->height) / 2;
 	}
 	return true;
 }
@@ -2664,8 +2679,11 @@ static int line_height(
 
 	lhtype = css_computed_line_height(style, &lhvalue, &lhunit);
 	if (lhtype == CSS_LINE_HEIGHT_NORMAL) {
-		/* Normal => use a constant of 1.3 * font-size */
+#ifdef __3DS__
+		lhvalue = FLTTOFIX(1.14);
+#else
 		lhvalue = FLTTOFIX(1.3);
+#endif
 		lhtype = CSS_LINE_HEIGHT_NUMBER;
 	}
 
@@ -2815,7 +2833,9 @@ layout_line(struct box *first,
 					b->padding[RIGHT] +
 					b->border[RIGHT].width +
 					b->margin[RIGHT];
-			space_after = 0;
+			if (b->space == UNKNOWN_WIDTH)
+				font_func->width(&fstyle, " ", 1, &b->space);
+			space_after = b->space;
 			continue;
 		}
 
@@ -3041,10 +3061,8 @@ layout_line(struct box *first,
 			}
 
 			space_before = space_after;
-			if (b->object || b->flags & REPLACE_DIM ||
-					b->flags & IFRAME)
-				space_after = 0;
-			else if (b->text || b->type == BOX_INLINE_END) {
+			if (b->text || b->type == BOX_INLINE_END ||
+			    b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) {
 				if (b->space == UNKNOWN_WIDTH) {
 					font_plot_style_from_css(
 							&content->unit_len_ctx,
@@ -3375,6 +3393,16 @@ layout_line(struct box *first,
 					d->padding[BOTTOM] +
 					d->border[BOTTOM].width +
 					d->margin[BOTTOM];
+			/* A baseline-aligned inline image sits above the font's
+			 * descender, even on a line without direct text nodes. */
+			if (d->type == BOX_INLINE_BLOCK && d->object != NULL) {
+				css_fixed value = 0;
+				css_unit unit = CSS_UNIT_PX;
+				if (css_computed_vertical_align(d->style, &value, &unit) ==
+				    CSS_VERTICAL_ALIGN_BASELINE)
+					h += line_height(&content->unit_len_ctx,
+							d->parent->parent->style) / 5;
+			}
 			if (used_height < h)
 				used_height = h;
 		}
@@ -3385,8 +3413,26 @@ layout_line(struct box *first,
 	assert(b != first || (move_y && 0 < used_height && (left || right)));
 
 	/* handle vertical-align by adjusting box y values */
-	/** \todo  proper vertical alignment handling */
 	for (d = first; d != b; d = d->next) {
+		if (d->type == BOX_INLINE_BLOCK && d->style && d->object == NULL &&
+		    css_computed_position(d->style) == CSS_POSITION_STATIC) {
+			css_fixed value = 0;
+			css_unit unit = CSS_UNIT_PX;
+			int extra = used_height - d->height - d->margin[TOP] - d->margin[BOTTOM]
+					- d->padding[TOP] - d->padding[BOTTOM]
+					- d->border[TOP].width - d->border[BOTTOM].width;
+			switch (css_computed_vertical_align(d->style, &value, &unit)) {
+			case CSS_VERTICAL_ALIGN_BOTTOM:
+			case CSS_VERTICAL_ALIGN_BASELINE:
+				d->y += max(0, extra);
+				break;
+			case CSS_VERTICAL_ALIGN_MIDDLE:
+				d->y += max(0, extra) / 2;
+				break;
+			default:
+				break;
+			}
+		}
 		if ((d->type == BOX_INLINE && d->inline_end) ||
 				d->type == BOX_BR ||
 				d->type == BOX_TEXT ||

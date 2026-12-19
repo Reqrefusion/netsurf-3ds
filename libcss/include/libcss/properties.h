@@ -141,6 +141,8 @@ enum css_properties_e {
 	CSS_PROP_FILL_OPACITY			= 0x07c,
 	CSS_PROP_STROKE_OPACITY			= 0x07d,
 	CSS_PROP_ROW_GAP			= 0x07e,
+	CSS_PROP_BORDER_RADIUS			= 0x07f,
+	CSS_PROP_BACKGROUND_SIZE		= 0x080,
 
 	CSS_N_PROPERTIES
 };
@@ -197,6 +199,13 @@ enum css_background_image_e {
 enum css_background_position_e {
 	CSS_BACKGROUND_POSITION_INHERIT		= 0x0,
 	CSS_BACKGROUND_POSITION_SET		= 0x1
+};
+
+enum css_background_size_e {
+	CSS_BACKGROUND_SIZE_INHERIT = 0,
+	CSS_BACKGROUND_SIZE_AUTO = 1,
+	CSS_BACKGROUND_SIZE_COVER = 2,
+	CSS_BACKGROUND_SIZE_CONTAIN = 3
 };
 
 enum css_background_repeat_e {
@@ -789,6 +798,11 @@ enum css_right_e {
 	CSS_RIGHT_INHERIT			= 0x0,
 	CSS_RIGHT_SET				= 0x1,
 	CSS_RIGHT_AUTO				= 0x2
+};
+
+enum css_border_radius_e {
+	CSS_BORDER_RADIUS_INHERIT = 0,
+	CSS_BORDER_RADIUS_SET = 1
 };
 
 enum css_row_gap_e {

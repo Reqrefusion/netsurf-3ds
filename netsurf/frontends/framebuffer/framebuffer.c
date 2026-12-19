@@ -568,11 +568,22 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 					     bglyph->bitmap.pitch * 8,
 					     fstyle->foreground);
 			} else {
-			    nsfb_plot_glyph8(nsfb,
-					     &loc,
-					     bglyph->bitmap.buffer,
-					     bglyph->bitmap.pitch,
-					     fstyle->foreground);
+				const FT_Bitmap *bitmap = &bglyph->bitmap;
+				const uint8_t *pixels = bitmap->buffer;
+				uint8_t coverage[32 * 32];
+
+				/* Strengthen light strokes at handheld resolutions.
+				 * Never modify the shared FreeType cache. */
+				if ((fstyle->flags & FONTF_WEB_TEXT) && fstyle->weight < 700 &&
+				    bitmap->pitch > 0 && bitmap->pitch <= 32 && bitmap->rows <= 32) {
+					for (unsigned int i = 0; i < bitmap->rows * bitmap->pitch; i++) {
+						unsigned int a = pixels[i];
+						coverage[i] = a + a * (255 - a) / 320;
+					}
+					pixels = coverage;
+				}
+				nsfb_plot_glyph8(nsfb, &loc, pixels, bitmap->pitch,
+						fstyle->foreground);
 			}
 		}
 		x += glyph->advance.x >> 16;
@@ -724,7 +735,9 @@ framebuffer_initialise(const char *fename, int width, int height, int bpp)
 	return NULL;
     }
 
+#ifndef __3DS__
     nsfb_cursor_init(nsfb);
+#endif
 
     if (nsfb_init(nsfb) == -1) {
 	NSLOG(netsurf, INFO, "Unable to initialise nsfb surface\n");
@@ -761,19 +774,13 @@ framebuffer_finalise(void)
     nsfb_free(nsfb);
 }
 
+#ifndef __3DS__
 bool
 framebuffer_set_cursor(struct fbtk_bitmap *bm)
 {
-#ifdef __3DS__
-    static const nsfb_colour_t transparent;
-
-    /* Track stylus coordinates without drawing a desktop mouse pointer. */
-    (void)bm;
-    return nsfb_cursor_set(nsfb, &transparent, 1, 1, 1, 0, 0);
-#else
     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
-#endif
 }
+#endif
 
 nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb)
 {

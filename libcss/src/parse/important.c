@@ -168,6 +168,7 @@ void css__make_style_important(css_style *style)
 			case CSS_PROP_COLUMN_WIDTH:
 			case CSS_PROP_COLUMN_GAP:
 			case CSS_PROP_ROW_GAP:
+			case CSS_PROP_BORDER_RADIUS:
 				assert(BOTTOM_SET == (enum op_bottom)LEFT_SET);
 				assert(BOTTOM_SET == (enum op_bottom)RIGHT_SET);
 				assert(BOTTOM_SET == (enum op_bottom)TOP_SET);

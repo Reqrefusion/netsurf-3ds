@@ -28,6 +28,7 @@ struct css_computed_style_i {
  * background_image                 1             sizeof(ptr)
  * background_position              1 + 10          8
  * background_repeat                3             
+ * background_size                  2
  * border_bottom_color              2               4
  * border_bottom_style              4             
  * border_bottom_width              3 + 5           4
@@ -35,6 +36,7 @@ struct css_computed_style_i {
  * border_left_color                2               4
  * border_left_style                4             
  * border_left_width                3 + 5           4
+ * border_radius                    1 + 5           4
  * border_right_color               2               4
  * border_right_style               4             
  * border_right_width               3 + 5           4
@@ -153,9 +155,9 @@ struct css_computed_style_i {
  * quotes                           1             sizeof(ptr)
  * 
  * ---                            ---             ---
- *                                473 bits        240 + 8sizeof(ptr) bytes
+ *                                481 bits        244 + 8sizeof(ptr) bytes
  *                                ===================
- *                                300 + 8sizeof(ptr) bytes
+ *                                305 + 8sizeof(ptr) bytes
  * 
  * Bit allocations:
  * 
@@ -180,42 +182,46 @@ struct css_computed_style_i {
  * 6  hhhhhhhfffffffcccccccbbbbbbboooo
  * height; flex_basis; column_width; bottom; column_rule_style
  * 
- * 7  bbbbbbbboooooooowwwwwwwtttttttzz
+ * 7  bbbbbbtttttdddddcccccrrrreeeewww
+ * border_radius; text_decoration; display; cursor; break_inside; break_before;
+ * white_space
+ *
+ * 8  bbbboooorrrrddddeeeetttpppaaaggg
+ * break_after; border_top_style; border_right_style; border_left_style;
+ * border_bottom_style; text_transform; position; page_break_before;
+ * page_break_after
+ *
+ * 9  bbbbbbbboooooooowwwwwwwtttttttzz
  * border_left_width; border_bottom_width; width; top; z_index
  * 
- * 8  ppppppaaaaaaddddddiiiiiillllllww
+ * 10 ppppppaaaaaaddddddiiiiiillllllww
  * padding_top; padding_right; padding_left; padding_bottom; list_style_type;
  * writing_mode
  * 
- * 9  bbbboooorrrrwwwtttpppaaagggvvvii
- * border_right_style; border_left_style; border_bottom_style; white_space;
- * text_transform; position; page_break_before; page_break_after; overflow_y;
- * visibility
+ * 11 ooovvvjjjffflllcccbbbaaaiiigggss
+ * overflow_y; overflow_x; justify_content; font_family; flex_direction; clear;
+ * background_repeat; align_self; align_items; align_content; visibility
  * 
- * 10 ppoollffnnaaeemmddccuurriittssbb
- * page_break_inside; outline_color; list_style_position; font_variant;
- * font_style; float; flex_wrap; empty_cells; direction; content; column_span;
- * column_rule_color; column_fill; column_count; caption_side; box_sizing
+ * 12 uuttppoollffnnaaeemmddccssrriiCC
+ * unicode_bidi; table_layout; page_break_inside; outline_color;
+ * list_style_position; font_variant; font_style; float; flex_wrap;
+ * empty_cells; direction; content; column_span; column_rule_color;
+ * column_fill; column_count
  * 
- * 11 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
+ * 13 bbbbbbbbbbbaaaaaaaaaaavvvvvvvvvw
  * border_spacing; background_position; vertical_align; widows
  * 
- * 12 tttttdddddcccccbbbbrrrreeeeoooos
- * text_decoration; display; cursor; break_inside; break_before; break_after;
- * border_top_style; stroke_opacity
- * 
- * 13 ooojjjffflllcccbbbaaaiiiggguuttq
- * overflow_x; justify_content; font_family; flex_direction; clear;
- * background_repeat; align_self; align_items; align_content; unicode_bidi;
- * table_layout; quotes
- * 
- * 14 bboorrddeeaaccpOilfxtunCk.......
- * border_top_color; border_right_color; border_left_color; border_collapse;
- * border_bottom_color; background_color; background_attachment; orphans;
+ * 14 ccbboorrddeettaakkggsqpOilfxyunC
+ * caption_side; box_sizing; border_top_color; border_right_color;
+ * border_left_color; border_collapse; border_bottom_color; background_size;
+ * background_color; background_attachment; stroke_opacity; quotes; orphans;
  * order; opacity; list_style_image; flex_shrink; flex_grow; fill_opacity;
- * counter_reset; counter_increment; color; background_image
+ * counter_reset; counter_increment; color
+ *
+ * 15 b...............................
+ * background_image
  */
-	uint32_t bits[15];
+	uint32_t bits[16];
 
 	css_color background_color;
 	lwc_string *background_image;
@@ -225,6 +231,7 @@ struct css_computed_style_i {
 	css_fixed border_bottom_width;
 	css_color border_left_color;
 	css_fixed border_left_width;
+	css_fixed border_radius;
 	css_color border_right_color;
 	css_fixed border_right_width;
 	css_fixed border_spacing_a;

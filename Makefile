@@ -152,7 +152,8 @@ endef
 
 build: $(TMP_PREFIX)/build-stamp
 
-$(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcss/select.h
+$(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcss/select.h \
+		libcss/include/libcss/computed.h libcss/include/libcss/properties.h
 	mkdir -p $(TMP_PREFIX)/include
 	mkdir -p $(TMP_PREFIX)/lib
 	mkdir -p $(TMP_PREFIX)/bin

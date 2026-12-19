@@ -452,6 +452,9 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
         srec->face_id = (FTC_FaceID)fb_faces[selected_face];
 
 	srec->width = srec->height = (fstyle->size * 64) / PLOT_STYLE_SCALE;
+	/* Match compact handheld sans metrics for both measurement and paint. */
+	if ((fstyle->flags & FONTF_WEB_TEXT) && fstyle->family == PLOT_FONT_FAMILY_SANS_SERIF)
+		srec->width = srec->height * (fstyle->weight >= BOLD_WEIGHT ? 85 : 92) / 100;
 	srec->pixel = 0;
 
 	srec->x_res = srec->y_res = browser_get_dpi();
@@ -466,8 +469,11 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         FT_Error error;
         fb_faceid_t *fb_face; 
         FTC_ImageTypeRec trec; 
-        FT_Int32 mode = (fstyle->flags & FB_FONT_FLAG_ANTIALIAS) ?
-                        FT_LOAD_TARGET_NORMAL : ft_load_type;
+        FT_Int32 mode = ft_load_type;
+	if (fstyle->flags & FONTF_WEB_TEXT)
+		mode = FT_LOAD_TARGET_LIGHT;
+	else if (fstyle->flags & FB_FONT_FLAG_ANTIALIAS)
+		mode = FT_LOAD_TARGET_NORMAL;
 
         fb_fill_scalar(fstyle, &srec);
 

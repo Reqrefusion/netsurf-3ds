@@ -163,6 +163,7 @@ struct fbtk_widget_s {
 			struct fbtk_widget_s *input;
 #ifdef __3DS__
 			struct fbtk_widget_s *pressed; /* text button held by the stylus */
+			int touch_x, touch_y; /* physical input, independent of a cursor */
 #endif
 
 			/* caret */

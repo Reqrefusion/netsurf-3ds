@@ -916,7 +916,9 @@ fbtk_create_text_button(fbtk_widget_t *parent,
 	fbtk_set_handler(neww, FBTK_CBT_REDRAW, fb_redraw_text_button, NULL);
 	fbtk_set_handler(neww, FBTK_CBT_DESTROY, fb_destroy_text, NULL);
 	fbtk_set_handler(neww, FBTK_CBT_CLICK, click, pw);
+#ifndef __3DS__
 	fbtk_set_handler(neww, FBTK_CBT_POINTERENTER, fbtk_set_ptr, &hand_image);
+#endif
 
 	return neww;
 }

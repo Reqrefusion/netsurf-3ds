@@ -324,6 +324,8 @@ uint8_t css_computed_min_width(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 
+uint8_t css_computed_background_size(const css_computed_style *style);
+
 uint8_t css_computed_background_repeat(
 		const css_computed_style *style);
 
@@ -417,6 +419,10 @@ uint8_t css_computed_column_span(
 		const css_computed_style *style);
 
 uint8_t css_computed_column_width(
+		const css_computed_style *style,
+		css_fixed *length, css_unit *unit);
+
+uint8_t css_computed_border_radius(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
 

@@ -807,7 +807,13 @@ method Window::setInterval()
 		timeout = duk_get_int(ctx, 1);
 	}
 	/* func, [timeout, args...] */
-	if (timeout < 10) { timeout = 10; }
+#ifdef __3DS__
+	/* Keep rapid repeating callbacks near the handheld display cadence.
+	 * A scroll handler reads back the integer offset on each tick. */
+	if (timeout < 16) timeout = 16;
+#else
+	if (timeout < 10) timeout = 10;
+#endif
 	size_t handle = window_alloc_new_callback(ctx, priv, true, (int)timeout);
 
 	duk_push_int(ctx, (duk_int_t)handle);

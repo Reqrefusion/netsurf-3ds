@@ -682,6 +682,11 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 		}
 
 		switch (tag_type) {
+		case DOM_HTML_ELEMENT_TYPE_CANVAS:
+			if (htmlc->had_initial_layout)
+				html_update_display_change(htmlc, NULL, true);
+			break;
+
 		case DOM_HTML_ELEMENT_TYPE_BASE:
 			html_process_inserted_base(htmlc, (dom_node *)node);
 			break;
@@ -742,6 +747,24 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 	dom_node_unref(node);
 }
 
+
+static void dom_canvas_removed(struct dom_event *evt, void *pw)
+{
+	html_content *html = pw;
+	dom_event_target *target = NULL;
+	dom_html_element_type tag;
+	dom_node_type type;
+
+	if (!html->had_initial_layout ||
+	    dom_event_get_target(evt, &target) != DOM_NO_ERR || target == NULL)
+		return;
+	if (dom_node_get_node_type(target, &type) == DOM_NO_ERR &&
+	    type == DOM_ELEMENT_NODE &&
+	    dom_html_element_get_tag_type(target, &tag) == DOM_NO_ERR &&
+	    tag == DOM_HTML_ELEMENT_TYPE_CANVAS && box_for_node((dom_node *)target))
+		html_update_display_change(html, NULL, true);
+	dom_node_unref(target);
+}
 
 /**
  * callback for DOMSubtreeModified end type
@@ -820,6 +843,8 @@ html_dom_event_fetcher(dom_string *type,
 			return dom_default_action_DOMAttrModified_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
 			return dom_default_action_DOMNodeInserted_cb;
+		} else if (dom_string_isequal(type, corestring_dom_DOMNodeRemoved)) {
+			return dom_canvas_removed;
 		} else if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
 			return dom_default_action_DOMSubtreeModified_cb;
 		}

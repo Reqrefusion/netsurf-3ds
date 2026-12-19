@@ -13,6 +13,7 @@ class Element {
 #include <utils/corestrings.h>
 #include <dom/bindings/hubbub/parser.h>
 #include <limits.h>
+#include <math.h>
 #include "netsurf/types.h"
 #include "netsurf/mouse.h"
 #include "desktop/scrollbar.h"
@@ -263,6 +264,8 @@ getter Element::nextElementSibling()
 	return 1;
 %}
 
+/* Return numeric dimensions even without a layout box. An undefined
+ * value propagates NaN into canvas sprite positions and hit tests. */
 getter Element::clientWidth()
 %{
 	struct box *box = box_for_node(priv->parent.node);
@@ -294,7 +297,7 @@ setter Element::scrollTop()
 	double value = duk_to_number(ctx, 0);
 
 	if (box != NULL && box->scroll_y != NULL) {
-		int offset = value > 0 ? (value >= INT_MAX ? INT_MAX : (int)value) : 0;
+		int offset = value > 0 ? (value >= INT_MAX ? INT_MAX : (int)nearbyint(value)) : 0;
 		scrollbar_set(box->scroll_y, offset, false);
 	}
 	return 0;

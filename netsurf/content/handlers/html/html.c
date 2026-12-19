@@ -483,6 +483,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->refresh = false;
 	c->reflowing = false;
 	c->display_rebuild_pending = false;
+	c->single_display_change = NULL;
 	c->display_assets_pending = false;
 	c->load_event_fired = false;
 	c->title = NULL;
@@ -1242,6 +1243,8 @@ static void html_rebuild_display(void *pw)
 	dom_node *document_element = NULL;
 	nserror err;
 
+	dom_node_unref(html->single_display_change);
+	html->single_display_change = NULL;
 	html->display_rebuild_pending = false;
 	if (html->aborted || html->base.status == CONTENT_STATUS_ERROR ||
 	    html->frameset != NULL || html->iframe != NULL)
@@ -1277,12 +1280,27 @@ static void html_rebuild_display(void *pw)
 		html_display_rebuild_done(html, false);
 }
 
-void html_schedule_display_rebuild(html_content *html)
+void html_update_display_change(html_content *html, dom_node *node, bool changed)
 {
-	if (html->display_rebuild_pending || html->frameset != NULL || html->iframe != NULL)
+	/* A script may hide and immediately restore the same element. Avoid
+	 * destroying its scroll position if no other display change is pending. */
+	if (html->display_rebuild_pending) {
+		if (html->single_display_change == node && !changed) {
+			guit->misc->schedule(-1, html_rebuild_display, html);
+			html->display_rebuild_pending = false;
+		} else if (!changed || html->single_display_change == node) {
+			return;
+		}
+		dom_node_unref(html->single_display_change);
+		html->single_display_change = NULL;
+		return;
+	}
+	if (!changed || html->frameset != NULL || html->iframe != NULL)
 		return;
 	html->display_rebuild_pending =
 		guit->misc->schedule(0, html_rebuild_display, html) == NSERROR_OK;
+	if (html->display_rebuild_pending)
+		html->single_display_change = dom_node_ref(node);
 }
 
 
@@ -1295,6 +1313,7 @@ static void html_destroy(struct content *c)
 	html_content *html = (html_content *) c;
 	NSLOG(netsurf, INFO, "content %p", c);
 
+	dom_node_unref(html->single_display_change);
 	if (html->display_rebuild_pending)
 		guit->misc->schedule(-1, html_rebuild_display, html);
 

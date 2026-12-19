@@ -103,6 +103,7 @@ typedef enum {
 	FONTF_ITALIC = 1,
 	FONTF_OBLIQUE = 2,
 	FONTF_SMALLCAPS = 4,
+	FONTF_WEB_TEXT = 8,
 } plot_font_flags_t;
 
 /**

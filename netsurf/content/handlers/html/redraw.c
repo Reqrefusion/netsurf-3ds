@@ -67,6 +67,73 @@
 
 bool html_redraw_debug = false;
 
+/* Circular corners for solid boxes with a uniform border. Coalesce the
+ * straight centre into one rectangle and clip the arcs to the dirty area. */
+static bool rounded_fill(const struct redraw_context *ctx, struct rect bounds,
+		const struct rect *clip, int radius, colour color, colour under)
+{
+	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID, .fill_colour = color };
+	int end = min(bounds.y1, clip->y1);
+	for (int y = max(bounds.y0, clip->y0); y < end; ) {
+		int edge = min(y - bounds.y0, bounds.y1 - y - 1);
+		int inset = 0;
+		int next = min(end, bounds.y1 - radius);
+		if (edge < radius) {
+			double dy = radius - edge - 0.5;
+			double cut = radius - sqrt((double)radius * radius - dy * dy);
+			inset = (int)ceil(cut);
+			next = y + 1;
+			/* Composite the partially covered pixels at both arc ends. */
+			unsigned int coverage = (unsigned int)((inset - cut) * 255);
+			if (coverage > 0) {
+				plot_style_t edge_fill = fill;
+				edge_fill.fill_colour = mix_colour(color, under, coverage);
+				int sides[] = { bounds.x0 + inset - 1, bounds.x1 - inset };
+				for (unsigned int i = 0; i < 2; i++) {
+					int px = sides[i];
+					if (px < clip->x0 || px >= clip->x1)
+						continue;
+					struct rect pixel = { px, y, px + 1, next };
+					if (ctx->plot->rectangle(ctx, &edge_fill, &pixel) != NSERROR_OK)
+						return false;
+				}
+			}
+		}
+		struct rect span = { max(clip->x0, bounds.x0 + inset), y,
+				min(clip->x1, bounds.x1 - inset), next };
+		if (span.x0 < span.x1 && ctx->plot->rectangle(ctx, &fill, &span) != NSERROR_OK)
+			return false;
+		y = next;
+	}
+	return true;
+}
+
+static int solid_box_radius(const struct box *box, const css_unit_ctx *units,
+		int width, int height, float scale)
+{
+	css_fixed length = 0;
+	css_unit unit = CSS_UNIT_PX;
+	if (box->style == NULL || box->background != NULL ||
+	    (box->type != BOX_BLOCK && box->type != BOX_INLINE_BLOCK) ||
+	    css_computed_border_radius(box->style, &length, &unit) != CSS_BORDER_RADIUS_SET ||
+	    length <= 0 || nscss_color_is_transparent(box_background_colour(box)))
+		return 0;
+
+	for (int side = 0; side < 4; side++) {
+		if (box->border[side].width != box->border[TOP].width)
+			return 0;
+		if (box->border[side].width &&
+		    (box->border[side].style != CSS_BORDER_STYLE_SOLID ||
+		     box->border[side].c != box->border[TOP].c ||
+		     nscss_color_is_transparent(box->border[side].c)))
+			return 0;
+	}
+	int extent = min(width, height);
+	float radius = unit == CSS_UNIT_PCT ? FIXTOFLT(length) * extent / 100 :
+			FIXTOFLT(css_unit_len2device_px(box->style, units, length, unit)) * scale;
+	return min(extent / 2, (int)(radius + 0.5f));
+}
+
 /**
  * Determine if a box has a background that needs drawing
  *
@@ -596,6 +663,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 	bool clip_to_children = false;
 	struct box *clip_box = box;
 	int ox = x, oy = y;
+	int image_width = 0, image_height = 0;
 	int width, height;
 	css_fixed hpos = 0, vpos = 0;
 	css_unit hunit = CSS_UNIT_PX, vunit = CSS_UNIT_PX;
@@ -655,12 +723,29 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 			break;
 		}
 
-		/* handle background-position */
-		css_computed_background_position(background->style,
-				&hpos, &hunit, &vpos, &vunit);
+		/* Size the whole image before positioning and clipping a sprite. */
+		image_width = content_get_width(background->background);
+		image_height = content_get_height(background->background);
+		uint8_t size = css_computed_background_size(background->style);
+		if (image_width > 0 && image_height > 0 &&
+		    (size == CSS_BACKGROUND_SIZE_COVER || size == CSS_BACKGROUND_SIZE_CONTAIN)) {
+			double sw = (double)width / image_width;
+			double sh = (double)height / image_height;
+			double factor = size == CSS_BACKGROUND_SIZE_COVER ? max(sw, sh) : min(sw, sh);
+			image_width = (int)round(image_width * factor);
+			image_height = (int)round(image_height * factor);
+		}
+		if (background->flags & PAINT_STYLE_OVERRIDE) {
+			hpos = background->paint_bg_x;
+			vpos = background->paint_bg_y;
+			hunit = background->paint_bg_x_unit;
+			vunit = background->paint_bg_y_unit;
+		} else {
+			css_computed_background_position(background->style,
+					&hpos, &hunit, &vpos, &vunit);
+		}
 		if (hunit == CSS_UNIT_PCT) {
-			x += (width -
-				content_get_width(background->background)) *
+			x += (width - image_width) *
 				scale * FIXTOFLT(hpos) / 100.;
 		} else {
 			x += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -669,8 +754,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 
 		if (vunit == CSS_UNIT_PCT) {
-			y += (height -
-				content_get_height(background->background)) *
+			y += (height - image_height) *
 				scale * FIXTOFLT(vpos) / 100.;
 		} else {
 			y += (int) (FIXTOFLT(css_unit_len2device_px(
@@ -747,8 +831,8 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 		/* and plot the image */
 		if (plot_content) {
-			width = content_get_width(background->background);
-			height = content_get_height(background->background);
+			width = image_width;
+			height = image_height;
 
 			/* ensure clip area only as large as required */
 			if (!repeat_x) {
@@ -1289,6 +1373,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	struct rect r;
 	struct rect rect;
 	int x_scrolled, y_scrolled;
+	bool rounded = false;
 	struct box *bg_box = NULL;
 	css_computed_clip_rect css_rect;
 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
@@ -1558,8 +1643,24 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		}
 		/* valid clipping rectangles only */
 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
-			/* plot background */
-			if (!html_redraw_background(x, y, box, scale, &p,
+			int radius = bg_box == box && box->parent ?
+					solid_box_radius(box, &html->unit_len_ctx,
+						padding_width + border_left + border_right,
+						padding_height + border_top + border_bottom, scale) : 0;
+			if (radius > 0) {
+				struct rect inner = { x, y, x + padding_width, y + padding_height };
+				struct rect outer = { x - border_left, y - border_top,
+						inner.x1 + border_right, inner.y1 + border_bottom };
+				rounded = true;
+				colour under = current_background_color;
+				colour border = nscss_color_to_ns(box->border[TOP].c);
+				if (border_top && !rounded_fill(ctx, outer, &p, radius, border, under))
+					return false;
+				current_background_color = nscss_color_to_ns(box_background_colour(box));
+				if (!rounded_fill(ctx, inner, &p, max(0, radius - border_top),
+						current_background_color, border_top ? border : under))
+					return false;
+			} else if (!html_redraw_background(x, y, box, scale, &p,
 					&current_background_color, bg_box,
 					&html->unit_len_ctx, ctx))
 				return false;
@@ -1570,7 +1671,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	}
 
 	/* borders for block level content and replaced inlines */
-	if (box->style &&
+	if (!rounded && box->style &&
 	    box->type != BOX_TEXT &&
 	    box->type != BOX_INLINE_END &&
 	    (box->type != BOX_INLINE || box->object ||
@@ -1952,17 +2053,17 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			return false;
 		}
 
-		if (box->scroll_x != NULL)
+		if (HTML_SCROLLBAR_WIDTH && box->scroll_x != NULL)
 			scrollbar_redraw(box->scroll_x,
 					x_parent + box->x,
 					y_parent + box->y + box->padding[TOP] +
 					box->height + box->padding[BOTTOM] -
-					SCROLLBAR_WIDTH, clip, scale, ctx);
-		if (box->scroll_y != NULL)
+					HTML_SCROLLBAR_WIDTH, clip, scale, ctx);
+		if (HTML_SCROLLBAR_WIDTH && box->scroll_y != NULL)
 			scrollbar_redraw(box->scroll_y,
 					x_parent + box->x + box->padding[LEFT] +
 					box->width + box->padding[RIGHT] -
-					SCROLLBAR_WIDTH,
+					HTML_SCROLLBAR_WIDTH,
 					y_parent + box->y, clip, scale, ctx);
 	}
 

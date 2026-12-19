@@ -526,5 +526,13 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
 	{
 		PROPERTY_FUNCS(row_gap),
 		0,
+	},
+	{
+		PROPERTY_FUNCS(border_radius),
+		0,
+	},
+	{
+		PROPERTY_FUNCS(background_size),
+		0,
 	}
 };

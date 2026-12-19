@@ -314,13 +314,13 @@ static void html_box_drag_start(struct box *box, int x, int y)
 		scroll_mouse_x = x - box_x ;
 		scroll_mouse_y = y - (box_y + box->padding[TOP] +
 				box->height + box->padding[BOTTOM] -
-				SCROLLBAR_WIDTH);
+				HTML_SCROLLBAR_WIDTH);
 		scrollbar_start_content_drag(box->scroll_x,
 				scroll_mouse_x, scroll_mouse_y);
 	} else if (box->scroll_y != NULL) {
 		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
 				box->width + box->padding[RIGHT] -
-				SCROLLBAR_WIDTH);
+				HTML_SCROLLBAR_WIDTH);
 		scroll_mouse_y = y - box_y;
 
 		scrollbar_start_content_drag(box->scroll_y,
@@ -445,13 +445,13 @@ html_overflow_scroll_drag_end(struct scrollbar *scrollbar,
 		scroll_mouse_x = x - box_x;
 		scroll_mouse_y = y - (box_y + box->padding[TOP] +
 				box->height + box->padding[BOTTOM] -
-				SCROLLBAR_WIDTH);
+				HTML_SCROLLBAR_WIDTH);
 		scrollbar_mouse_drag_end(scrollbar, mouse,
 				scroll_mouse_x, scroll_mouse_y);
 	} else {
 		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
 				box->width + box->padding[RIGHT] -
-				SCROLLBAR_WIDTH);
+				HTML_SCROLLBAR_WIDTH);
 		scroll_mouse_y = y - box_y;
 		scrollbar_mouse_drag_end(scrollbar, mouse,
 				scroll_mouse_x, scroll_mouse_y);
@@ -619,7 +619,7 @@ mouse_action_drag_scrollbar(html_content *html,
 		scroll_mouse_x = x - box_x ;
 		scroll_mouse_y = y - (box_y + box->padding[TOP] +
 				      box->height + box->padding[BOTTOM] -
-				      SCROLLBAR_WIDTH);
+				      HTML_SCROLLBAR_WIDTH);
 		scrollbar_status = scrollbar_mouse_action(scr,
 							  mouse,
 							  scroll_mouse_x,
@@ -627,7 +627,7 @@ mouse_action_drag_scrollbar(html_content *html,
 	} else {
 		scroll_mouse_x = x - (box_x + box->padding[LEFT] +
 				      box->width + box->padding[RIGHT] -
-				      SCROLLBAR_WIDTH);
+				      HTML_SCROLLBAR_WIDTH);
 		scroll_mouse_y = y - box_y;
 
 		scrollbar_status = scrollbar_mouse_action(scr,
@@ -821,6 +821,7 @@ get_mouse_action_node(html_content *html,
 	struct box *box;
 	int box_x = 0;
 	int box_y = 0;
+	struct box *hit_float = NULL;
 
 	/* initialise the mouse action state data */
 	memset(man, 0, sizeof(struct mouse_action_state));
@@ -842,6 +843,18 @@ get_mouse_action_node(html_content *html,
 		    (css_computed_visibility(box->style) ==
 		     CSS_VISIBILITY_HIDDEN)) {
 			goto next_box;
+		}
+
+		/* Float children are visited first, ahead of the in-flow
+		 * blocks painted underneath them. Keep the foreground hit. */
+		if (box->type == BOX_FLOAT_LEFT || box->type == BOX_FLOAT_RIGHT)
+			hit_float = box;
+		if (hit_float != NULL) {
+			struct box *ancestor = box;
+			while (ancestor != NULL && ancestor != hit_float)
+				ancestor = ancestor->parent;
+			if (ancestor == NULL)
+				break;
 		}
 
 		if (box->node != NULL) {
@@ -923,22 +936,22 @@ get_mouse_action_node(html_content *html,
 				/* mouse inside padding box */
 
 				if ((box->scroll_y != NULL) &&
-				    (x > (padding_right - SCROLLBAR_WIDTH))) {
+				    (x > (padding_right - HTML_SCROLLBAR_WIDTH))) {
 					/* mouse above vertical box scroll */
 
 					man->scroll.bar = box->scroll_y;
-					man->scroll.mouse_x = x - (padding_right - SCROLLBAR_WIDTH);
+					man->scroll.mouse_x = x - (padding_right - HTML_SCROLLBAR_WIDTH);
 					man->scroll.mouse_y = y - padding_top;
 					break;
 
 				} else if ((box->scroll_x != NULL) &&
 					   (y > (padding_bottom -
-							SCROLLBAR_WIDTH))) {
+							HTML_SCROLLBAR_WIDTH))) {
 					/* mouse above horizontal box scroll */
 
 					man->scroll.bar = box->scroll_x;
 					man->scroll.mouse_x = x - padding_left;
-					man->scroll.mouse_y = y - (padding_bottom - SCROLLBAR_WIDTH);
+					man->scroll.mouse_y = y - (padding_bottom - HTML_SCROLLBAR_WIDTH);
 					break;
 				}
 			}
@@ -1544,16 +1557,6 @@ mouse_action_drag_none(html_content *html,
 
 	/* fire dom click event */
 	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL) {
-#ifdef __3DS__
-        FILE *trace = fopen("sdmc:/wolf-native.txt", "a");
-        if (trace) {
-            dom_string *tag = NULL;
-            dom_node_get_node_name(mas.node, &tag);
-            fprintf(trace, "C click at %d,%d target %s\n", x, y, tag ? dom_string_data(tag) : "-");
-            if (tag) dom_string_unref(tag);
-            fclose(trace);
-        }
-#endif
 		if (!fire_generic_dom_event(corestring_dom_click, mas.node, true, true))
 			return NSERROR_OK;
 		if (mas.iframe == NULL && mas.link.url == NULL)

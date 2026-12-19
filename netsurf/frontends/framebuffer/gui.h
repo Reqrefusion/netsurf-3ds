@@ -149,7 +149,10 @@ struct gui_window {
 	struct fbtk_widget_s *tabs_panel;
 	struct fbtk_widget_s *tabs_popup;
 	struct fbtk_widget_s *tabs_list;
-	struct fbtk_widget_s *tabs_status;
+	struct fbtk_widget_s *url_slide;
+	uint32_t *url_frames;
+	uint64_t url_started;
+	bool url_ready;
 	struct fbtk_widget_s *tabs_add;
 	int tabs_focus;
 	int tabs_pressed;
@@ -167,11 +170,14 @@ struct gui_window {
 	int last_tap_x;
 	int last_tap_y;
 	bool stylus_down;
+	uint64_t touch_start;
+	bool home_pressed;
+	int home_x, home_y;
 	bool text_wrap;
 	float page_default_scale;
 	int layout_width;
 	struct hlcache_handle *layout_content;
-	uint64_t start_globe_started;
+	uint64_t start_globe_last;
 	unsigned int start_globe_phase;
 	bool start_globe_animating;
 	int zoom_scroll_x;
@@ -191,6 +197,7 @@ struct gui_window {
 	bool link_selected;
 #ifdef __3DS__
 	bool pad_a_canceled;
+	unsigned int page_arrows;
 	struct fbtk_widget_s *page_editor;
 	struct dom_node *page_edit_node;
 #endif
@@ -212,6 +219,8 @@ extern struct gui_window *window_list;
 #ifdef __3DS__
 bool gui_3ds_handle_control(const struct nsfb_event_s *event);
 void gui_3ds_cancel_address_input(void);
+void gui_3ds_keyboard_motion(bool language, bool opening);
+bool gui_3ds_toolbar_touch(struct fbtk_widget_s *target, bool down);
 #endif
 
 void gui_resize(struct fbtk_widget_s *root, int width, int height);

@@ -330,7 +330,7 @@ box_handle_scrollbars(struct content *c,
 			data->c = c;
 			data->box = box;
 			res = scrollbar_create(true,
-					       visible_width - (right ? SCROLLBAR_WIDTH : 0),
+					       visible_width - (right ? HTML_SCROLLBAR_WIDTH : 0),
 					       full_width,
 					       visible_width,
 					       data,
@@ -342,7 +342,7 @@ box_handle_scrollbars(struct content *c,
 		} else {
 			scrollbar_set_extents(box->scroll_x,
 					visible_width -
-					(right ? SCROLLBAR_WIDTH : 0),
+					(right ? HTML_SCROLLBAR_WIDTH : 0),
 					visible_width, full_width);
 		}
 	}

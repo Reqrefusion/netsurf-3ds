@@ -1099,6 +1099,58 @@ canvas2d__image_source(duk_context *ctx, duk_idx_t idx)
 	return bitmap;
 }
 
+/* A rotated image only covers part of its bounding rectangle. Map pixel
+ * centres back into local coordinates, then plot each covered span once. */
+static void canvas2d_draw_transformed(canvas_rendering_context2d_private_t *priv,
+		nsfb_bbox_t bounds, const uint8_t *source, int stride, bool alpha,
+		double sx, double sy, double sw, double sh,
+		double dx, double dy, double dw, double dh)
+{
+	double det = priv->m_a * priv->m_d - priv->m_b * priv->m_c;
+	if (det == 0 || !isfinite(det))
+		return;
+	if (bounds.x0 < 0) bounds.x0 = 0;
+	if (bounds.y0 < 0) bounds.y0 = 0;
+	if (bounds.x1 > priv->width) bounds.x1 = priv->width;
+	if (bounds.y1 > priv->height) bounds.y1 = priv->height;
+	if (bounds.x0 >= bounds.x1 || bounds.y0 >= bounds.y1)
+		return;
+
+	nsfb_colour_t *row = malloc((bounds.x1 - bounds.x0) * sizeof(*row));
+	if (row == NULL)
+		return;
+	double step_x = priv->m_d / det;
+	double step_y = -priv->m_b / det;
+	for (int y = bounds.y0; y < bounds.y1; y++) {
+		double px = bounds.x0 + 0.5 - priv->m_e;
+		double py = y + 0.5 - priv->m_f;
+		double u = (priv->m_d * px - priv->m_c * py) / det - dx;
+		double v = (priv->m_a * py - priv->m_b * px) / det - dy;
+		int start = bounds.x0;
+		int count = 0;
+		for (int x = bounds.x0; x < bounds.x1; x++, u += step_x, v += step_y) {
+			if (!(u >= 0 && u < dw && v >= 0 && v < dh)) {
+				if (count != 0)
+					break;
+				continue;
+			}
+			if (count == 0)
+				start = x;
+			int source_x = (int)(sx + u * sw / dw);
+			int source_y = (int)(sy + v * sh / dh);
+			if (source_x >= sx + sw) source_x = (int)ceil(sx + sw) - 1;
+			if (source_y >= sy + sh) source_y = (int)ceil(sy + sh) - 1;
+			memcpy(&row[count++], source + source_y * stride + source_x * 4, 4);
+		}
+		if (count > 0) {
+			nsfb_bbox_t span = { start, y, start + count, y + 1 };
+			nsfb_plot_bitmap((nsfb_t *)priv->bitmap, &span, row,
+					count, 1, count, alpha);
+		}
+	}
+	free(row);
+}
+
 /* prologue ends */
 %};
 };
@@ -1722,7 +1774,9 @@ method CanvasRenderingContext2D::drawImage()
 	if (sy < 0) { sh += sy; sy = 0; }
 	if (sx + sw > src_width) sw = src_width - sx;
 	if (sy + sh > src_height) sh = src_height - sy;
-	if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
+	if (!(sw > 0 && sh > 0 && dw > 0 && dh > 0)) return 0;
+	if (!isfinite(sx) || !isfinite(sy) || !isfinite(dx) || !isfinite(dy) ||
+	    !isfinite(dw) || !isfinite(dh)) return 0;
 
 	/* Transform the destination rectangle (bounding box) */
 	tx = dx; ty = dy;
@@ -1747,38 +1801,14 @@ method CanvasRenderingContext2D::drawImage()
 	loc.y1 = canvas2d__round(y1);
 	if (loc.x1 <= loc.x0 || loc.y1 <= loc.y0) return 0;
 
-	if ((int)sw == (int)(loc.x1 - loc.x0) &&
-	    (int)sh == (int)(loc.y1 - loc.y0)) {
-		/* No scaling: copy straight from the source */
+	if (priv->m_b != 0 || priv->m_c != 0 || priv->m_a < 0 || priv->m_d < 0) {
+		canvas2d_draw_transformed(priv, loc, src_ptr, src_stride, alpha,
+				sx, sy, sw, sh, dx, dy, dw, dh);
+	} else {
+		if ((int)sw < 1 || (int)sh < 1) return 0;
 		src_ptr += (int)sy * src_stride + (int)sx * 4;
 		nsfb_plot_bitmap(dst, &loc, (nsfb_colour_t *)(void *)src_ptr,
-				 (int)sw, (int)sh, src_stride / 4, alpha);
-	} else {
-		/* Scale through a temporary surface */
-		struct bitmap *temp = guit->bitmap->create((int)sw, (int)sh,
-							  BITMAP_NONE);
-		if (temp != NULL) {
-			nsfb_t *tmp = (nsfb_t *)temp;
-			nsfb_bbox_t tmploc;
-			uint8_t *tmp_ptr = NULL;
-			int tmp_stride = 0;
-
-			tmploc.x0 = 0;
-			tmploc.y0 = 0;
-			tmploc.x1 = (int)sw;
-			tmploc.y1 = (int)sh;
-			src_ptr += (int)sy * src_stride + (int)sx * 4;
-			nsfb_plot_bitmap(tmp, &tmploc,
-					 (nsfb_colour_t *)(void *)src_ptr,
-					 (int)sw, (int)sh, src_stride / 4,
-					 alpha);
-			nsfb_get_buffer(tmp, &tmp_ptr, &tmp_stride);
-			nsfb_plot_bitmap(dst, &loc,
-					 (nsfb_colour_t *)(void *)tmp_ptr,
-					 (int)sw, (int)sh, tmp_stride / 4,
-					 alpha);
-			guit->bitmap->destroy(temp);
-		}
+				(int)sw, (int)sh, src_stride / 4, alpha);
 	}
 
 	guit->bitmap->modified(priv->bitmap);

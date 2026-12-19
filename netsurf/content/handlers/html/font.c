@@ -158,6 +158,9 @@ void font_plot_style_from_css(
 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
 	fstyle->flags = plot_font_flags(css_computed_font_style(css),
 			css_computed_font_variant(css));
+#ifdef __3DS__
+	fstyle->flags |= FONTF_WEB_TEXT;
+#endif
 
 	css_computed_color(css, &col);
 	fstyle->foreground = nscss_color_to_ns(col);

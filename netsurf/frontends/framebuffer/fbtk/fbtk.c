@@ -413,6 +413,7 @@ fbtk_clip_to_widget(fbtk_widget_t *widget, bbox_t * restrict box)
 
 
 /* internally exported function documented in widget.h */
+#ifndef __3DS__
 int
 fbtk_set_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -429,6 +430,7 @@ fbtk_set_ptr(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	return 0;
 }
+#endif
 
 
 /* internally exported function documented in widget.h */

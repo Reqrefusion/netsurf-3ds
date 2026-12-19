@@ -85,6 +85,12 @@ enum op_background_position {
 	BACKGROUND_POSITION_VERT_TOP	= 0x0002
 };
 
+enum op_background_size {
+	BACKGROUND_SIZE_AUTO = 0,
+	BACKGROUND_SIZE_COVER = 1,
+	BACKGROUND_SIZE_CONTAIN = 2
+};
+
 enum op_background_repeat {
 	BACKGROUND_REPEAT_NO_REPEAT	= 0x0000,
 	BACKGROUND_REPEAT_REPEAT_X	= 0x0001,
@@ -720,6 +726,8 @@ enum op_right {
 	RIGHT_SET			= BOTTOM_SET,
 	RIGHT_AUTO			= BOTTOM_AUTO
 };
+
+enum op_border_radius { BORDER_RADIUS_SET = BOTTOM_SET };
 
 enum op_row_gap {
 	ROW_GAP_NORMAL			= COLUMN_GAP_NORMAL,

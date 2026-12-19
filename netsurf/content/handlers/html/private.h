@@ -130,6 +130,7 @@ typedef struct html_content {
 	bool had_initial_layout;
 	/** An inline display change requires new render boxes. */
 	bool display_rebuild_pending;
+	dom_node *single_display_change;
 	bool display_assets_pending;
 	bool load_event_fired;
 
@@ -240,7 +241,7 @@ extern bool html_redraw_debug;
  * \param box The box to redraw.
  */
 void html__redraw_a_box(html_content *htmlc, struct box *box);
-void html_schedule_display_rebuild(html_content *html);
+void html_update_display_change(html_content *html, dom_node *node, bool changed);
 
 void html_box_update_paint_style(html_content *html, dom_node *node,
 		dom_string *inline_style);

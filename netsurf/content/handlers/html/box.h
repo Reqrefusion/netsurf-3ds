@@ -27,6 +27,13 @@
 #ifndef NETSURF_HTML_BOX_H
 #define NETSURF_HTML_BOX_H
 
+/* The 3DS touch viewport scrolls without desktop scrollbar gutters. */
+#ifdef __3DS__
+#define HTML_SCROLLBAR_WIDTH 0
+#else
+#define HTML_SCROLLBAR_WIDTH SCROLLBAR_WIDTH
+#endif
+
 #include <limits.h>
 #include <stdbool.h>
 #include <libcss/libcss.h>
@@ -208,6 +215,8 @@ struct box {
 	/** Paint properties updated by a DOM style attribute change. */
 	css_color paint_background;
 	uint8_t paint_visibility;
+	css_fixed paint_bg_x, paint_bg_y;
+	css_unit paint_bg_x_unit, paint_bg_y_unit;
 
 	/**
 	 *  value of id attribute (or name for anchors)

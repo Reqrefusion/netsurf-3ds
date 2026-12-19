@@ -364,23 +364,66 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 	    (box == NULL ? CSS_DISPLAY_NONE :
 	     ns_computed_display(box->style, props.node_is_root))) {
 		css_select_results_destroy(styles);
-		html_schedule_display_rebuild(html);
+		html_update_display_change(html, node, true);
 		return;
 	}
+	html_update_display_change(html, node, false);
 	if (box == NULL) {
 		css_select_results_destroy(styles);
 		return;
 	}
 	css_computed_background_color(style, &background);
 	visibility = css_computed_visibility(style);
+	css_fixed bx = 0, by = 0;
+	css_unit ux = CSS_UNIT_PX, uy = CSS_UNIT_PX;
+	css_computed_background_position(style, &bx, &ux, &by, &uy);
+	if (!(box->flags & PAINT_STYLE_OVERRIDE))
+		css_computed_background_position(box->style, &box->paint_bg_x,
+				&box->paint_bg_x_unit, &box->paint_bg_y, &box->paint_bg_y_unit);
+
+	/* A positioned child can move without a document-wide reflow. */
+	if (css_computed_position(style) == CSS_POSITION_ABSOLUTE) {
+		/* Inline wrappers and static ancestors do not establish the
+		 * containing block. Account for their local offsets. */
+		int cx = 0, cy = 0;
+		for (struct box *parent = box->parent;
+		     parent != NULL && parent->parent != NULL; parent = parent->parent) {
+			if (parent->style != NULL &&
+			    css_computed_position(parent->style) != CSS_POSITION_STATIC)
+				break;
+			cx += parent->x;
+			cy += parent->y;
+		}
+		css_fixed value = 0;
+		css_unit unit = CSS_UNIT_PX;
+		int x = box->x, y = box->y;
+		if (css_computed_left(style, &value, &unit) == CSS_LEFT_SET && unit == CSS_UNIT_PX)
+			x = FIXTOINT(css_unit_len2device_px(style, &html->unit_len_ctx, value, unit))
+					+ box->margin[LEFT] + box->border[LEFT].width - cx;
+		if (css_computed_top(style, &value, &unit) == CSS_TOP_SET && unit == CSS_UNIT_PX)
+			y = FIXTOINT(css_unit_len2device_px(style, &html->unit_len_ctx, value, unit))
+					+ box->margin[TOP] + box->border[TOP].width - cy;
+		if (x != box->x || y != box->y) {
+			html__redraw_a_box(html, box);
+			box->x = x;
+			box->y = y;
+			html__redraw_a_box(html, box);
+		}
+	}
 	css_select_results_destroy(styles);
 
 	if (background == box_background_colour(box) &&
-	    visibility == box_visibility(box))
+	    visibility == box_visibility(box) &&
+	    bx == box->paint_bg_x && by == box->paint_bg_y &&
+	    ux == box->paint_bg_x_unit && uy == box->paint_bg_y_unit)
 		return;
 
 	if (visibility != box_visibility(box))
 		box_update_anonymous_visibility(box, visibility);
+	box->paint_bg_x = bx;
+	box->paint_bg_y = by;
+	box->paint_bg_x_unit = ux;
+	box->paint_bg_y_unit = uy;
 	box->paint_background = background;
 	box->paint_visibility = visibility;
 	box->flags |= PAINT_STYLE_OVERRIDE;
@@ -413,16 +456,15 @@ box_construct_generate(dom_node *n,
 	enum css_display_e computed_display;
 	const css_computed_content_item *c_item;
 
-	/* Nothing to generate if the parent box is not a block */
-	if (box->type != BOX_BLOCK)
+	if (box->type != BOX_BLOCK && box->type != BOX_INLINE_BLOCK)
 		return;
 
 	/* To determine if an element has a pseudo element, we select
 	 * for it and test to see if the returned style's content
 	 * property is set to normal. */
 	if (style == NULL ||
-			css_computed_content(style, &c_item) ==
-			CSS_CONTENT_NORMAL) {
+			css_computed_content(style, &c_item) !=
+			CSS_CONTENT_SET) {
 		/* No pseudo element */
 		return;
 	}
@@ -431,7 +473,7 @@ box_construct_generate(dom_node *n,
 	computed_display = ns_computed_display(style, box_is_root(n));
 	if (computed_display == CSS_DISPLAY_BLOCK ||
 			computed_display == CSS_DISPLAY_TABLE) {
-		/* currently only support block level boxes */
+		/* Block pseudo-elements can also establish an empty spacer. */
 
 		/** \todo Not wise to drop const from the computed style */
 		gen = box_create(NULL, (css_computed_style *) style,
@@ -445,6 +487,38 @@ box_construct_generate(dom_node *n,
 				style, box_is_root(n))];
 
 		box_add_child(box, gen);
+	} else if (computed_display == CSS_DISPLAY_INLINE) {
+		gen = box;
+	} else {
+		return;
+	}
+
+	/* Literal generated content participates in normal line layout.
+	 * The originating element owns the computed pseudo style. */
+	struct box *line = gen->last;
+	for (; c_item != NULL && c_item->type != CSS_COMPUTED_CONTENT_NONE; c_item++) {
+		if (c_item->type != CSS_COMPUTED_CONTENT_STRING ||
+		    lwc_string_length(c_item->data.string) == 0)
+			continue;
+		if (line == NULL || line->type != BOX_INLINE_CONTAINER) {
+			line = box_create(NULL, NULL, false, NULL, NULL, NULL,
+					NULL, content->bctx);
+			if (line == NULL)
+				return;
+			line->type = BOX_INLINE_CONTAINER;
+			box_add_child(gen, line);
+		}
+		struct box *text = box_create(NULL, (css_computed_style *)style,
+				false, NULL, NULL, NULL, NULL, content->bctx);
+		if (text == NULL)
+			return;
+		text->type = BOX_TEXT;
+		text->length = lwc_string_length(c_item->data.string);
+		text->text = talloc_strndup(content->bctx,
+				lwc_string_data(c_item->data.string), text->length);
+		if (text->text == NULL)
+			return;
+		box_add_child(line, text);
 	}
 }
 

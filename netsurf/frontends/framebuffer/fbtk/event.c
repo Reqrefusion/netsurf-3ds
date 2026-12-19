@@ -41,6 +41,28 @@
 
 #include "widget.h"
 
+static void
+input_position(fbtk_widget_t *root, nsfb_bbox_t *point)
+{
+#ifdef __3DS__
+	point->x0 = root->u.root.touch_x;
+	point->y0 = root->u.root.touch_y;
+#else
+	nsfb_cursor_loc_get(root->u.root.fb, point);
+#endif
+}
+
+static void
+set_input_position(fbtk_widget_t *root, nsfb_bbox_t *point)
+{
+#ifdef __3DS__
+	root->u.root.touch_x = point->x0;
+	root->u.root.touch_y = point->y0;
+#else
+	nsfb_cursor_loc_set(root->u.root.fb, point);
+#endif
+}
+
 /* exported function documented in fbtk.h */
 void
 fbtk_input(fbtk_widget_t *root, nsfb_event_t *event)
@@ -80,9 +102,9 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 	/* ensure we have the root widget */
 	root = fbtk_get_root_widget(widget);
 
-	nsfb_cursor_loc_get(root->u.root.fb, &cloc);
+	input_position(root, &cloc);
 
-		clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
+	clicked = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
 #ifdef __3DS__
 	if (event->value.keycode == NSFB_KEY_MOUSE_1) {
@@ -96,6 +118,8 @@ fbtk_click(fbtk_widget_t *widget, nsfb_event_t *event)
 			root->u.root.pressed = NULL;
 		if (pressed != NULL)
 			fbtk_request_redraw(pressed);
+		if (!gui_3ds_toolbar_touch(clicked, event->type == NSFB_EVENT_KEY_DOWN))
+			return;
 		if (text_button) {
 			fbtk_request_redraw(clicked);
 			if (event->type == NSFB_EVENT_KEY_UP && clicked != pressed)
@@ -154,7 +178,7 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 	root = fbtk_get_root_widget(widget);
 
 	if (relative) {
-		nsfb_cursor_loc_get(root->u.root.fb, &cloc);
+		input_position(root, &cloc);
 		cloc.x0 += x;
 		cloc.y0 += y;
 	} else {
@@ -174,7 +198,7 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 
 	if (root->u.root.grabbed == NULL) {
 		/* update the pointer cursor */
-		nsfb_cursor_loc_set(root->u.root.fb, &cloc);
+		set_input_position(root, &cloc);
 
 		moved = fbtk_get_widget_at(root, cloc.x0, cloc.y0);
 
@@ -211,7 +235,7 @@ fbtk_warp_pointer(fbtk_widget_t *widget, int x, int y, bool relative)
 			cloc.y0 = (y + moved->height);
 
 		/* update the pointer cursor */
-		nsfb_cursor_loc_set(root->u.root.fb, &cloc);
+		set_input_position(root, &cloc);
 	}
 
 	/* post the movement */
@@ -246,7 +270,7 @@ fbtk_event(fbtk_widget_t *root, nsfb_event_t *event, int timeout)
 		} else if (!move_pointer &&
 				event->type == NSFB_EVENT_MOVE_RELATIVE) {
 			/* Get current pointer coords */
-			nsfb_cursor_loc_get(root->u.root.fb, &cloc);
+			input_position(root, &cloc);
 		}
 
 		switch (event->type) {

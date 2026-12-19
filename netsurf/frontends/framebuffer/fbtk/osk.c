@@ -1347,6 +1347,9 @@ static void
 osk_language_show(void)
 {
 	osk_pressed = NULL;
+#ifdef __3DS__
+	gui_3ds_keyboard_motion(true, true);
+#endif
 	fbtk_set_zorder(osk_language_menu, INT_MIN);
 	fbtk_set_mapping(osk_language_menu, true);
 	fbtk_request_redraw(osk);
@@ -1593,6 +1596,9 @@ osk_close_language_menu(const struct osk_language *language)
 		osk_language = language;
 		osk_composing = false;
 	}
+#ifdef __3DS__
+	gui_3ds_keyboard_motion(true, false);
+#endif
 	fbtk_set_mapping(osk_language_menu, false);
 	osk_update_text();
 }
@@ -1882,6 +1888,10 @@ map_osk(void)
 	/* Bring the keyboard to the front: in fbtk the first child is drawn
 	 * last (on top), so a negative z-order moves the osk forward. */
 	fbtk_set_zorder(osk, INT_MIN);
+#ifdef __3DS__
+	if (!osk->mapped)
+		gui_3ds_keyboard_motion(false, true);
+#endif
 	fbtk_set_mapping(osk, true);
 	osk_update_text();
 	/* Repaint the whole tree so the keyboard is drawn above the widgets
@@ -1896,6 +1906,9 @@ unmap_osk(void)
 	if (osk == NULL || !osk->mapped)
 		return;
 
+#ifdef __3DS__
+	gui_3ds_keyboard_motion(false, false);
+#endif
 	/* do not leave a shift modifier behind on the input widget */
 	osk_set_shift(false);
 	osk_caps = false;
