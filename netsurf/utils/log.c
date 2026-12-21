@@ -276,10 +276,15 @@ nserror nslog_init(nslog_ensure_t *ensure, int *pargc, char **argv)
 			     NETSURF_BUILTIN_LOG_FILTER) != NSERROR_OK) {
 		ret = NSERROR_INIT_FAILED;
 		verbose_log = false;
-	} else if (nslog_set_render_callback(netsurf_render_log, NULL) != NSLOG_NO_ERROR) {
+	}
+	/* A rejected filter or missing stream must not leave libnslog
+	 * queueing every subsequent message in memory. */
+	if (logfile == NULL || ret != NSERROR_OK ||
+	    nslog_set_render_callback(netsurf_render_log, NULL) != NSLOG_NO_ERROR) {
 		ret = NSERROR_INIT_FAILED;
 		verbose_log = false;
-	} else if (nslog_uncork() != NSLOG_NO_ERROR) {
+	}
+	if (nslog_uncork() != NSLOG_NO_ERROR) {
 		ret = NSERROR_INIT_FAILED;
 		verbose_log = false;
 	}
@@ -323,7 +328,7 @@ nslog_finalise(void)
 	NSLOG(netsurf, INFO,
 	      "Finalising logging, please report any further messages");
 	verbose_log = true;
-	if (logfile != stderr) {
+	if (logfile != NULL && logfile != stderr) {
 		fclose(logfile);
 		logfile = stderr;
 	}

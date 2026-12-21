@@ -1424,6 +1424,16 @@ browser_window__handle_error(struct browser_window *bw,
 		browser_window_remove_caret(bw, false);
 	}
 
+	/* The content owns the URL. Keep it alive across handle release.
+	 * Never try to render another error document for a failed one. */
+	if (url == NULL || bw->internal_nav) {
+		hlcache_handle_release(c);
+		bw->internal_nav = false;
+		browser_window_stop_throbber(bw);
+		browser_window_set_status(bw, message);
+		return NSERROR_OK;
+	}
+	nsurl_ref(url);
 	hlcache_handle_release(c);
 
 	switch (code) {
@@ -1444,6 +1454,7 @@ browser_window__handle_error(struct browser_window *bw,
 		break;
 	}
 
+	nsurl_unref(url);
 	return res;
 }
 
@@ -1513,14 +1524,23 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 		    bw->current_content && bw->current_content != c &&
 		    content_get_type(c) == CONTENT_HTML &&
 		    content_get_type(bw->current_content) == CONTENT_HTML &&
-		    content_get_status(bw->current_content) == CONTENT_STATUS_DONE &&
+		    (content_get_status(bw->current_content) == CONTENT_STATUS_DONE ||
+		     content_get_status(bw->current_content) == CONTENT_STATUS_READY) &&
 		    (unsigned)mallinfo().uordblks > __ctru_heap_size / 3) {
 			if (bw->window)
 				guit->window->event(bw->window, GW_EVENT_SUSPEND_CONTENT);
 			browser_window_remove_caret(bw, false);
-			content_close(bw->current_content);
-			hlcache_handle_release(bw->current_content);
+			hlcache_handle *old = bw->current_content;
+			content_close(old);
+			/* Prototypes in the JS heap can retain document wrappers even
+			 * after the window thread is detached. Retire the realm with
+			 * the document. Live threads defer heap destruction. */
+			if (bw->jsheap) {
+				js_destroyheap(bw->jsheap);
+				bw->jsheap = NULL;
+			}
 			bw->current_content = NULL;
+			hlcache_release_replaced_document(old);
 		}
 #endif
 
@@ -1648,6 +1668,9 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 			jsthread *thread;
 			assert(bw->loading_content == c);
 
+			if (bw->jsheap == NULL &&
+			    js_newheap(nsoption_int(script_timeout), &bw->jsheap) != NSERROR_OK)
+				break;
 			if (js_newthread(bw->jsheap,
 					 bw,
 					 hlcache_handle_get_content(c),

@@ -105,6 +105,24 @@ static struct hlcache_s *hlcache = NULL;
  ******************************************************************************/
 
 
+static void hlcache_drop_entry(hlcache_entry *entry)
+{
+	/* Remove entry from cache */
+	if (entry->prev == NULL)
+		hlcache->content_list = entry->next;
+	else
+		entry->prev->next = entry->next;
+
+	if (entry->next != NULL)
+		entry->next->prev = entry->prev;
+
+	/* Destroy content */
+	content_destroy(entry->content);
+
+	/* Destroy entry */
+	free(entry);
+}
+
 /**
  * Attempt to clean the cache
  */
@@ -137,20 +155,7 @@ static void hlcache_clean(void *force_clean_flag)
 		 * the cache fits in the configured cache size limit.
 		 */
 
-		/* Remove entry from cache */
-		if (entry->prev == NULL)
-			hlcache->content_list = entry->next;
-		else
-			entry->prev->next = entry->next;
-
-		if (entry->next != NULL)
-			entry->next->prev = entry->prev;
-
-		/* Destroy content */
-		content_destroy(entry->content);
-
-		/* Destroy entry */
-		free(entry);
+		hlcache_drop_entry(entry);
 	}
 
 	/* Attempt to clean the llcache */
@@ -766,6 +771,18 @@ nserror hlcache_handle_release(hlcache_handle *handle)
 	free(handle);
 
 	return NSERROR_OK;
+}
+
+void hlcache_release_replaced_document(hlcache_handle *handle)
+{
+	hlcache_entry *entry = handle->entry;
+	hlcache_handle_release(handle);
+	/* Called at handover, outside the old document's event dispatch.
+	 * A cached document shared with another handle must survive. */
+	if (entry && entry->content && !entry->content->locked &&
+	    content_count_users(entry->content) == 0 &&
+	    content__get_status(entry->content) != CONTENT_STATUS_LOADING)
+		hlcache_drop_entry(entry);
 }
 
 /* See hlcache.h for documentation */

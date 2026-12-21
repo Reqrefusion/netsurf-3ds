@@ -28,6 +28,11 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#ifdef __3DS__
+#include <malloc.h>
+#include "utils/log.h"
+extern unsigned int __ctru_heap_size;
+#endif
 #include <ctype.h>
 #include "netsurf/content.h"
 #include "html/html.h"
@@ -71,6 +76,9 @@ struct box_construct_ctx {
 
 	int *bctx;			/**< talloc context */
 	bool synchronous;
+#ifdef __3DS__
+	unsigned elements;
+#endif
 };
 
 /**
@@ -1767,7 +1775,19 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 		convert_children = true;
 
 		assert(ctx->n != NULL);
-
+#ifdef __3DS__
+		if ((ctx->elements++ & 511u) == 0) {
+			unsigned used = mallinfo().uordblks;
+			/* Reserve room for normalisation, callbacks and error UI. */
+			if (used > __ctru_heap_size - 4u * 1024 * 1024) {
+				NSLOG(netsurf, WARNING, "Layout memory limit at element %u", ctx->elements);
+				ctx->cb(ctx->content, false);
+				dom_node_unref(ctx->n);
+				free(ctx);
+				return;
+			}
+		}
+#endif
 		if (box_construct_element(ctx, &convert_children) == false) {
 			ctx->cb(ctx->content, false);
 			dom_node_unref(ctx->n);
@@ -1867,6 +1887,9 @@ dom_to_box_begin(dom_node *n, html_content *c, box_construct_complete_cb cb,
 	ctx->cb = cb;
 	ctx->bctx = c->bctx;
 	ctx->synchronous = false;
+#ifdef __3DS__
+	ctx->elements = 0;
+#endif
 
 	*box_conversion_context = ctx;
 

@@ -426,9 +426,11 @@
     install(eproto, 'querySelectorAll', function (s) {
         return makeCollection(queryAll(this, s));
     });
-    install(doc, 'getElementsByTagName', function (tag) {
-        return makeCollection(eachElement(doc, tag, []));
-    });
+    if (typeof doc.getElementsByTagName !== 'function') {
+        install(doc, 'getElementsByTagName', function (tag) {
+            return makeCollection(eachElement(doc, tag, []));
+        });
+    }
     install(eproto, 'getElementsByTagName', function (tag) {
         return makeCollection(eachElement(this, tag, []));
     });
@@ -660,7 +662,14 @@
     }
 
     function installNamed() {
-        var all = eachElement(doc, '*', []);
+        // Named document access is for specific HTML elements. Let the
+        // native NodeList filter in C instead of wrapping the entire DOM.
+        var all = [];
+        ['form', 'iframe', 'embed', 'object', 'img'].forEach(function (tag) {
+            var nodes = doc.getElementsByTagName(tag);
+            for (var k = 0, count = nodes.length; k < count; k++)
+                all.push(nodes.item(k));
+        });
         for (var i = 0; i < all.length; i++) {
             var el = all[i];
             var names = [];
@@ -691,8 +700,7 @@
         if (doc.addEventListener)
             doc.addEventListener('DOMContentLoaded', function () { setTimeout(installNamed, 0); }, false);
     } catch (e) {}
-    setTimeout(installNamed, 200);
-    setTimeout(installNamed, 1200);
+
 
     /* Touch events are exposed as mouse events with touch-like payloads. */
     function makeTouch(ev) {
@@ -880,9 +888,9 @@
     }
 
     function installFormNames() {
-        var forms = eachElement(doc, []);
-        for (var f = 0; f < forms.length; f++) {
-            var form = forms[f];
+        var forms = doc.getElementsByTagName('form');
+        for (var f = 0, count = forms.length; f < count; f++) {
+            var form = forms.item(f);
             if (!form.nodeName || String(form.nodeName).toLowerCase() !== 'form')
                 continue;
             var kids = eachElement(form, []);
@@ -911,8 +919,10 @@
         }
     }
 
-    setTimeout(installFormNames, 250);
-    setTimeout(installFormNames, 1300);
+    if (doc.addEventListener)
+        doc.addEventListener('DOMContentLoaded', installFormNames, false);
+    if (window.addEventListener)
+        window.addEventListener('load', installFormNames, false);
 
     try {
         var test = doc.createElement('div');

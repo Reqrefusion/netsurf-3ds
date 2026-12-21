@@ -130,6 +130,10 @@ nserror hlcache_handle_retrieve(nsurl *url, uint32_t flags,
  */
 nserror hlcache_handle_release(hlcache_handle *handle);
 
+/** Release a closed document at navigation handover without waiting
+ * for the next cache sweep. Never call from its own content callback. */
+void hlcache_release_replaced_document(hlcache_handle *handle);
+
 /**
  * Abort a high-level cache fetch
  *
