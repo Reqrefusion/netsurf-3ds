@@ -213,12 +213,21 @@ NSOPTION_INTEGER(max_fetchers_per_host, 5)
 NSOPTION_INTEGER(max_cached_fetch_handles, 6)
 
 /** Number of times to retry timed-out fetches before giving up. */
+#ifdef __3DS__
+/* Includes the first attempt. Keep the total connect budget at 30s. */
+NSOPTION_UINT(max_retried_fetches, 2)
+#else
 NSOPTION_UINT(max_retried_fetches, 1)
+#endif
 
 /** Number of seconds to allow for a DNS-resolution+connect() before timing out
  * the cURL socket.
  */
+#ifdef __3DS__
+NSOPTION_UINT(curl_fetch_timeout, 15)
+#else
 NSOPTION_UINT(curl_fetch_timeout, 30)
+#endif
 
 /** Maximum number of redirects before a fetch fails. */
 NSOPTION_UINT(fetch_redirect_limit, 10)

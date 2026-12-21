@@ -21,6 +21,9 @@
  */
 
 #include <assert.h>
+#include <stdlib.h>
+#include <ctype.h>
+#include <strings.h>
 #include <string.h>
 #include <dom/dom.h>
 
@@ -432,4 +435,163 @@ nserror libdom_parse_file(const char *filename, const char *encoding, dom_docume
 
 	*doc = document;
 	return NSERROR_OK;
+}
+
+struct markup_output {
+	char *bytes;
+	size_t used, capacity;
+};
+
+static bool markup_bytes(struct markup_output *out, const char *p, size_t length)
+{
+	if (length > 4 * 1024 * 1024 - out->used) return false;
+	size_t required = out->used + length + 1;
+	if (out->capacity < required) {
+		size_t capacity = out->capacity ? out->capacity : 128;
+		while (capacity < required) capacity *= 2;
+		char *bytes = realloc(out->bytes, capacity);
+		if (!bytes) return false;
+		out->bytes = bytes;
+		out->capacity = capacity;
+	}
+	memcpy(out->bytes + out->used, p, length);
+	out->used += length;
+	out->bytes[out->used] = 0;
+	return true;
+}
+
+static bool markup_literal(struct markup_output *out, const char *s)
+{
+	return markup_bytes(out, s, strlen(s));
+}
+
+static bool markup_value(struct markup_output *out, dom_string *str, bool attr, bool raw)
+{
+	if (!str) return true;
+	const char *data = dom_string_data(str);
+	size_t n = dom_string_byte_length(str), start = 0;
+	if (raw) return markup_bytes(out, data, n);
+	for (size_t i = 0; i < n; i++) {
+		const char *entity = NULL;
+		if (data[i] == '&') entity = "&amp;";
+		else if (data[i] == '<') entity = "&lt;";
+		else if (data[i] == '>') entity = "&gt;";
+		else if (attr && data[i] == '"') entity = "&quot;";
+		if (!entity) continue;
+		if (!markup_bytes(out, data + start, i - start) || !markup_literal(out, entity))
+			return false;
+		start = i + 1;
+	}
+	return markup_bytes(out, data + start, n - start);
+}
+
+/* HTML tokenisation folds names, but SVG's XML reader is case-sensitive. */
+static bool markup_attr_name(struct markup_output *out, dom_string *name, bool svg)
+{
+	static const char *const mixed[] = {
+		"viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform",
+		"spreadMethod", "clipPathUnits", "maskUnits", "maskContentUnits",
+		"patternUnits", "patternTransform", "patternContentUnits", "pathLength"
+	};
+	if (svg) {
+		for (size_t i = 0; i < sizeof(mixed) / sizeof(mixed[0]); ++i)
+			if (dom_string_byte_length(name) == strlen(mixed[i]) &&
+			    !strncasecmp(dom_string_data(name), mixed[i], strlen(mixed[i])))
+				return markup_literal(out, mixed[i]);
+	}
+	return markup_value(out, name, false, true);
+}
+
+static bool markup_attrs(struct markup_output *out, dom_node *node, bool svg)
+{
+	dom_namednodemap *attrs = NULL;
+	uint32_t count = 0;
+	if (dom_node_get_attributes(node, &attrs) != DOM_NO_ERR) return false;
+	if (!attrs) return true;
+	bool ok = dom_namednodemap_get_length(attrs, &count) == DOM_NO_ERR;
+	for (uint32_t i = 0; i < count && ok; i++) {
+		dom_attr *attr = NULL;
+		dom_string *name = NULL, *value = NULL;
+		ok = dom_namednodemap_item(attrs, i, (void *)&attr) == DOM_NO_ERR && attr &&
+			dom_attr_get_name(attr, &name) == DOM_NO_ERR &&
+			dom_attr_get_value(attr, &value) == DOM_NO_ERR &&
+			markup_literal(out, " ") && markup_attr_name(out, name, svg) &&
+			markup_literal(out, "=\"") && markup_value(out, value, true, false) &&
+			markup_literal(out, "\"");
+		dom_string_unref(name);
+		dom_string_unref(value);
+		dom_node_unref(attr);
+	}
+	dom_namednodemap_unref(attrs);
+	return ok;
+}
+
+static bool markup_tree(struct markup_output *out, dom_node *node, bool outer,
+		bool raw, bool svg, unsigned depth)
+{
+	dom_node_type type;
+	if (depth > 128 || dom_node_get_node_type(node, &type) != DOM_NO_ERR) return false;
+	if (type != DOM_ELEMENT_NODE) {
+		if (type != DOM_TEXT_NODE && type != DOM_COMMENT_NODE &&
+		    type != DOM_CDATA_SECTION_NODE) return true;
+		dom_string *value = NULL;
+		bool comment = type == DOM_COMMENT_NODE;
+		bool ok = dom_node_get_node_value(node, &value) == DOM_NO_ERR &&
+				(!comment || markup_literal(out, "<!--")) &&
+				markup_value(out, value, false, raw || comment) &&
+				(!comment || markup_literal(out, "-->"));
+		dom_string_unref(value);
+		return ok;
+	}
+	dom_string *name = NULL;
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || !name) return false;
+	size_t n = dom_string_byte_length(name);
+	char tag[256];
+	if (n >= sizeof(tag)) { dom_string_unref(name); return false; }
+	memcpy(tag, dom_string_data(name), n);
+	tag[n] = 0;
+	dom_string_unref(name);
+	if (!svg || !strpbrk(tag, "abcdefghijklmnopqrstuvwxyz")) {
+		for (size_t i = 0; i < n; i++)
+			if (tag[i] >= 'A' && tag[i] <= 'Z') tag[i] += 'a' - 'A';
+		svg = svg || !strcmp(tag, "svg");
+		if (svg) {
+			if (!strcmp(tag, "lineargradient")) strcpy(tag, "linearGradient");
+			if (!strcmp(tag, "radialgradient")) strcpy(tag, "radialGradient");
+			if (!strcmp(tag, "clippath")) strcpy(tag, "clipPath");
+		}
+	}
+	if (outer && (!markup_literal(out, "<") || !markup_literal(out, tag) ||
+	    !markup_attrs(out, node, svg) || !markup_literal(out, ">"))) return false;
+	static const char *const empty[] = {"area","base","br","col","embed","hr",
+		"img","input","link","meta","param","source","track","wbr",NULL};
+	if (outer && !svg)
+		for (size_t i = 0; empty[i]; i++)
+			if (!strcmp(tag, empty[i])) return true;
+	raw = !svg && (!strcmp(tag,"script") || !strcmp(tag,"style") ||
+			!strcmp(tag,"xmp") || !strcmp(tag,"iframe") ||
+			!strcmp(tag,"noembed") || !strcmp(tag,"noframes"));
+	dom_node *child = NULL;
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR) return false;
+	while (child) {
+		dom_node *next = NULL;
+		bool ok = markup_tree(out, child, true, raw, svg, depth + 1) &&
+				dom_node_get_next_sibling(child, &next) == DOM_NO_ERR;
+		dom_node_unref(child);
+		if (!ok) return false;
+		child = next;
+	}
+	return !outer || (markup_literal(out, "</") && markup_literal(out, tag) &&
+			markup_literal(out, ">"));
+}
+
+char *libdom_markup(dom_node *node, bool outer, size_t *length)
+{
+	struct markup_output out = {0};
+	if (!markup_literal(&out, "") || !markup_tree(&out, node, outer, false, false, 0)) {
+		free(out.bytes);
+		return NULL;
+	}
+	*length = out.used;
+	return out.bytes;
 }

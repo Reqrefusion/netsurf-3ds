@@ -32,6 +32,11 @@
  * \param  y    updated to y coordinate
  */
 void box_coords(struct box *box, int *x, int *y);
+struct plot_effects;
+bool box_effect_matrix(const struct box *box, struct plot_effects *fx,
+		double x, double y, double width, double height, double scale);
+void box_visual_bounds(struct box *box, double *left, double *top,
+		double *width, double *height);
 
 
 /**
@@ -87,6 +92,14 @@ struct box *box_find_by_id(struct box *box, lwc_string *id);
  * \return  true iff the box is rendered
  */
 bool box_visible(struct box *box);
+struct box_transition {
+	uint64_t start;
+	unsigned duration;
+	bool linear;
+	css_color background;
+	css_fixed opacity;
+};
+css_fixed box_paint_opacity(const struct box *box);
 css_color box_background_colour(const struct box *box);
 uint8_t box_visibility(const struct box *box);
 

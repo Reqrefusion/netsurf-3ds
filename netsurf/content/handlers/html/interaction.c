@@ -24,6 +24,7 @@
  * implementation of user interaction with a CONTENT_HTML.
  */
 
+#include <strings.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <string.h>
@@ -1388,7 +1389,13 @@ default_mouse_action(html_content *html,
 				       &idx,
 				       &pixel_offset);
 
-		if (selection_click(html->sel,
+		const struct box *owner = mas->text.box;
+		while (owner && !owner->style)
+			owner = owner->parent;
+		const char *selection = owner ? css_computed_tokens(
+				owner->style, CSS_PROP_USER_SELECT) : NULL;
+		if ((!selection || strcasecmp(selection, "none") != 0) &&
+		    selection_click(html->sel,
 				    html->bw,
 				    mouse,
 				    mas->text.box->byte_offset + idx)) {

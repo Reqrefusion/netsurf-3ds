@@ -49,6 +49,8 @@ css_error css__parse_background_image(css_language *c,
 css_error css__parse_background_position(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
+css_error css__parse_background_dimensions(css_language *, const parserutils_vector *,
+		int32_t *, css_style *);
 css_error css__parse_background_size(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
@@ -472,6 +474,82 @@ css_error css__parse_word_spacing(css_language *c,
 css_error css__parse_writing_mode(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);
+css_error css__parse_transform(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transform_origin(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_box_shadow(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_shadow(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transition(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transition_property(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transition_duration(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transition_delay(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transition_timing_function(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_pointer_events(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_user_select(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_background_clip(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_object_fit(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_object_position(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_single_line_clamp(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_overflow(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_word_break(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_overflow_wrap(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_aspect_ratio(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_filter(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_template_columns(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_template_rows(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_column(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_row(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_auto_flow(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_auto_rows(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_name(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_duration(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_delay(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_timing_function(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_iteration_count(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_direction(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_fill_mode(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_animation_play_state(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_touch_action(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_appearance(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_will_change(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_clip_path(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_fill(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_stroke(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_stroke_width(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_border_top_left_radius(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_border_top_right_radius(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_border_bottom_right_radius(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_border_bottom_left_radius(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_outline_offset(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_scrollbar_width(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_background_origin(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_area(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_backdrop_filter(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_rendering(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_transform_style(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_perspective(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_font_stretch(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_font_feature_settings(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_font_variation_settings(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_zoom(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_wrap(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_color_scheme(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_justify_self(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_contain(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_backface_visibility(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_isolation(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_resize(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_translate(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_rotate(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_scale(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_scroll_behavior(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_underline_offset(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_decoration_color(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_decoration_style(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_text_decoration_thickness(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_grid_template_areas(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_justify_items(css_language *, const parserutils_vector *, int32_t *, css_style *);
+css_error css__parse_mask_image(css_language *, const parserutils_vector *, int32_t *, css_style *);
 css_error css__parse_z_index(css_language *c,
 		const parserutils_vector *vector, int32_t *ctx,
 		css_style *result);

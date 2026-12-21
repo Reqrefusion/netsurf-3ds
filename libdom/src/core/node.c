@@ -2521,8 +2521,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	ntargets_allocated = 0;
 	ntargets = 0;
 
-	/* Add interested event listeners to array */
-	for (; target != NULL; target = target->parent) {
+	/* Only ancestors participate in capture and bubbling. Keep the
+	 * target alive separately while handlers can detach it. */
+	dom_node_ref(et);
+	for (target = target->parent; target != NULL; target = target->parent) {
 		struct listener_entry *le = target->eti.listeners;
 		bool target_has_listener = false;
 
@@ -2587,7 +2589,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		/* If the stopImmediatePropagation or stopPropagation is
 		 * called, we should break */
 		if (evt->stop_now == true || evt->stop == true)
-			goto cleanup;
+			goto default_action;
 	}
 
 	/* Target phase */
@@ -2600,12 +2602,12 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		goto cleanup;
 	}
 	if (evt->stop_now == true || evt->stop == true)
-		goto cleanup;
+		goto default_action;
 
 	/* Bubbling phase */
 	evt->phase = DOM_BUBBLING_PHASE;
 
-	for (targetnr = 0; targetnr < ntargets; ++targetnr) {
+	for (targetnr = 0; evt->bubble && targetnr < ntargets; ++targetnr) {
 		dom_node_internal *node =
 			(dom_node_internal *) targets[targetnr];
 		err = _dom_event_target_dispatch(targets[targetnr],
@@ -2617,9 +2619,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 		/* If the stopImmediatePropagation or stopPropagation is
 		 * called, we should break */
 		if (evt->stop_now == true || evt->stop == true)
-			goto cleanup;
+			goto default_action;
 	}
 
+default_action:
 	if (dei->actions == NULL)
 		goto cleanup;
 
@@ -2658,6 +2661,7 @@ cleanup:
 		}
 	}
 
+	dom_node_unref(et);
 	return ret;
 }
 

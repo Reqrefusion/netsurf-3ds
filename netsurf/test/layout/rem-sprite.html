@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Root units and scaled backgrounds</title>
+<style>
+html { font-size:62.5% }
+body { font-size:1.4rem }
+div { display:inline-block; vertical-align:top; background-repeat:no-repeat }
+.ref { width:40px; height:40px; background-image:url(grid-mask.svg); background-size:contain }
+.test { width:4rem; height:4rem; background-image:linear-gradient(transparent,transparent),url(grid-mask.svg); background-size:100% auto !important }
+</style>
+<div class="ref"></div> <div class="test"></div>
+<p>With a 16px default font both icons should be 40px wide and show three full bars.</p>

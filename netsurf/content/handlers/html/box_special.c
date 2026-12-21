@@ -33,6 +33,9 @@
 #include <dom/dom.h>
 
 #include "utils/nsoption.h"
+#include "utils/libdom.h"
+#include <nsutils/base64.h>
+#include <stdio.h>
 #include "utils/corestrings.h"
 #include "utils/log.h"
 #include "utils/messages.h"
@@ -812,7 +815,10 @@ box_button(dom_node *n,
 	box->flags |= IS_REPLACED;
 	gadget->box = box;
 
-	box->type = BOX_INLINE_BLOCK;
+	/* Keep the formatting context chosen by display, including the
+	 * blockified form of inline-flex inside another flex container. */
+	if (box->type != BOX_FLEX && box->type != BOX_INLINE_FLEX)
+		box->type = BOX_INLINE_BLOCK;
 
 	/* Just render the contents */
 
@@ -2065,6 +2071,80 @@ static bool box_textarea(dom_node *n,
  */
 
 
+/* Inline SVG uses the same image decoder as <img>. Pass only paint
+ * values that cannot terminate the XML attribute. Never create a browsing
+ * context or execute the subtree as a separate HTML document. */
+static bool box_inline_svg(dom_node *node, html_content *content,
+		struct box *box, bool *children)
+{
+	const char prefix[] = "data:image/svg+xml;base64,";
+	size_t length = 0, encoded_length = 0;
+	uint8_t *encoded = NULL;
+	nsurl *url = NULL;
+	if (!nsoption_bool(foreground_images)) return true;
+	char *source = libdom_markup(node, true, &length);
+	if (!source || length < 5 || length > 256 * 1024 || strncmp(source, "<svg", 4)) {
+		free(source);
+		return true;
+	}
+	static const struct {
+		enum css_properties_e property;
+		const char *name;
+	} paint[] = {
+		{ CSS_PROP_FILL, "fill" }, { CSS_PROP_STROKE, "stroke" },
+		{ CSS_PROP_STROKE_WIDTH, "stroke-width" }
+	};
+	char extra[512] = {0};
+	size_t used = 0;
+	for (size_t i = 0; i < sizeof(paint) / sizeof(*paint); i++) {
+		const char *v = css_computed_tokens(box->style, paint[i].property);
+		if (!v || strlen(v) > 96 || strspn(v,
+				"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,%#()- ") != strlen(v))
+			continue;
+		dom_string *name = NULL;
+		bool present = false;
+		if (dom_string_create((const uint8_t *)paint[i].name, strlen(paint[i].name),
+				&name) != DOM_NO_ERR) continue;
+		dom_element_has_attribute(node, name, &present);
+		dom_string_unref(name);
+		if (present) continue;
+		char rgb[16];
+		if (!strcasecmp(v, "currentColor")) {
+			css_color color = 0;
+			css_computed_color(box->style, &color);
+			snprintf(rgb, sizeof(rgb), "#%06x", (unsigned)(color & 0xffffff));
+			v = rgb;
+		}
+		used += snprintf(extra + used, sizeof(extra) - used, " %s=\"%s\"", paint[i].name, v);
+	}
+	if (used) {
+		char *larger = realloc(source, length + used + 1);
+		if (!larger) { free(source); return false; }
+		source = larger;
+		memmove(source + 4 + used, source + 4, length - 4 + 1);
+		memcpy(source + 4, extra, used);
+		length += used;
+	}
+	nsuerror err = nsu_base64_encode_alloc((const uint8_t *)source, length,
+			&encoded, &encoded_length);
+	free(source);
+	if (err != NSUERROR_OK) return false;
+	char *data = malloc(sizeof(prefix) + encoded_length);
+	if (!data) { free(encoded); return false; }
+	memcpy(data, prefix, sizeof(prefix) - 1);
+	memcpy(data + sizeof(prefix) - 1, encoded, encoded_length);
+	data[sizeof(prefix) - 1 + encoded_length] = 0;
+	free(encoded);
+	nserror result = nsurl_create(data, &url);
+	free(data);
+	if (result != NSERROR_OK) return true;
+	box->flags |= IS_REPLACED;
+	*children = false;
+	bool ok = html_fetch_object(content, url, box, image_types, false);
+	nsurl_unref(url);
+	return ok;
+}
+
 /* exported interface documented in html/box_special.h */
 bool
 convert_special_elements(dom_node *node,
@@ -2079,6 +2159,16 @@ convert_special_elements(dom_node *node,
 	exc = dom_html_element_get_tag_type(node, &tag_type);
 	if (exc != DOM_NO_ERR) {
 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	}
+
+	if (tag_type == DOM_HTML_ELEMENT_TYPE__UNKNOWN) {
+		dom_string *name = NULL;
+		if (dom_node_get_node_name(node, &name) == DOM_NO_ERR && name) {
+			bool svg = dom_string_byte_length(name) == 3 &&
+					!strncasecmp(dom_string_data(name), "svg", 3);
+			dom_string_unref(name);
+			if (svg) return box_inline_svg(node, content, box, convert_children);
+		}
 	}
 
 	switch (tag_type) {

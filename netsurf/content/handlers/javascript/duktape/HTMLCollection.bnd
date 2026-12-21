@@ -22,3 +22,37 @@ fini HTMLCollection()
 %{
 	dom_html_collection_unref(priv->coll);
 %}
+
+getter HTMLCollection::length()
+%{
+	uint32_t length = 0;
+	if (dom_html_collection_get_length(priv->coll, &length) != DOM_NO_ERR)
+		return 0;
+	duk_push_uint(ctx, length);
+	return 1;
+%}
+
+method HTMLCollection::item()
+%{
+	dom_node *node = NULL;
+	if (dom_html_collection_item(priv->coll, duk_to_uint(ctx, 0), &node) != DOM_NO_ERR ||
+	    node == NULL || !dukky_push_node(ctx, node))
+		duk_push_null(ctx);
+	dom_node_unref(node);
+	return 1;
+%}
+
+method HTMLCollection::namedItem()
+%{
+	dom_node *node = NULL;
+	dom_string *name = NULL;
+	duk_size_t len;
+	const char *str = duk_to_lstring(ctx, 0, &len);
+	if (len == 0 || dom_string_create((const uint8_t *)str, len, &name) != DOM_NO_ERR ||
+	    dom_html_collection_named_item(priv->coll, name, &node) != DOM_NO_ERR ||
+	    node == NULL || !dukky_push_node(ctx, node))
+		duk_push_null(ctx);
+	dom_string_unref(name);
+	dom_node_unref(node);
+	return 1;
+%}

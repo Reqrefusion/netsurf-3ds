@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clipped select and intrinsic option sizing</title>
+<style>
+.wrapper {width:68px;overflow:hidden;text-align:right;border:1px solid}
+.wrapper select {appearance:none;width:110px;box-sizing:border-box;
+  padding:0 24px 0 8px;border:0;margin:0;font:14px sans-serif;text-align:left}
+</style>
+<div class="wrapper"><select>
+<option selected>English</option>
+<option>Deutsch</option>
+<option>A much longer option for intrinsic sizing</option>
+</select></div>
+<p>Both short labels should start inside the border when selected.</p>
+<select><option>Short</option><option>Longer auto-sized label</option></select>
+<p>The automatic width should still accommodate the longest option.</p>

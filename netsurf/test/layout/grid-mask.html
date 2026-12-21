@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Grid item blockification and calculated SVG mask height</title>
+<style>
+.grid { display:grid; grid-template-columns:repeat(24, 1fr); column-gap:16px; row-gap:8px }
+.grid > div { display:initial }
+.a { grid-column:7/span 12; background:#8cf }
+.b { grid-column:1/span 6; background:#fa9 }
+.c { grid-column:19/span 6; background:#8e8 }
+@media screen and (max-width:599px) {
+  .grid { grid-template-columns:repeat(12, 1fr); column-gap:8px }
+  .a,.b,.c { grid-column:1/span 12 }
+  .a { grid-row:1/span 1 }
+  .b { grid-row:2/span 1 }
+  .c { grid-row:3/span 1 }
+}
+.shape { mask-image:url(grid-mask.svg) }
+.icon { display:inline-block; width:calc(1rem + 4px); height:calc(1rem + 4px); background-color:#54595d }
+</style>
+<div class="grid">
+  <div class="a"><article>ONE</article></div>
+  <div class="b"><article>TWO</article></div>
+  <div class="c"><article>THREE</article></div>
+</div>
+<span class="shape icon"></span> mask <img src="grid-mask.svg" alt=""> svg
+<p>At 320px expect three full rows in order, then three grey bars and three black bars.</p>
+<div><svg width="50" height="30" viewBox="0 0 80 48"><path d="M0 0H80V8H0ZM0 20H80V28H0ZM0 40H80V48H0Z"/></svg>
+<label style="display:inline-flex;width:20px;position:relative"><span class="shape icon"></span><span style="position:absolute;width:1px;height:1px;overflow:hidden">Hidden label</span></label></div>
+<p>Three full black bars, then a 20px grey icon.</p>

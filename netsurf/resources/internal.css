@@ -467,3 +467,21 @@ body#fetcherror div#buttons {
 body#fetcherror div#buttons input#back {
   margin-right: 1em;
 }
+
+/* Keep recovery controls above the toolbar on small touch displays. */
+@media (max-width: 320px) {
+	body#timeout form, body#fetcherror form, body#privacy form,
+	body#authentication form {
+		padding: 0.25em;
+	}
+
+	form p {
+		margin-top: 0.25em;
+		margin-bottom: 0.25em;
+	}
+
+	body#timeout form div + div, body#fetcherror form div + div,
+	body#privacy form div + div, body#authentication form div + div {
+		margin-top: 0.5em;
+	}
+}

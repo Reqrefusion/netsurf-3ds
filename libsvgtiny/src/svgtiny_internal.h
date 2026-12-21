@@ -11,6 +11,7 @@
 #include <stdbool.h>
 
 #include <dom/dom.h>
+#include "svgtiny.h"
 
 #ifndef UNUSED
 #define UNUSED(x) ((void) (x))
@@ -59,6 +60,7 @@ struct svgtiny_parse_state {
 	svgtiny_colour fill;
 	svgtiny_colour stroke;
 	int stroke_width;
+	struct svgtiny_dash dash;
 
 	/* gradients */
 	struct svgtiny_parse_state_gradient fill_grad;
@@ -84,6 +86,7 @@ struct svgtiny_parse_internal_operation {
 		SVGTIOP_COLOR,
 		SVGTIOP_LENGTH,
 		SVGTIOP_INTLENGTH,
+		SVGTIOP_DASH_ARRAY,
 		SVGTIOP_OFFSET,
 	} operation;
 	void *param;

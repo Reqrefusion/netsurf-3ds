@@ -484,9 +484,9 @@ static bool has_var_call(const char *s, size_t len)
 
 static bool needs_compat_rewrite(const char *s, size_t len)
 {
-	for (size_t i = 0; i + 10 <= len; i++) {
+	for (size_t i = 0; i + 4 <= len; i++) {
 		if ((s[i] == 'm' || s[i] == 'M') &&
-		    strncasecmp(s + i, "mask-image", 10) == 0) {
+		    strncasecmp(s + i, "mask", 4) == 0) {
 			return true;
 		}
 		if (i + 15 <= len &&
@@ -499,12 +499,9 @@ static bool needs_compat_rewrite(const char *s, size_t len)
 }
 
 /*
- * CSS compatibility rewrite (separate from var() resolution):
- * NetSurf/libcss does not support mask-image, so icon spans using
- * background-color + mask-image:url(...) render as solid grey boxes.
- * Inside declaration blocks (brace_depth > 0), rewrite mask-image:url(...)
- * to background-image:url(...), drop -webkit-mask-image declarations, and
- * append ;background-color:transparent before closing the rule.
+ * Degrade the mask shorthand to background images for URL-based icons. This
+ * preserves image geometry but does not use the image as an alpha mask.
+ * Only map positioning longhands following a mask in the same rule.
  */
 static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *out)
 {
@@ -560,47 +557,36 @@ static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *ou
 			if (brace_depth > 0) brace_depth--;
 		} else if (brace_depth > 0 && pdepth == 0 &&
 			   (i == 0 || s[i - 1] == '{' || s[i - 1] == ';' || isspace((unsigned char)s[i - 1]))) {
-			if (i + 18 <= len && strncasecmp(s + i, "-webkit-mask-image", 18) == 0) {
-				size_t j = i + 18;
-				while (j < len && isspace((unsigned char)s[j])) j++;
-				if (j < len && s[j] == ':') {
-					int pd = 0;
-					char q = 0;
-					while (j < len) {
-						if (q != 0) {
-							if (s[j] == '\\' && j + 1 < len) { j += 2; continue; }
-							if (s[j] == q) q = 0;
-						} else if (s[j] == '"' || s[j] == '\'') {
-							q = s[j];
-						} else if (s[j] == '(') {
-							pd++;
-						} else if (s[j] == ')' && pd > 0) {
-							pd--;
-						} else if ((s[j] == ';' || s[j] == '}') && pd == 0) {
-							break;
-						}
-						j++;
-					}
-					if (j < len && s[j] == ';') j++;
+			size_t original = i, start = i;
+			if (len - i >= 8 && !strncasecmp(s + i, "-webkit-", 8)) start += 8;
+			if (len - start >= 4 && !strncasecmp(s + start, "mask", 4) &&
+			    brace_depth < 32) {
+				static const struct { const char *name, *replacement; } masks[] = {
+					{ "mask", "background:" },
+					{ "mask-position", "background-position:" },
+					{ "mask-repeat", "background-repeat:" },
+					{ "mask-size", "background-size:" }
+				};
+				for (size_t m = 0; m < sizeof(masks) / sizeof(masks[0]); m++) {
+					size_t n = strlen(masks[m].name);
+					if (len - start < n || strncasecmp(s + start, masks[m].name, n)) continue;
+					size_t j = start + n;
+					while (j < len && isspace((unsigned char)s[j])) j++;
+					if (j == len || s[j] != ':') continue;
+					j++;
+					while (j < len && isspace((unsigned char)s[j])) j++;
+					if (m == 0) {
+						if (len - j < 4 || strncasecmp(s + j, "url(", 4)) break;
+						rule_had_mask[brace_depth] = true;
+					} else if (!rule_had_mask[brace_depth]) break;
+					const char *replacement = masks[m].replacement;
+					if (!buf_append(out, replacement, strlen(replacement))) return false;
 					i = j;
-					continue;
+					break;
 				}
-			} else if (i + 10 <= len && strncasecmp(s + i, "mask-image", 10) == 0) {
-				size_t j = i + 10;
-				while (j < len && isspace((unsigned char)s[j])) j++;
-				if (j < len && s[j] == ':') {
-					size_t k = j + 1;
-					while (k < len && isspace((unsigned char)s[k])) k++;
-					if (k + 4 <= len && strncasecmp(s + k, "url(", 4) == 0) {
-						if (!buf_append(out, "background-image:", 17)) return false;
-						if (brace_depth < 32) {
-							rule_had_mask[brace_depth] = true;
-						}
-						i = j + 1;
-						continue;
-					}
-				}
-			} else if (i + 15 <= len && strncasecmp(s + i, "scrollbar-width", 15) == 0) {
+				if (i != original) continue;
+			}
+			if (i + 15 <= len && strncasecmp(s + i, "scrollbar-width", 15) == 0) {
 				size_t j = i + 15;
 				while (j < len && isspace((unsigned char)s[j])) j++;
 				if (j < len && s[j] == ':') {

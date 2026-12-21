@@ -153,7 +153,17 @@ endef
 build: $(TMP_PREFIX)/build-stamp
 
 $(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcss/select.h \
-		libcss/include/libcss/computed.h libcss/include/libcss/properties.h
+		netsurf/content/handlers/javascript/duktape/dukky.c \
+		$(wildcard netsurf/content/handlers/javascript/duktape/*.js) \
+		$(wildcard netsurf/content/handlers/javascript/duktape/vendor/*.js) \
+		netsurf/content/handlers/html/box_construct.c netsurf/content/handlers/html/layout_flex.c \
+		netsurf/content/handlers/html/layout.c netsurf/content/handlers/html/box_special.c \
+		netsurf/content/handlers/html/layout_internal.h netsurf/content/handlers/html/redraw.c \
+		netsurf/content/handlers/image/svg.c netsurf/content/handlers/css/cssvar.c \
+		libcss/src/parse/properties/properties.gen libcss/src/select/properties/height.c \
+		libcss/include/libcss/computed.h libcss/include/libcss/properties.h libdom/src/core/node.c \
+		libcss/src/parse/properties/modern.c libcss/src/select/properties/modern.c \
+		libsvgtiny/include/svgtiny.h libsvgtiny/src/svgtiny.c libsvgtiny/src/svgtiny_parse.c
 	mkdir -p $(TMP_PREFIX)/include
 	mkdir -p $(TMP_PREFIX)/lib
 	mkdir -p $(TMP_PREFIX)/bin

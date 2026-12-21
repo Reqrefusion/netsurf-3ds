@@ -26,6 +26,12 @@
  */
 
 #include <string.h>
+#include <stdlib.h>
+#include <math.h>
+#include <ctype.h>
+#include "netsurf/content.h"
+#include "html/html.h"
+#include <nsutils/time.h>
 #include <dom/dom.h>
 
 #include "utils/errors.h"
@@ -100,7 +106,9 @@ static const box_type box_map[] = {
 	BOX_INLINE,          /* CSS_DISPLAY_RUN_IN */
 	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_BLOCK */
 	BOX_TABLE,           /* CSS_DISPLAY_TABLE */
-	BOX_TABLE,           /* CSS_DISPLAY_INLINE_TABLE */
+	/* Make the outer box participate in the line. box_normalise_block
+	 * wraps its row groups in the anonymous inner table grid. */
+	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_TABLE */
 	BOX_TABLE_ROW_GROUP, /* CSS_DISPLAY_TABLE_ROW_GROUP */
 	BOX_TABLE_ROW_GROUP, /* CSS_DISPLAY_TABLE_HEADER_GROUP */
 	BOX_TABLE_ROW_GROUP, /* CSS_DISPLAY_TABLE_FOOTER_GROUP */
@@ -279,7 +287,11 @@ box_select_style(html_content *c,
 	ctx.parent_style = parent_style;
 
 	/* Select style for element */
-	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+	/* Selection precedes reflow. Resolve rem against this tree's root,
+	 * not the preceding layout or the default font. */
+	css_unit_ctx units = c->unit_len_ctx;
+	units.root_style = root_style;
+	styles = nscss_get_style(&ctx, n, &c->media, &units,
 			inline_style);
 
 	/* No longer need inline style */
@@ -319,6 +331,318 @@ static void box_update_anonymous_visibility(struct box *box, uint8_t visibility)
 		child->flags |= PAINT_STYLE_OVERRIDE;
 		box_update_anonymous_visibility(child, visibility);
 	}
+}
+
+/* Keep animation-only changes on the paint path. Rebuild for layout
+ * changes, including flex properties that affect siblings. */
+static bool box_style_needs_layout(const css_computed_style *a,
+		const css_computed_style *b)
+{
+	typedef uint8_t (*length_fn)(const css_computed_style *, css_fixed *, css_unit *);
+	static const length_fn lengths[] = {
+		css_computed_width, css_computed_height,
+		css_computed_min_width, css_computed_max_width,
+		css_computed_min_height, css_computed_max_height,
+		css_computed_margin_top, css_computed_margin_right,
+		css_computed_margin_bottom, css_computed_margin_left,
+		css_computed_padding_top, css_computed_padding_right,
+		css_computed_padding_bottom, css_computed_padding_left,
+		css_computed_border_top_width, css_computed_border_right_width,
+		css_computed_border_bottom_width, css_computed_border_left_width,
+		css_computed_row_gap, css_computed_column_gap, css_computed_flex_basis,
+		css_computed_font_size, css_computed_line_height, css_computed_text_indent
+	};
+	css_fixed x = 0, y = 0;
+	int32_t i = 0, j = 0;
+	css_color ca = 0, cb = 0;
+	if (a == b)
+		return false;
+	for (int k = CSS_PROP_TRANSFORM; k < CSS_N_PROPERTIES; k++) {
+		if (css_computed_tokens(a, k) != css_computed_tokens(b, k))
+			return true;
+	}
+	if (css_computed_position(a) != css_computed_position(b) ||
+	    css_computed_box_sizing(a) != css_computed_box_sizing(b) ||
+	    css_computed_flex_direction(a) != css_computed_flex_direction(b) ||
+	    css_computed_flex_wrap(a) != css_computed_flex_wrap(b) ||
+	    css_computed_align_content(a) != css_computed_align_content(b) ||
+	    css_computed_align_items(a) != css_computed_align_items(b) ||
+	    css_computed_align_self(a) != css_computed_align_self(b) ||
+	    css_computed_justify_content(a) != css_computed_justify_content(b) ||
+	    css_computed_font_weight(a) != css_computed_font_weight(b) ||
+	    css_computed_font_style(a) != css_computed_font_style(b) ||
+	    css_computed_text_align(a) != css_computed_text_align(b) ||
+	    css_computed_white_space(a) != css_computed_white_space(b))
+		return true;
+	for (size_t k = 0; k < sizeof(lengths) / sizeof(*lengths); k++) {
+		css_unit u = CSS_UNIT_PX, v = CSS_UNIT_PX;
+		x = y = 0;
+		if (lengths[k](a, &x, &u) != lengths[k](b, &y, &v) || x != y || u != v)
+			return true;
+	}
+	css_computed_color(a, &ca);
+	css_computed_color(b, &cb);
+	if (ca != cb)
+		return true;
+	css_computed_order(a, &i);
+	css_computed_order(b, &j);
+	if (i != j)
+		return true;
+	css_computed_flex_grow(a, &x);
+	css_computed_flex_grow(b, &y);
+	if (x != y)
+		return true;
+	css_computed_flex_shrink(a, &x);
+	css_computed_flex_shrink(b, &y);
+	if (x != y)
+		return true;
+	return false;
+}
+
+/* Animation state lives with its box. Only the document owns a scheduled
+ * callback, so a replacement layout never leaves a callback on a dead box. */
+void html_transition_tick(void *pw)
+{
+	html_content *html = pw;
+	uint64_t now = 0;
+	html->transition_pending = false;
+	if (html->aborted || !html->layout) return;
+	nsu_getmonotonic_ms(&now);
+	if (now < html->transition_until)
+		html->transition_pending = guit->misc->schedule(16, html_transition_tick,
+				html) == NSERROR_OK;
+	content__request_redraw(&html->base, 0, 0, html->base.width, html->base.height);
+}
+
+static unsigned transition_time(const char *value, unsigned index)
+{
+	if (!value) return 0;
+	while (*value && *value != ',') {
+		char *end;
+		double n = strtod(value, &end);
+		if (end != value && isfinite(n) && (*end == 's' ||
+				(end[0] == 'm' && end[1] == 's'))) {
+			if (index == 0) {
+				if (*end == 's') n *= 1000;
+				return n > 0 && n <= 60000 ? (unsigned)n : 0;
+			}
+			index--;
+		}
+		while (*value && *value != ' ' && *value != ',') value++;
+		while (*value == ' ') value++;
+	}
+	return 0;
+}
+
+/* Resolve simple opacity keyframes from this document's sheets only.
+ * No stylesheet or DOM references survive the initial lookup. */
+struct opacity_animation {
+	uint64_t start;
+	unsigned duration, delay, iterations;
+	bool reverse, alternate, forwards, backwards, linear;
+	int count;
+	struct { double position, opacity; } points[16];
+};
+
+static const char *frame_space(const char *s, const char *end)
+{
+	while (s < end && isspace((unsigned char)*s)) s++;
+	return s;
+}
+
+static bool frame_word(const char *words, const char *name, size_t n)
+{
+	while (words && *words && *words != ',') {
+		if (!strncmp(words, name, n) &&
+		    (!words[n] || words[n] == ' ' || words[n] == ',')) return true;
+		while (*words && *words != ' ' && *words != ',') words++;
+		while (*words == ' ') words++;
+	}
+	return false;
+}
+
+static bool read_opacity_frames(const char *src, size_t len, const char *name,
+		struct opacity_animation *a)
+{
+	const char *end = src + len, *s = src;
+	while (s < end && (s = memchr(s, '@', end - s)) != NULL) {
+		s++;
+		if (end - s < 10 || strncasecmp(s, "keyframes", 9)) continue;
+		s = frame_space(s + 9, end);
+		const char *start = s;
+		while (s < end && (isalnum((unsigned char)*s) || *s == '-' || *s == '_')) s++;
+		if (s == start || !frame_word(name, start, s - start)) continue;
+		s = frame_space(s, end);
+		if (s == end || *s != '{') continue;
+		s++;
+		a->count = 0;
+		while (a->count < 16) {
+			s = frame_space(s, end);
+			if (s == end || *s == '}') break;
+			const char *open = memchr(s, '{', end - s);
+			if (!open || open - s > 32) break;
+			const char *close = memchr(open, '}', end - open);
+			if (!close || close - open > 2048) break;
+			double position;
+			if (open - s >= 4 && !strncasecmp(s, "from", 4)) position = 0;
+			else if (open - s >= 2 && !strncasecmp(s, "to", 2)) position = 1;
+			else {
+				char number[33] = {0}, *tail;
+				memcpy(number, s, open - s);
+				position = strtod(number, &tail) / 100;
+				if (*tail != '%' || !(position >= 0 && position <= 1)) break;
+			}
+			s = close + 1;
+			const char *p = open + 1;
+			while (p < close) {
+				p = frame_space(p, close);
+				if (close - p >= 8 && !strncasecmp(p, "opacity", 7)) {
+					p = frame_space(p + 7, close);
+					if (p == close || *p != ':') break;
+					p = frame_space(p + 1, close);
+					char number[32] = {0}, *tail;
+					size_t n = (size_t)(close - p);
+					if (n >= sizeof(number)) n = sizeof(number) - 1;
+					memcpy(number, p, n);
+					double opacity = strtod(number, &tail);
+					if (tail == number || !isfinite(opacity)) break;
+					if (*tail == '%') opacity /= 100;
+					if (a->count && position <= a->points[a->count - 1].position) break;
+					a->points[a->count].position = position;
+					a->points[a->count++].opacity = fmax(0, fmin(1, opacity));
+					break;
+				}
+				p = memchr(p, ';', close - p);
+				if (!p) break;
+				p++;
+			}
+		}
+		if (a->count) return true;
+	}
+	return false;
+}
+
+static void animation_attach(html_content *html, struct box *box)
+{
+	const css_computed_style *style = box->style;
+	const char *sh = css_computed_tokens(style, CSS_PROP_ANIMATION);
+	const char *name = css_computed_tokens(style, CSS_PROP_ANIMATION_NAME);
+	const char *time = css_computed_tokens(style, CSS_PROP_ANIMATION_DURATION);
+	const char *delay = css_computed_tokens(style, CSS_PROP_ANIMATION_DELAY);
+	const char *count = css_computed_tokens(style, CSS_PROP_ANIMATION_ITERATION_COUNT);
+	const char *direction = css_computed_tokens(style, CSS_PROP_ANIMATION_DIRECTION);
+	const char *fill = css_computed_tokens(style, CSS_PROP_ANIMATION_FILL_MODE);
+	const char *timing = css_computed_tokens(style, CSS_PROP_ANIMATION_TIMING_FUNCTION);
+	const char *play = css_computed_tokens(style, CSS_PROP_ANIMATION_PLAY_STATE);
+	struct opacity_animation temp = {0};
+	if (!name) name = sh;
+	temp.duration = transition_time(time ? time : sh, 0);
+	if (!name || !temp.duration || !strcmp(name, "none") ||
+	    frame_word(play ? play : sh, "paused", 6)) return;
+	temp.delay = delay ? transition_time(delay, 0) : transition_time(sh, 1);
+	if (!direction) direction = sh;
+	if (!fill) fill = sh;
+	temp.reverse = direction && strstr(direction, "reverse");
+	temp.alternate = direction && strstr(direction, "alternate");
+	temp.forwards = frame_word(fill, "forwards", 8) || frame_word(fill, "both", 4);
+	temp.backwards = frame_word(fill, "backwards", 9) || frame_word(fill, "both", 4);
+	temp.linear = frame_word(timing ? timing : sh, "linear", 6);
+	temp.iterations = frame_word(count ? count : sh, "infinite", 8) ? 0 : 1;
+	if (count && *count >= '0' && *count <= '9') {
+		long n = strtol(count, NULL, 10);
+		if (n <= 0) return;
+		temp.iterations = min(n, 100000);
+	}
+	for (unsigned i = html->stylesheet_count; i > 0; i--) {
+		struct html_stylesheet *sheet = &html->stylesheets[i - 1];
+		if (sheet->unused || !sheet->sheet) continue;
+		size_t size = 0;
+		const uint8_t *data = content_get_source_data(sheet->sheet, &size);
+		if (!data || !read_opacity_frames((const char *)data, size, name, &temp)) continue;
+		box->animation = talloc(box, struct opacity_animation);
+		if (box->animation) {
+			nsu_getmonotonic_ms(&temp.start);
+			*box->animation = temp;
+		}
+		break;
+	}
+}
+
+css_fixed html_animated_opacity(html_content *html, struct box *box, css_fixed base)
+{
+	if (!box->animation_checked) {
+		box->animation_checked = true;
+		if (css_computed_tokens(box->style, CSS_PROP_ANIMATION) ||
+		    css_computed_tokens(box->style, CSS_PROP_ANIMATION_NAME))
+			animation_attach(html, box);
+	}
+	const struct opacity_animation *a = box->animation;
+	if (!a) return base;
+	uint64_t now = 0;
+	nsu_getmonotonic_ms(&now);
+	bool waiting = now < a->start + a->delay;
+	uint64_t elapsed = waiting ? 0 : now - a->start - a->delay;
+	uint64_t cycle = elapsed / a->duration;
+	bool done = a->iterations && cycle >= a->iterations;
+	if (!done && !html->transition_pending && !html->aborted)
+		html->transition_pending = guit->misc->schedule(16,
+				html_transition_tick, html) == NSERROR_OK;
+	if ((waiting && !a->backwards) || (done && !a->forwards)) return base;
+	if (done) cycle = a->iterations - 1;
+	double t = done ? 1 : (elapsed % a->duration) / (double)a->duration;
+	if (a->reverse != (a->alternate && (cycle & 1))) t = 1 - t;
+	double from = FIXTOFLT(base), to = from, begin = 0, finish = 1;
+	for (int i = 0; i < a->count; i++) {
+		if (a->points[i].position > t) {
+			finish = a->points[i].position;
+			to = a->points[i].opacity;
+			break;
+		}
+		begin = a->points[i].position;
+		from = a->points[i].opacity;
+	}
+	double f = finish > begin ? (t - begin) / (finish - begin) : 0;
+	if (!a->linear) f = f * f * (3 - 2 * f);
+	return (css_fixed)round((from + (to - from) * f) * F_1);
+}
+
+static void transition_begin(html_content *html, struct box *box,
+		const css_computed_style *style, css_color bg, css_fixed alpha)
+{
+	const char *sh = css_computed_tokens(style, CSS_PROP_TRANSITION);
+	const char *prop = css_computed_tokens(style, CSS_PROP_TRANSITION_PROPERTY);
+	const char *time = css_computed_tokens(style, CSS_PROP_TRANSITION_DURATION);
+	const char *delay = css_computed_tokens(style, CSS_PROP_TRANSITION_DELAY);
+	const char *timing = css_computed_tokens(style, CSS_PROP_TRANSITION_TIMING_FUNCTION);
+	unsigned duration = transition_time(time ? time : sh, 0);
+	unsigned wait = delay ? transition_time(delay, 0) : transition_time(sh, 1);
+	css_color old_bg = box_background_colour(box);
+	css_fixed old_alpha = box_paint_opacity(box);
+	if (box->transition) box->transition->duration = 0;
+	if (!duration) return;
+	if (!prop) prop = sh;
+	if (prop && !strstr(prop, "all") && !(prop[0] >= '0' && prop[0] <= '9') && prop[0] != '.') {
+		if (!strstr(prop, "background")) old_bg = bg;
+		if (!strstr(prop, "opacity")) old_alpha = alpha;
+	}
+	if (old_bg == bg && old_alpha == alpha) return;
+	if (!box->transition)
+		box->transition = talloc_zero(box, struct box_transition);
+	struct box_transition *t = box->transition;
+	if (!t) return;
+	uint64_t now = 0;
+	nsu_getmonotonic_ms(&now);
+	t->start = now + wait;
+	t->duration = duration;
+	t->linear = timing ? strstr(timing, "linear") != NULL : sh && strstr(sh, "linear");
+	t->background = old_bg;
+	t->opacity = old_alpha;
+	if (html->transition_until < t->start + duration)
+		html->transition_until = t->start + duration;
+	if (!html->transition_pending)
+		html->transition_pending = guit->misc->schedule(16,
+				html_transition_tick, html) == NSERROR_OK;
+	if (!html->transition_pending) t->duration = 0;
 }
 
 /* A style attribute can change paint without rebuilding the layout tree. */
@@ -362,7 +686,8 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 	style = styles->styles[CSS_PSEUDO_ELEMENT_NONE];
 	if (ns_computed_display(style, props.node_is_root) !=
 	    (box == NULL ? CSS_DISPLAY_NONE :
-	     ns_computed_display(box->style, props.node_is_root))) {
+	     ns_computed_display(box->style, props.node_is_root)) ||
+	    (box != NULL && box_style_needs_layout(box->style, style))) {
 		css_select_results_destroy(styles);
 		html_update_display_change(html, node, true);
 		return;
@@ -372,7 +697,19 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 		css_select_results_destroy(styles);
 		return;
 	}
+	css_fixed target_alpha = F_1;
+	css_computed_opacity(style, &target_alpha);
 	css_computed_background_color(style, &background);
+	css_color last_bg = box_background_colour(box);
+	css_fixed last_alpha = box_paint_opacity(box);
+	bool changed = background != ((box->flags & PAINT_STYLE_OVERRIDE) ?
+			box->paint_background : last_bg) ||
+			target_alpha != (box->has_paint_opacity ? box->paint_opacity : last_alpha);
+	if (changed) {
+		transition_begin(html, box, style, background, target_alpha);
+		box->paint_opacity = target_alpha;
+		box->has_paint_opacity = true;
+	}
 	visibility = css_computed_visibility(style);
 	css_fixed bx = 0, by = 0;
 	css_unit ux = CSS_UNIT_PX, uy = CSS_UNIT_PX;
@@ -399,10 +736,10 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 		int x = box->x, y = box->y;
 		if (css_computed_left(style, &value, &unit) == CSS_LEFT_SET && unit == CSS_UNIT_PX)
 			x = FIXTOINT(css_unit_len2device_px(style, &html->unit_len_ctx, value, unit))
-					+ box->margin[LEFT] + box->border[LEFT].width - cx;
+					+ box->margin[LEFT] + box->border[LEFT].width - cx + box->css_dx;
 		if (css_computed_top(style, &value, &unit) == CSS_TOP_SET && unit == CSS_UNIT_PX)
 			y = FIXTOINT(css_unit_len2device_px(style, &html->unit_len_ctx, value, unit))
-					+ box->margin[TOP] + box->border[TOP].width - cy;
+					+ box->margin[TOP] + box->border[TOP].width - cy + box->css_dy;
 		if (x != box->x || y != box->y) {
 			html__redraw_a_box(html, box);
 			box->x = x;
@@ -412,7 +749,7 @@ void html_box_update_paint_style(html_content *html, dom_node *node,
 	}
 	css_select_results_destroy(styles);
 
-	if (background == box_background_colour(box) &&
+	if (!changed && background == box_background_colour(box) &&
 	    visibility == box_visibility(box) &&
 	    bx == box->paint_bg_x && by == box->paint_bg_y &&
 	    ux == box->paint_bg_x_unit && uy == box->paint_bg_y_unit)
@@ -776,7 +1113,16 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 			case BOX_INLINE_FLEX:
 				box->type = BOX_FLEX;
 				break;
+			case BOX_INLINE:
 			case BOX_INLINE_BLOCK:
+			case BOX_TABLE_CELL:
+			case BOX_TABLE_ROW:
+			case BOX_TABLE_ROW_GROUP:
+				/* Internal table boxes also blockify as direct flex items.
+				 * Otherwise anonymous tables break the item's flex sizing.
+				 * A direct inline child is itself the grid/flex item.
+				 * Wrapping it in an anonymous block loses placement,
+				 * sizing and ordering from the child's computed style. */
 				box->type = BOX_BLOCK;
 				break;
 			default:
@@ -856,9 +1202,11 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 	}
 
 	/* Kick off fetch for any background image */
-	if (css_computed_background_image(box->style, &bgimage_uri) ==
-			CSS_BACKGROUND_IMAGE_IMAGE && bgimage_uri != NULL &&
-			nsoption_bool(background_images) == true) {
+	const char *image_url = css_computed_tokens(box->style, CSS_PROP_MASK_IMAGE);
+	if (!image_url && css_computed_background_image(box->style, &bgimage_uri) ==
+			CSS_BACKGROUND_IMAGE_IMAGE && bgimage_uri)
+		image_url = lwc_string_data(bgimage_uri);
+	if (image_url && nsoption_bool(background_images)) {
 		nsurl *url;
 		nserror error;
 
@@ -866,7 +1214,7 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 		 *       earlier we already had it as a nsurl after we
 		 *       nsurl_joined it.  Can this be improved?
 		 *       For now, just making another nsurl. */
-		error = nsurl_create(lwc_string_data(bgimage_uri), &url);
+		error = nsurl_create(image_url, &url);
 		if (error == NSERROR_OK) {
 			/* Fetch image if we got a valid URL */
 			if (html_fetch_object(ctx->content,

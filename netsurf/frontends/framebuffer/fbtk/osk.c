@@ -378,6 +378,7 @@ static size_t osk_composition_start;
 static fbtk_widget_t *osk_pressed;
 static struct osk_key *osk_repeat_key; /* key held down for auto-repeat */
 static struct osk_key *osk_flash_key; /* key highlighted after release */
+static bool osk_address_selected;
 static int osk_text_scroll; /* horizontal scroll of the text area */
 static int osk_page;
 static int osk_grid_page;
@@ -886,6 +887,8 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 	if (osk_text_scroll < 0)
 		osk_text_scroll = 0;
+	if (osk_address_selected)
+		osk_text_scroll = 0;
 	scroll = osk_text_scroll;
 
 	baseline = box.y0 + osk_scale_y(url ? 19 : 18);
@@ -903,6 +906,13 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		style.foreground = OSK_COL_GUIDE;
 		ctx.plot->text(&ctx, &style, box.x0 + padding, baseline,
 			       guide, strlen(guide));
+	} else if (osk_address_selected) {
+		int width = 0;
+		fb_font_width(&style, text, length, &width);
+		nsfb_bbox_t selected = { box.x0 + padding, baseline - px,
+				box.x0 + padding + width, baseline + 3 };
+		nsfb_plot_rectangle_fill(nsfb, &selected, 0xffa4dc62);
+		ctx.plot->text(&ctx, &style, box.x0 + padding, baseline, text, length);
 	} else if (osk_composing && osk_composition_start < idx) {
 		int prefix_width = 0;
 		int x = box.x0 + padding - scroll;
@@ -924,7 +934,7 @@ osk_text_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	caret.x1 = caret.x0 + (url ? 1 : 2);
 	caret.y0 = baseline - px;
 	caret.y1 = baseline + 3;
-	if (length != 0)
+	if (length != 0 && !osk_address_selected)
 		nsfb_plot_rectangle_fill(nsfb, &caret, url ? 0xff0000ff : OSK_COL_TEXT_INK);
 
 	free(mask);
@@ -1379,7 +1389,7 @@ osk_key_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	struct osk_key *key = fbtk_get_userpw(widget);
 	fbtk_widget_t *input = fbtk_get_root_widget(widget)->u.root.input;
 	const bool text_input = input != NULL && input->type == FB_WIDGET_TYPE_TEXT;
-	const size_t old_caret = text_input ? input->u.text.idx : 0;
+	int old_caret = text_input ? input->u.text.idx : 0;
 	nsfb_event_t event;
 
 	if (key == NULL || cbi->event == NULL || key->kind == OSK_KEY_GRID_COUNT)
@@ -1424,6 +1434,9 @@ osk_key_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (osk_key_disabled(key))
 		return 0;
+#ifdef __3DS__
+	gui_3ds_key_sound(key->kind == OSK_KEY_CANCEL);
+#endif
 
 	osk_cancel_flash();
 	if (osk_pressed != NULL && osk_pressed != widget)
@@ -1432,6 +1445,15 @@ osk_key_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fbtk_request_redraw(widget);
 	if (key->kind != OSK_KEY_MULTITAP)
 		osk_cancel_multitap();
+	if (osk_address_selected && osk_url_input(input) &&
+	    ((key->kind == OSK_KEY_CHAR && key->code != NSFB_KEY_RETURN) ||
+	     key->kind == OSK_KEY_GRID_CHAR || key->kind == OSK_KEY_MULTITAP ||
+	     key->kind == OSK_KEY_TEXT)) {
+		/* Keep the URL intact until a replacement is actually entered. */
+		osk_address_selected = false;
+		old_caret = 0;
+		fbtk_set_text(input, "");
+	}
 
 	switch (key->kind) {
 	case OSK_KEY_CHAR:
@@ -1756,6 +1778,10 @@ osk_paste(fbtk_widget_t *input)
 			text[i] = ' ';
 	}
 	text[length] = '\0';
+	if (length && osk_address_selected && osk_url_input(input)) {
+		osk_address_selected = false;
+		fbtk_set_text(input, "");
+	}
 	fbtk_text_insert(input, text);
 	free(text);
 }
@@ -1812,6 +1838,7 @@ osk_text_caret_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 	osk_composing = false;
 	osk_cancel_multitap();
+	osk_address_selected = false;
 	fbtk_text_move_caret(input, offset);
 	osk_update_text();
 	return 1;
@@ -1903,6 +1930,8 @@ map_osk(void)
 	NSLOG(netsurf, INFO, "mapping on-screen keyboard");
 	osk_pressed = NULL;
 	osk_text_scroll = 0;
+	fbtk_widget_t *input = fbtk_get_root_widget(osk)->u.root.input;
+	osk_address_selected = osk_url_input(input) && input->u.text.len > 0;
 	osk_composing = false;
 	/* Bring the keyboard to the front: in fbtk the first child is drawn
 	 * last (on top), so a negative z-order moves the osk forward. */

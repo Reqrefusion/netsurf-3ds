@@ -6,6 +6,8 @@
  */
 
 #include <stddef.h>
+#include <stdlib.h>
+#include <ctype.h>
 #include <math.h>
 #include <float.h>
 #include <string.h>
@@ -1053,6 +1055,30 @@ dispatch_op(const char *value,
 		*((int *)styleop->value) = parse_len;
 		break;
 
+	case SVGTIOP_DASH_ARRAY: {
+		struct svgtiny_dash *dash = styleop->value;
+		struct svgtiny_dash local = { .offset = dash->offset };
+		char text[512];
+		if (value_len >= sizeof(text)) break;
+		memcpy(text, value, value_len);
+		text[value_len] = 0;
+		char *s = text;
+		if (!strcmp(s, "none")) { dash->count = 0; break; }
+		while (*s) {
+			while (isspace((unsigned char)*s) || *s == ',') s++;
+			if (!*s) break;
+			if (local.count == 16) return svgtiny_OK;
+			char *end;
+			float length = strtof(s, &end);
+			if (end == s || !isfinite(length) || length < 0) return svgtiny_OK;
+			if (!strncmp(end, "px", 2)) end += 2;
+			else if (*end == '%') { length *= state->viewport_width / 100.f; end++; }
+			local.segments[local.count++] = length;
+			s = end;
+		}
+		*dash = local;
+		break;
+	}
 	case SVGTIOP_OFFSET:
 		res = svgtiny_parse_offset(value, value_len, styleop->value);
 		break;

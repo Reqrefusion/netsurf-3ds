@@ -200,6 +200,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
 
 	lwc_string_unref(style->i.list_style_image);
 	lwc_string_unref(style->i.background_image);
+	for (size_t index = 0; index < CSS_N_PROPERTIES - CSS_PROP_BACKGROUND_SIZE; index++)
+		lwc_string_unref(style->i.tokens[index]);
 
 	if (style->calc != NULL)
 		css_calculator_unref(style->calc);
@@ -673,10 +675,70 @@ uint8_t css_computed_box_sizing(const css_computed_style *style)
 	return get_box_sizing(style);
 }
 
+uint8_t css_computed_height_px(
+		const css_computed_style *style,
+		const css_unit_ctx *unit_ctx,
+		int available_px,
+		int *px_out)
+{
+	enum css_height_e type;
+	css_unit unit = CSS_UNIT_PX;
+	css_fixed_or_calc value = {.value = 0};
+
+	type = get_height(style, &value, &unit);
+	switch (type) {
+	case CSS_HEIGHT_INHERIT:
+		break;
+	case CSS_HEIGHT_AUTO:
+		break;
+	case CSS_HEIGHT_SET:
+		switch (unit) {
+		case CSS_UNIT_CALC:
+			if (css_calculator_calculate(
+					style->calc, unit_ctx,
+					available_px, value.calc,
+					style, &unit, &value.value) == CSS_OK) {
+				type = CSS_HEIGHT_SET;
+				*px_out = FIXTOINT(FROUND(css_unit_css2device_px(
+						value.value, unit_ctx->device_dpi)));
+			} else {
+				type = CSS_HEIGHT_AUTO;
+			}
+			break;
+		case CSS_UNIT_PCT:
+			if (available_px < 0) {
+				type = CSS_HEIGHT_AUTO;
+				break;
+			}
+
+			*px_out = FPCT_OF_INT_TOINT(
+					value.value,
+					available_px);
+			break;
+		default:
+			*px_out = FIXTOINT(FROUND(css_unit_len2device_px(
+					style, unit_ctx,
+					value.value, unit)));
+			break;
+		}
+		break;
+	}
+
+	return type;
+}
+
 uint8_t css_computed_height(const css_computed_style *style,
 		css_fixed *length, css_unit *unit)
 {
-	return get_height(style, length, unit);
+	css_fixed_or_calc length_ = {.value = 0};
+	uint8_t ret = get_height(style, &length_, unit);
+	if (ret == CSS_HEIGHT_SET) {
+		if (*unit == CSS_UNIT_CALC) {
+			return CSS_HEIGHT_AUTO;
+		}
+		*length = length_.value;
+	}
+	return ret;
 }
 
 uint8_t css_computed_line_height(const css_computed_style *style,
@@ -879,10 +941,16 @@ uint8_t css_computed_min_width(const css_computed_style *style,
 	return min_width;
 }
 
-uint8_t css_computed_background_size(const css_computed_style *style)
+const char *css_computed_tokens(const css_computed_style *style,
+		enum css_properties_e property)
 {
-	return get_background_size(style);
+	if (!style || property < CSS_PROP_BACKGROUND_SIZE || property >= CSS_N_PROPERTIES)
+		return NULL;
+	lwc_string *str = style->i.tokens[property - CSS_PROP_BACKGROUND_SIZE];
+	return str ? lwc_string_data(str) : NULL;
 }
+
+
 
 uint8_t css_computed_background_repeat(const css_computed_style *style)
 {
@@ -1361,7 +1429,7 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
 		return error;
 
 	/* Fix up height */
-	error = compute_absolute_length(style, &ex_size.data.length,
+	error = compute_absolute_length_calc(style, &ex_size.data.length,
 			get_height, set_height);
 	if (error != CSS_OK)
 		return error;

@@ -292,10 +292,11 @@ static inline css_fixed css_unit__len2px(
 		return css_unit__scale(length, 16, 1);
 
 	case CSS_UNIT_REM:
+		/* Minimum readable glyph size must not inflate rem geometry. */
 		return FMUL(length, css_unit__font_size_px(
 				root_style,
 				font_size_default,
-				font_size_minimum,
+				0,
 				viewport_height,
 				viewport_width));
 

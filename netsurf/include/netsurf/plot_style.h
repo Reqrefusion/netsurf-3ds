@@ -104,6 +104,7 @@ typedef enum {
 	FONTF_OBLIQUE = 2,
 	FONTF_SMALLCAPS = 4,
 	FONTF_WEB_TEXT = 8,
+	FONTF_WEB_PRECISE = 16,
 } plot_font_flags_t;
 
 /**
@@ -122,6 +123,7 @@ typedef struct plot_font_style {
 	plot_font_flags_t flags; /**< Font flags */
 	colour background; /**< Background colour to blend to, if appropriate */
 	colour foreground; /**< Colour of text */
+	unsigned short stretch_percent; /**< CSS web text only, 0 means normal. */
 } plot_font_style_t;
 
 

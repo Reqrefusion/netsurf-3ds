@@ -27,8 +27,8 @@
 extern css_fixed nscss_screen_dpi;
 
 /**
- * Temporary helper wrappers for for libcss computed style getter, while
- * we don't support all values of display.
+ * Grid shares flex item normalization. layout_flex dispatches the
+ * original display value to the track sizing and placement algorithm.
  */
 static inline uint8_t ns_computed_display(
 		const css_computed_style *style, bool root)
@@ -37,10 +37,10 @@ static inline uint8_t ns_computed_display(
 
 	switch (value) {
 	case CSS_DISPLAY_GRID:
-		return CSS_DISPLAY_BLOCK;
+		return CSS_DISPLAY_FLEX;
 
 	case CSS_DISPLAY_INLINE_GRID:
-		return CSS_DISPLAY_INLINE_BLOCK;
+		return CSS_DISPLAY_INLINE_FLEX;
 
 	default:
 		break;
@@ -50,8 +50,8 @@ static inline uint8_t ns_computed_display(
 }
 
 /**
- * Temporary helper wrappers for for libcss computed style getter, while
- * we don't support all values of display.
+ * Grid shares flex item normalization. layout_flex dispatches the
+ * original display value to the track sizing and placement algorithm.
  */
 static inline uint8_t ns_computed_display_static(
 		const css_computed_style *style)
@@ -60,10 +60,10 @@ static inline uint8_t ns_computed_display_static(
 
 	switch (value) {
 	case CSS_DISPLAY_GRID:
-		return CSS_DISPLAY_BLOCK;
+		return CSS_DISPLAY_FLEX;
 
 	case CSS_DISPLAY_INLINE_GRID:
-		return CSS_DISPLAY_INLINE_BLOCK;
+		return CSS_DISPLAY_INLINE_FLEX;
 
 	default:
 		break;

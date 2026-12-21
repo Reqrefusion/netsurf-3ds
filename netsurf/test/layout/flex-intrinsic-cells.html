@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Formatting contexts and nested flex minimum sizes</title>
+<style>
+body {margin:4px; overflow-x:hidden}
+main {margin-top:20px; width:288px}
+nav, nav div, nav a, table, tbody, tr {display:flex}
+nav div {min-width:0}
+nav div:first-child {flex-grow:1}
+nav a {box-sizing:border-box; min-width:44px; border:1px solid; justify-content:center}
+table, tbody {flex-direction:column; width:100%}
+td, th {flex:1 0; padding:4px; background:#def}
+</style>
+<main>
+<nav><div><a>A</a></div><div><a>B</a></div><div><a>C</a></div></nav>
+<table><tbody><tr><th>One</th><td>Two</td></tr><tr><td>Full width</td></tr></tbody></table>
+<p>The navigation starts 24px from the top. Each link is at least 44px wide.
+The right edge of C aligns with the end of both rows.</p>
+</main>

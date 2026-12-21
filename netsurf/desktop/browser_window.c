@@ -27,6 +27,10 @@
 #include "utils/config.h"
 
 #include <stdlib.h>
+#ifdef __3DS__
+#include <malloc.h>
+extern unsigned int __ctru_heap_size;
+#endif
 #include <string.h>
 #include <math.h>
 #include <nsutils/time.h>
@@ -1501,6 +1505,24 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
 
 	case CONTENT_MSG_LOADING:
 		assert(bw->loading_content == c);
+#ifdef __3DS__
+		/* Once a replacement HTML response is confirmed, avoid holding
+		 * two large document trees until the second finishes layout.
+		 * Keep history and navigation parameters until CONTENT_MSG_READY. */
+		if (bw->parent == NULL && !bw->internal_nav &&
+		    bw->current_content && bw->current_content != c &&
+		    content_get_type(c) == CONTENT_HTML &&
+		    content_get_type(bw->current_content) == CONTENT_HTML &&
+		    content_get_status(bw->current_content) == CONTENT_STATUS_DONE &&
+		    (unsigned)mallinfo().uordblks > __ctru_heap_size / 3) {
+			if (bw->window)
+				guit->window->event(bw->window, GW_EVENT_SUSPEND_CONTENT);
+			browser_window_remove_caret(bw, false);
+			content_close(bw->current_content);
+			hlcache_handle_release(bw->current_content);
+			bw->current_content = NULL;
+		}
+#endif
 
 #ifdef WITH_THEME_INSTALL
 		if (content_get_type(c) == CONTENT_THEME) {
@@ -3337,6 +3359,13 @@ browser_window_navigate(struct browser_window *bw,
 	 */
 	is_internal = is_internal_navigate_url(url);
 
+	/* A script can replace a pending document before READY has inserted
+	 * its history entry. Carry that pending insertion to the destination
+	 * so Back still reaches the referring page. */
+	if (flags == BW_NAVIGATE_NONE && bw->loading_content != NULL &&
+	    bw->history_add && !bw->internal_nav && !is_internal)
+		flags |= BW_NAVIGATE_HISTORY;
+
 	if (is_internal &&
 	    !(flags & BW_NAVIGATE_INTERNAL)) {
 		/* Internal navigation detected, but flag not set, only allow
@@ -4143,6 +4172,15 @@ nserror browser_window_reload(struct browser_window *bw, bool all)
 		return NSERROR_INVALID;
 	}
 
+#ifdef __3DS__
+	/* The recovery screen uses the toolbar instead of the retry form. */
+	if (bw->internal_nav && bw->loading_parameters.url != NULL &&
+	    (nsurl_compare(browser_window_access_url(bw), corestring_nsurl_about_query_timeout, NSURL_COMPLETE) ||
+	     nsurl_compare(browser_window_access_url(bw), corestring_nsurl_about_query_fetcherror, NSURL_COMPLETE))) {
+		bw->internal_nav = false;
+		return navigate_internal_real(bw, &bw->loading_parameters);
+	}
+#endif
 	if (all && content_get_type(bw->current_content) == CONTENT_HTML) {
 		struct html_stylesheet *sheets;
 		struct content_html_object *object;

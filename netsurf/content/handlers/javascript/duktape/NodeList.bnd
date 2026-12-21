@@ -47,8 +47,34 @@ method NodeList::item()
 
 	if (err != DOM_NO_ERR) return 0; /* coerced to undefied */
 
-	dukky_push_node(ctx, node);
+	if (!node || !dukky_push_node(ctx, node))
+		duk_push_null(ctx);
 	dom_node_unref(node);
 
 	return 1;
+%}
+
+method NodeList::forEach()
+%{
+	uint32_t length = 0;
+	if (!duk_is_callable(ctx, 0))
+		return duk_error(ctx, DUK_ERR_TYPE_ERROR, "Expected a callback");
+	duk_set_top(ctx, 2);
+	if (dom_nodelist_get_length(priv->nodes, &length) != DOM_NO_ERR)
+		return 0;
+	for (uint32_t i = 0; i < length; i++) {
+		dom_node *node = NULL;
+		if (dom_nodelist_item(priv->nodes, i, &node) != DOM_NO_ERR || !node)
+			continue;
+		duk_dup(ctx, 0);
+		duk_dup(ctx, 1);
+		if (!dukky_push_node(ctx, node))
+			duk_push_null(ctx);
+		dom_node_unref(node);
+		duk_push_uint(ctx, i);
+		duk_push_this(ctx);
+		duk_call_method(ctx, 3);
+		duk_pop(ctx);
+	}
+	return 0;
 %}

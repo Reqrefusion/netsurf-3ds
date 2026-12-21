@@ -227,6 +227,12 @@ uint8_t css_computed_border_left_color(
 uint8_t css_computed_box_sizing(
 		const css_computed_style *style);
 
+uint8_t css_computed_height_px(
+		const css_computed_style *style,
+		const css_unit_ctx *unit_ctx,
+		int available_px,
+		int *px_out);
+
 uint8_t css_computed_height(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
@@ -323,6 +329,10 @@ uint8_t css_computed_min_height(
 uint8_t css_computed_min_width(
 		const css_computed_style *style,
 		css_fixed *length, css_unit *unit);
+
+/* Borrowed serialized tokens. NULL denotes the initial value. */
+const char *css_computed_tokens(const css_computed_style *style,
+		enum css_properties_e property);
 
 uint8_t css_computed_background_size(const css_computed_style *style);
 

@@ -25,6 +25,7 @@
  */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <nsutils/time.h>
 
 #include "netsurf/inttypes.h"
@@ -62,6 +63,7 @@ struct jsheap {
 	bool pending_destroy; /**< Whether this heap is pending destruction */
 	unsigned int live_threads; /**< number of live threads */
 	uint64_t exec_start_time;
+	size_t requested, allocations;
 };
 
 /**
@@ -72,8 +74,30 @@ struct jsthread {
 	unsigned int in_use; /**< The number of times this thread is in use */
 	jsheap *heap; /**< The heap this thread belongs to */
 	duk_context *ctx; /**< The duktape thread context */
+	jsthread *event_next;
+	uintptr_t event_id;
 	duk_uarridx_t thread_idx; /**< The thread number */
 };
+
+/* DOM listeners can outlive a failed bootstrap or a navigated document.
+ * Give them an opaque generation instead of a reusable heap address. */
+static jsthread *event_threads;
+static uintptr_t event_sequence;
+
+static void *event_cookie(duk_context *ctx)
+{
+	for (jsthread *t = event_threads; t; t = t->event_next)
+		if (t->ctx == ctx) return (void *)t->event_id;
+	return NULL;
+}
+
+static void detach_events(jsthread *thread)
+{
+	jsthread **link = &event_threads;
+	while (*link && *link != thread) link = &(*link)->event_next;
+	if (*link) *link = thread->event_next;
+	thread->event_next = NULL;
+}
 
 static duk_ret_t dukky_populate_object(duk_context *ctx, void *udata)
 {
@@ -545,32 +569,67 @@ dukky_inject_not_ctr(duk_context *ctx, int idx, const char *name)
  * block, as do debugging tools such as Electric Fence by Bruce Perens.
  */
 
+/* Per-heap accounting. Preserve alignment and retain the original
+ * allocation and its counters on failure. */
+union dukky_header {
+	size_t bytes;
+	long double alignment;
+	void *pointer;
+};
+
 static void *dukky_alloc_function(void *udata, duk_size_t size)
 {
-	if (size == 0)
-		return NULL;
+	jsheap *heap = udata;
+	if (!size || size > SIZE_MAX - sizeof(union dukky_header)) return NULL;
+	union dukky_header *p = malloc(sizeof(*p) + size);
+	if (!p) return NULL;
+	p->bytes = size;
+	heap->requested += size;
+	heap->allocations++;
+	return p + 1;
+}
 
-	return malloc(size);
+static void dukky_free_function(void *udata, void *ptr)
+{
+	if (!ptr) return;
+	jsheap *heap = udata;
+	union dukky_header *p = (union dukky_header *)ptr - 1;
+	heap->requested -= p->bytes;
+	heap->allocations--;
+	free(p);
 }
 
 static void *dukky_realloc_function(void *udata, void *ptr, duk_size_t size)
 {
-	if (ptr == NULL && size == 0)
-		return NULL;
-
-	if (size == 0) {
-		free(ptr);
+	if (!ptr) return dukky_alloc_function(udata, size);
+	if (!size) {
+		dukky_free_function(udata, ptr);
 		return NULL;
 	}
-
-	return realloc(ptr, size);
+	if (size > SIZE_MAX - sizeof(union dukky_header)) return NULL;
+	jsheap *heap = udata;
+	union dukky_header *old = (union dukky_header *)ptr - 1;
+	size_t before = old->bytes;
+	union dukky_header *p = realloc(old, sizeof(*p) + size);
+	if (!p) return NULL;
+	p->bytes = size;
+	heap->requested = heap->requested - before + size;
+	return p + 1;
 }
 
-
-static void dukky_free_function(void *udata, void *ptr)
+duk_ret_t dukky_heap_usage(duk_context *ctx)
 {
-	if (ptr != NULL)
-		free(ptr);
+	duk_memory_functions funcs;
+	duk_get_memory_functions(ctx, &funcs);
+	jsheap *heap = funcs.udata;
+	size_t bytes = heap->requested;
+	size_t total = bytes + heap->allocations * sizeof(union dukky_header);
+	duk_push_bare_object(ctx);
+	duk_push_number(ctx, (double)bytes);
+	duk_put_prop_string(ctx, -2, "usedJSHeapSize");
+	duk_push_number(ctx, (double)total);
+	duk_put_prop_string(ctx, -2, "totalJSHeapSize");
+	return 1;
 }
 
 /* exported interface documented in js.h */
@@ -669,6 +728,9 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	ret->heap = heap;
 	ret->ctx = duk_require_context(heap->ctx, -1);
 	ret->thread_idx = heap->next_thread++;
+	do { ret->event_id = ++event_sequence; } while (!ret->event_id);
+	ret->event_next = event_threads;
+	event_threads = ret;
 	duk_put_prop_index(heap->ctx, -2, ret->thread_idx);
 	heap->live_threads++;
 	duk_pop(heap->ctx); /* ... */
@@ -708,6 +770,7 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	}
 	/* ..., (generics.js) */
 	if (dukky_pcall(CTX, 0, true) != 0) {
+		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_stacktrace(CTX, -1));
 		NSLOG(dukky, CRITICAL, "Unable to run polyfill.js, thread aborted");
 		js_destroythread(ret);
 		return NSERROR_INIT_FAILED;
@@ -760,6 +823,7 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 /* exported interface documented in js.h */
 nserror js_closethread(jsthread *thread)
 {
+	detach_events(thread);
 	/* We can always close down a thread, it might just confuse
 	 * the code running, though we don't mind since we're in the
 	 * process of destruction at this point
@@ -814,6 +878,7 @@ static void dukky_destroythread(jsthread *thread)
 /* exported interface documented in js.h */
 void js_destroythread(jsthread *thread)
 {
+	detach_events(thread);
 	thread->pending_destroy = true;
 	if (thread->in_use == 0) {
 		dukky_destroythread(thread);
@@ -1083,7 +1148,7 @@ static void dukky_push_handler_code_(duk_context *ctx, dom_string *name,
 	}
 
 	dom_string_unref(onname);
-	duk_push_lstring(ctx, dom_string_data(val), dom_string_length(val));
+	duk_push_lstring(ctx, dom_string_data(val), dom_string_byte_length(val));
 	dom_string_unref(val);
 }
 
@@ -1096,7 +1161,7 @@ bool dukky_get_current_value_of_event_handler(duk_context *ctx,
 	 */
 	duk_get_prop_string(ctx, -1, HANDLER_MAGIC);
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	duk_get_prop(ctx, -2);
 	/* ... node handlers handler? */
@@ -1147,7 +1212,7 @@ static void dukky_call_event_listeners(duk_context *ctx, dom_event *evt,
 	duk_idx_t receiver = duk_get_top_index(ctx);
 	duk_uarridx_t index, count = 0;
 
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	duk_dup(ctx, receiver);
 	if (dukky_event_target_push_listeners(ctx, true)) {
 		duk_pop(ctx);
@@ -1197,11 +1262,12 @@ static void dukky_call_event_listeners(duk_context *ctx, dom_event *evt,
 		}
 		duk_get_prop_index(ctx, -1, 0);
 		duk_dup(ctx, receiver);
-		dukky_push_event(ctx, evt);
+		if (evt) dukky_push_event(ctx, evt);
+		else duk_dup(ctx, 0); /* self-posted MessageEvent */
 		dukky_reset_start_time(ctx);
 		if (duk_pcall_method(ctx, 1) != DUK_EXEC_SUCCESS) {
 			dukky_dump_error(ctx);
-		} else if (duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1)) {
+		} else if (evt && duk_is_boolean(ctx, -1) && !duk_get_boolean(ctx, -1)) {
 			dom_event_prevent_default(evt);
 		}
 		duk_pop_2(ctx);
@@ -1209,7 +1275,36 @@ static void dukky_call_event_listeners(duk_context *ctx, dom_event *evt,
 	duk_set_top(ctx, receiver + 1);
 }
 
-static void dukky_generic_event_handler(dom_event *evt, void *pw)
+duk_ret_t dukky_deliver_message(duk_context *ctx)
+{
+	if (!duk_is_object(ctx, 0)) return 0;
+	duk_push_global_object(ctx);
+	dukky_call_event_listeners(ctx, NULL, corestring_dom_message, true);
+	dukky_call_event_listeners(ctx, NULL, corestring_dom_message, false);
+	if (duk_get_prop_string(ctx, -1, "onmessage") && duk_is_callable(ctx, -1)) {
+		duk_dup(ctx, -2);
+		duk_dup(ctx, 0);
+		duk_pcall_method(ctx, 1);
+	}
+	return 0;
+}
+
+static void dukky_dispatch_live(dom_event *evt, void *cookie,
+		void (*handler)(dom_event *, void *))
+{
+	for (jsthread *t = event_threads; t; t = t->event_next) {
+		if (t->event_id != (uintptr_t)cookie) continue;
+		dukky_enter_thread(t);
+		duk_idx_t base = duk_get_top(t->ctx);
+		if (duk_check_stack(t->ctx, 48))
+			handler(evt, t->ctx);
+		duk_set_top(t->ctx, base);
+		dukky_leave_thread(t);
+		return;
+	}
+}
+
+static void dukky_generic_event_handler_impl(dom_event *evt, void *pw)
 {
 	duk_context *ctx = (duk_context *)pw;
 	dom_string *name;
@@ -1240,11 +1335,11 @@ static void dukky_generic_event_handler(dom_event *evt, void *pw)
 		return;
 	}
 
-	/* If we're capturing right now, we skip the 'event handler'
-	 * and go straight to the extras
-	 */
-	if (phase == DOM_CAPTURING_PHASE)
-		goto handle_extras;
+	/* The target receives capture listeners before its ordinary handlers. */
+	if (phase == DOM_AT_TARGET && dukky_push_node(ctx, (dom_node *)targ)) {
+		dukky_call_event_listeners(ctx, evt, name, true);
+		duk_pop(ctx);
+	}
 
 	/* ... */
 	if (dukky_push_node(ctx, (dom_node *)targ) == false) {
@@ -1307,7 +1402,12 @@ handle_extras:
 	dom_string_unref(name);
 }
 
-static void dukky_window_event_handler(dom_event *evt, void *pw)
+static void dukky_generic_event_handler(dom_event *evt, void *pw)
+{
+	dukky_dispatch_live(evt, pw, dukky_generic_event_handler_impl);
+}
+
+static void dukky_window_event_handler_impl(dom_event *evt, void *pw)
 {
 	duk_context *ctx = pw;
 	dom_string *name;
@@ -1324,6 +1424,11 @@ static void dukky_window_event_handler(dom_event *evt, void *pw)
 	dom_string_unref(name);
 }
 
+static void dukky_window_event_handler(dom_event *evt, void *pw)
+{
+	dukky_dispatch_live(evt, pw, dukky_window_event_handler_impl);
+}
+
 void dukky_register_window_event(duk_context *ctx, dom_string *name)
 {
 	dom_event_listener *listener;
@@ -1337,7 +1442,7 @@ void dukky_register_window_event(duk_context *ctx, dom_string *name)
 	document = duk_get_pointer(ctx, -1);
 	duk_pop(ctx);
 	if (document == NULL ||
-	    dom_event_listener_create(dukky_window_event_handler, ctx, &listener) != DOM_NO_ERR) {
+	    dom_event_listener_create(dukky_window_event_handler, event_cookie(ctx), &listener) != DOM_NO_ERR) {
 		return;
 	}
 
@@ -1347,6 +1452,33 @@ void dukky_register_window_event(duk_context *ctx, dom_string *name)
 	dom_event_target_add_event_listener(document, name, listener, true);
 	dom_event_target_add_event_listener(document, name, listener, false);
 	dom_event_listener_unref(listener);
+}
+
+/* libdom invokes both registrations at the target. The ordinary
+ * registration handles that phase exactly once for both JS lists. */
+static void dukky_capture_event_handler_impl(dom_event *evt, void *pw)
+{
+	duk_context *ctx = pw;
+	dom_event_target *target = NULL;
+	dom_event_flow_phase phase;
+	dom_string *name = NULL;
+	if (dom_event_get_event_phase(evt, &phase) != DOM_NO_ERR ||
+	    phase != DOM_CAPTURING_PHASE ||
+	    dom_event_get_type(evt, &name) != DOM_NO_ERR)
+		return;
+	if (dom_event_get_current_target(evt, &target) == DOM_NO_ERR && target) {
+		if (dukky_push_node(ctx, (dom_node *)target)) {
+			dukky_call_event_listeners(ctx, evt, name, true);
+			duk_pop(ctx);
+		}
+		dom_node_unref(target);
+	}
+	dom_string_unref(name);
+}
+
+static void dukky_capture_event_handler(dom_event *evt, void *pw)
+{
+	dukky_dispatch_live(evt, pw, dukky_capture_event_handler_impl);
 }
 
 void dukky_register_event_listener_for(duk_context *ctx,
@@ -1369,7 +1501,7 @@ void dukky_register_event_listener_for(duk_context *ctx,
 	/* ... node */
 	duk_get_prop_string(ctx, -1, HANDLER_LISTENER_MAGIC);
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	if (duk_has_prop(ctx, -2)) {
 		/* ... node handlers */
@@ -1378,7 +1510,7 @@ void dukky_register_event_listener_for(duk_context *ctx,
 		return;
 	}
 	/* ... node handlers */
-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
 	/* ... node handlers name */
 	duk_push_boolean(ctx, true);
 	/* ... node handlers name true */
@@ -1393,12 +1525,20 @@ void dukky_register_event_listener_for(duk_context *ctx,
 		return;
 	}
 
-	/* Otherwise add an event listener to the element */
-	exc = dom_event_listener_create(dukky_generic_event_handler, ctx,
+	/* One registration per event name in JS, independent of which phase
+	 * the first addEventListener call requested. */
+	(void)capture;
+	if (dom_event_listener_create(dukky_capture_event_handler, event_cookie(ctx),
+			&listen) == DOM_NO_ERR) {
+		dom_event_target_add_event_listener(ele, name, listen, true);
+		dom_event_listener_unref(listen);
+	}
+	listen = NULL;
+	exc = dom_event_listener_create(dukky_generic_event_handler, event_cookie(ctx),
 					&listen);
 	if (exc != DOM_NO_ERR) return;
 	exc = dom_event_target_add_event_listener(
-		ele, name, listen, capture);
+		ele, name, listen, false);
 	if (exc != DOM_NO_ERR) {
 		NSLOG(dukky, DEBUG,
 		      "Unable to register listener for %p.%*s", ele,

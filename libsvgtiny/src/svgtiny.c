@@ -230,6 +230,12 @@ svgtiny_parse_paint_attributes(dom_element *node,
 			&state->viewport_width,
 			&state->stroke_width
 		},{
+			state->interned_stroke_dasharray,
+			SVGTIOP_DASH_ARRAY, NULL, &state->dash
+		},{
+			state->interned_stroke_dashoffset,
+			SVGTIOP_LENGTH, &state->viewport_width, &state->dash.offset
+		},{
 			NULL, SVGTIOP_NONE, NULL, NULL
 		},
 	};
@@ -968,7 +974,7 @@ svgtiny_parse_use(dom_element *use, struct svgtiny_parse_state state)
  * Parse a <svg> or <g> element node.
  */
 static svgtiny_code
-svgtiny_parse_svg(dom_element *svg, struct svgtiny_parse_state state)
+svgtiny_parse_svg(dom_element *svg, struct svgtiny_parse_state state, bool nested)
 {
 	float x, y, width, height;
 	dom_string *view_box;
@@ -988,16 +994,32 @@ svgtiny_parse_svg(dom_element *svg, struct svgtiny_parse_state state)
 		return svgtiny_LIBDOM_ERROR;
 	}
 
+	svgtiny_parse_transform_attributes(svg, &state);
+	/* A nested SVG creates a viewport in the parent's user space.
+	 * Keep the accumulated transform when mapping its viewBox. */
+	if (nested) {
+		state.ctm.e += x * state.ctm.a + y * state.ctm.c;
+		state.ctm.f += x * state.ctm.b + y * state.ctm.d;
+		state.viewport_width = width;
+		state.viewport_height = height;
+	}
 	if (view_box) {
-		svgtiny_parse_viewbox(dom_string_data(view_box),
-				      dom_string_byte_length(view_box),
-				      state.viewport_width,
-				      state.viewport_height,
-				      &state.ctm);
+		struct svgtiny_transformation_matrix m = {0};
+		if (svgtiny_parse_viewbox(dom_string_data(view_box),
+				dom_string_byte_length(view_box), state.viewport_width,
+				state.viewport_height, &m) == svgtiny_OK &&
+		    isfinite(m.a) && isfinite(m.d) && m.a > 0 && m.d > 0) {
+			state.ctm.e += m.e * state.ctm.a + m.f * state.ctm.c;
+			state.ctm.f += m.e * state.ctm.b + m.f * state.ctm.d;
+			state.ctm.a *= m.a;
+			state.ctm.b *= m.a;
+			state.ctm.c *= m.d;
+			state.ctm.d *= m.d;
+			state.viewport_width /= m.a;
+			state.viewport_height /= m.d;
+		}
 		dom_string_unref(view_box);
 	}
-
-	svgtiny_parse_transform_attributes(svg, &state);
 
 	exc = dom_node_get_first_child(svg, (dom_node **) (void *) &child);
 	if (exc != DOM_NO_ERR) {
@@ -1050,11 +1072,11 @@ parse_element(dom_element *element, struct svgtiny_parse_state *state)
 	}
 
 	if (dom_string_caseless_isequal(state->interned_svg, nodename)) {
-		code = svgtiny_parse_svg(element, *state);
+		code = svgtiny_parse_svg(element, *state, true);
 	} else if (dom_string_caseless_isequal(state->interned_g, nodename)) {
-		code = svgtiny_parse_svg(element, *state);
+		code = svgtiny_parse_svg(element, *state, false);
 	} else if (dom_string_caseless_isequal(state->interned_a, nodename)) {
-		code = svgtiny_parse_svg(element, *state);
+		code = svgtiny_parse_svg(element, *state, false);
 	} else if (dom_string_caseless_isequal(state->interned_path, nodename)) {
 		code = svgtiny_parse_path(element, *state);
 	} else if (dom_string_caseless_isequal(state->interned_rect, nodename)) {
@@ -1108,6 +1130,35 @@ initialise_parse_state(struct svgtiny_parse_state *state,
 	state->viewport_width = viewport_width;
 	state->viewport_height = viewport_height;
 	svgtiny_parse_position_attributes(svg, *state, &x, &y, &width, &height);
+	/* Do not turn the containing viewport into intrinsic dimensions on
+	 * reformat. A missing root length is derived from the viewBox ratio.
+	 * Explicit zero and percentage lengths retain their own semantics. */
+	dom_string *vb = NULL;
+	bool has_width = false, has_height = false;
+	if (dom_element_has_attribute(svg, state->interned_width, &has_width) == DOM_NO_ERR &&
+	    dom_element_has_attribute(svg, state->interned_height, &has_height) == DOM_NO_ERR &&
+	    (!has_width || !has_height) &&
+	    dom_element_get_attribute(svg, state->interned_viewBox, &vb) == DOM_NO_ERR && vb) {
+		memset(&state->ctm, 0, sizeof(state->ctm));
+		if (svgtiny_parse_viewbox(dom_string_data(vb), dom_string_byte_length(vb),
+				1, 1, &state->ctm) == svgtiny_OK &&
+		    state->ctm.a > 0 && state->ctm.d > 0) {
+			float w = width, h = height;
+			if (!has_width && !has_height) {
+				w = 1 / state->ctm.a;
+				h = 1 / state->ctm.d;
+			} else if (!has_width) {
+				w = h * state->ctm.d / state->ctm.a;
+			} else {
+				h = w * state->ctm.a / state->ctm.d;
+			}
+			if (w >= 1 && h >= 1 && w <= 65535 && h <= 65535) {
+				width = w;
+				height = h;
+			}
+		}
+		dom_string_unref(vb);
+	}
 	diagram->width = width;
 	diagram->height = height;
 
@@ -1125,6 +1176,7 @@ initialise_parse_state(struct svgtiny_parse_state *state,
 	state->fill = 0x000000;
 	state->stroke = svgtiny_TRANSPARENT;
 	state->stroke_width = 1;
+	memset(&state->dash, 0, sizeof(state->dash));
 	return svgtiny_OK;
 }
 
@@ -1241,6 +1293,11 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
 		shape->text = 0;
 		shape->fill = state->fill;
 		shape->stroke = state->stroke;
+		shape->dash = state->dash;
+		float factor = hypotf(state->ctm.a, state->ctm.b);
+		shape->dash.offset *= factor;
+		for (unsigned i = 0; i < shape->dash.count; i++)
+			shape->dash.segments[i] *= factor;
 		shape->stroke_width = lroundf((float) state->stroke_width *
 					      (state->ctm.a + state->ctm.d) / 2.0);
 		if (0 < state->stroke_width && shape->stroke_width == 0)
@@ -1336,7 +1393,7 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
 						      viewport_width,
 						      viewport_height);
 			if (code == svgtiny_OK) {
-				code = svgtiny_parse_svg(svg, state);
+				code = svgtiny_parse_svg(svg, state, false);
 			}
 
 			finalise_parse_state(&state);

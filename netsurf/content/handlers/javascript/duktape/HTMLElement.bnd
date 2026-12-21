@@ -34,7 +34,7 @@ dukky_html_element_get_attr(duk_context *ctx, dom_node *element, const char *nam
 		duk_push_string(ctx, "");
 	} else {
 		duk_push_lstring(ctx, dom_string_data(value),
-				 dom_string_length(value));
+				 dom_string_byte_length(value));
 		dom_string_unref(value);
 	}
 	return 1;

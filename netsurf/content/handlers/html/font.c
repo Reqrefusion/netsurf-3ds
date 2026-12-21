@@ -22,6 +22,9 @@
  * HTML internal font handling implementation.
  */
 
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include "utils/nsoption.h"
 #include "netsurf/plot_style.h"
 #include "css/utils.h"
@@ -155,11 +158,40 @@ void font_plot_style_from_css(
 	if (fstyle->size < (nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10)
 		fstyle->size = (nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10;
 
+	fstyle->stretch_percent = 100;
 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
 	fstyle->flags = plot_font_flags(css_computed_font_style(css),
 			css_computed_font_variant(css));
 #ifdef __3DS__
 	fstyle->flags |= FONTF_WEB_TEXT;
+	const char *render = css_computed_tokens(css, CSS_PROP_TEXT_RENDERING);
+	if (render && !strcasecmp(render, "geometricPrecision"))
+		fstyle->flags |= FONTF_WEB_PRECISE;
+	const char *stretch = css_computed_tokens(css, CSS_PROP_FONT_STRETCH);
+	const char *variation = css_computed_tokens(css, CSS_PROP_FONT_VARIATION_SETTINGS);
+	double percent = 100;
+	if (stretch) {
+		static const struct { const char *name; int pct; } widths[] = {
+			{"ultra-condensed", 50}, {"extra-condensed", 63}, {"condensed", 75},
+			{"semi-condensed", 88}, {"semi-expanded", 113}, {"expanded", 125},
+			{"extra-expanded", 150}, {"ultra-expanded", 200}
+		};
+		char *end;
+		double pct = strtod(stretch, &end);
+		if (*end == '%' && end != stretch) percent = pct;
+		for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); i++)
+			if (!strcasecmp(stretch, widths[i].name)) percent = widths[i].pct;
+	}
+	if (variation) {
+		const char *weight = strstr(variation, "\"wght\"");
+		const char *width = strstr(variation, "\"wdth\"");
+		if (weight) {
+			double v = strtod(weight + 6, NULL);
+			if (v >= 1 && v <= 1000) fstyle->weight = (int)v;
+		}
+		if (width) percent = strtod(width + 6, NULL);
+	}
+	fstyle->stretch_percent = percent >= 10 && percent <= 400 ? (unsigned short)(percent + .5) : 100;
 #endif
 
 	css_computed_color(css, &col);

@@ -72,13 +72,27 @@
  * 8192 : Cache hit/miss/speculative miss/fail 648/104/ 40/0 (81%/13%/ 5%/ 0%)
  * ALL  : Cache hit/miss/speculative miss/fail 775/  0/161/0 (82%/ 0%/17%/ 0%)
 */
+#ifdef __3DS__
+/* Only decode cacheable images when the viewport requests them. */
+#define SPECULATE_SMALL 0
+#else
 #define SPECULATE_SMALL 4096
+#endif
 
 /** the time between image cache clean runs in ms. */
+#ifdef __3DS__
+#define IMAGE_CACHE_CLEAN_TIME 2000
+#else
 #define IMAGE_CACHE_CLEAN_TIME (10 * 1000)
+#endif
 
 /** default time between content cache cleans. */
+#ifdef __3DS__
+/* Release unused document trees promptly between navigations. */
+#define HL_CACHE_CLEAN_TIME 2000
+#else
 #define HL_CACHE_CLEAN_TIME (2 * IMAGE_CACHE_CLEAN_TIME)
+#endif
 
 /** ensure there is a minimal amount of memory for source objetcs and
  * decoded bitmaps.

@@ -536,7 +536,16 @@ static inline void layout_find_dimensions(
 						value, unit));
 			}
 		} else {
-			*height = AUTO;
+			int reference = -1;
+			if (box->parent && box->parent->height != AUTO &&
+			    box->parent->height >= 0 && box->parent->type != BOX_INLINE_CONTAINER)
+				reference = box->parent->height;
+			else if (!box->parent || !box->parent->parent)
+				reference = viewport_height;
+			if (css_computed_height_px(style, unit_len_ctx, reference, height) != CSS_HEIGHT_SET)
+				*height = AUTO;
+			else if (*height < 0)
+				*height = 0;
 		}
 
 		if (*height != AUTO) {
@@ -614,6 +623,8 @@ static inline void layout_find_dimensions(
 				*max_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
 						value, unit));
+				layout_handle_box_sizing(unit_len_ctx, box,
+						available_width, false, max_height);
 			}
 		} else {
 			/* Inadmissible */
@@ -636,6 +647,8 @@ static inline void layout_find_dimensions(
 				*min_height = FIXTOINT(css_unit_len2device_px(
 						style, unit_len_ctx,
 						value, unit));
+				layout_handle_box_sizing(unit_len_ctx, box,
+						available_width, false, min_height);
 			}
 		} else {
 			/* Inadmissible */

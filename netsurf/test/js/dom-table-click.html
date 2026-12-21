@@ -1,0 +1,33 @@
+<!doctype html>
+<meta name="viewport" content="width=320,user-scalable=no">
+<title>Dynamic inline table and click propagation</title>
+<style>
+body { margin: 0 }
+table { display: inline-table; vertical-align: top; border-spacing: 0 }
+td { width: 96px; height: 80px; text-align: center; background: silver }
+</style>
+<table id="grid"><tbody id="rows"></tbody></table>
+<span id="count">0</span>
+<p>Tap the cell once. Expect green, 1 beside the cell. Red indicates duplicate or out-of-order delivery.</p>
+<script>
+window.addEventListener('load', function () {
+    var row = document.createElement('tr');
+    var cell = document.createElement('td');
+    var count = document.getElementById('count');
+    var hits = 0, phase = '';
+    document.getElementById('rows').appendChild(row);
+    row.appendChild(cell);
+    cell.textContent = 'Tap';
+    row.addEventListener('click', function () {
+        phase += 'C';
+    }, true);
+    cell.addEventListener('click', function () {
+        phase += 'T';
+        count.textContent = String(++hits);
+    });
+    document.getElementById('grid').addEventListener('click', function () {
+        cell.style.backgroundColor = phase === 'CT' && hits === 1 ? 'lime' : 'red';
+        phase = '';
+    });
+});
+</script>

@@ -57,6 +57,8 @@
 #include "netsurf/bitmap.h"
 #include "javascript/js.h"
 #include "desktop/gui_internal.h"
+#include "desktop/browser_private.h"
+#include "netsurf/window.h"
 
 #include "html/html.h"
 #include "html/private.h"
@@ -302,6 +304,8 @@ html_proceed_to_done(html_content *html)
 			}
 			if (html->jsthread != NULL && !html->load_event_fired) {
 				html->load_event_fired = true;
+				fire_generic_dom_event(corestring_dom_readystatechange,
+						(dom_node *)html->document, false, false);
 				js_fire_event(html->jsthread, "load", html->document, NULL);
 			}
 			return NSERROR_OK;
@@ -353,6 +357,53 @@ void html_get_viewport(html_content *htmlc, css_media *media,
 
 	units->font_size_default = f_size;
 	units->font_size_minimum = f_min;
+}
+
+void html_view_scroll(html_content *html, int *x, int *y)
+{
+	*x = *y = 0;
+	if (html && html->bw && html->bw->window)
+		guit->window->get_scroll(html->bw->window, x, y);
+}
+
+/* Return a borrowed node. Coordinates from script are CSS viewport pixels. */
+dom_node *html_element_at_viewport_point(html_content *html, int x, int y)
+{
+	css_media media;
+	css_unit_ctx units = html->unit_len_ctx;
+	struct box *box, *foreground = NULL;
+	dom_node *result = NULL;
+	int sx = 0, sy = 0, bx, by;
+
+	if (!html->layout || html->aborted || html->base.locked)
+		return NULL;
+	html_get_viewport(html, &media, &units);
+	if (x < 0 || y < 0 || x >= FIXTOINT(media.width) || y >= FIXTOINT(media.height))
+		return NULL;
+	html_view_scroll(html, &sx, &sy);
+	x = sx + FIXTOINT(css_unit_css2device_px(INTTOFIX(x), units.device_dpi));
+	y = sy + FIXTOINT(css_unit_css2device_px(INTTOFIX(y), units.device_dpi));
+	box = html->layout;
+	bx = box->margin[LEFT];
+	by = box->margin[TOP];
+	do {
+		dom_node_type type;
+		if (foreground) {
+			struct box *p = box;
+			while (p && p != foreground)
+				p = p->parent;
+			if (!p)
+				break;
+		}
+		if (box->type == BOX_FLOAT_LEFT || box->type == BOX_FLOAT_RIGHT)
+			foreground = box;
+		if (box->node && box_visible(box) &&
+		    dom_node_get_node_type(box->node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE)
+			result = box->node;
+		box = box_at_point(&units, box, x, y, &bx, &by);
+	} while (box);
+	return result;
 }
 
 /* exported function documented in html/html_internal.h */
@@ -483,9 +534,12 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->refresh = false;
 	c->reflowing = false;
 	c->display_rebuild_pending = false;
+	c->transition_pending = false;
+	c->transition_until = 0;
 	c->single_display_change = NULL;
 	c->display_assets_pending = false;
 	c->load_event_fired = false;
+	c->dom_interactive = false;
 	c->title = NULL;
 	c->bctx = NULL;
 	c->layout = NULL;
@@ -907,12 +961,16 @@ html_begin_conversion(html_content *htmlc)
 	/* Conversion begins proper at this point */
 	htmlc->conversion_begun = true;
 
+	if (!htmlc->dom_interactive) {
+		htmlc->dom_interactive = true;
+		fire_generic_dom_event(corestring_dom_readystatechange,
+				(dom_node *)htmlc->document, false, false);
+	}
 	/* complete script execution, including deferred scripts */
 	html_script_exec(htmlc, true);
 
-	/* fire a simple event that bubbles named DOMContentLoaded at
-	 * the Document.
-	 */
+	fire_generic_dom_event(corestring_dom_DOMContentLoaded,
+			(dom_node *)htmlc->document, true, false);
 
 	/* get encoding */
 	if (htmlc->encoding == NULL) {
@@ -1314,6 +1372,8 @@ static void html_destroy(struct content *c)
 	NSLOG(netsurf, INFO, "content %p", c);
 
 	dom_node_unref(html->single_display_change);
+	if (html->transition_pending)
+		guit->misc->schedule(-1, html_transition_tick, html);
 	if (html->display_rebuild_pending)
 		guit->misc->schedule(-1, html_rebuild_display, html);
 

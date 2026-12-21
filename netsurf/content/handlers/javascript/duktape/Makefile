@@ -9,7 +9,8 @@ content/handlers/javascript/duktape/dukky.c: \
 	$(OBJROOT)/duktape/generics.js.inc \
 	$(OBJROOT)/duktape/polyfill.js.inc
 
-BINDINGS := $(wildcard content/handlers/javascript/duktape/*.bnd)
+BINDINGS := $(wildcard content/handlers/javascript/duktape/*.bnd) \
+	$(wildcard content/handlers/javascript/WebIDL/*.idl)
 
 # Generator for the C include representing the generics.js
 $(OBJROOT)/duktape/generics.js.inc: content/handlers/javascript/duktape/generics.js $(TOOLROOT)/xxd
@@ -18,12 +19,20 @@ $(OBJROOT)/duktape/generics.js.inc: content/handlers/javascript/duktape/generics
 	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
 	$(Q)sed -e 's/content_handlers_javascript_duktape_generics_js/generics_js/' $@.tmp > $@
 
-# Generator for the C include representing the polyfill.js
-$(OBJROOT)/duktape/polyfill.js.inc: content/handlers/javascript/duktape/polyfill.js $(TOOLROOT)/xxd
+# Keep third-party sources separate and embed the bundle for offline use.
+JS_COMPAT_DIR := content/handlers/javascript/duktape
+JS_COMPAT_SRC := $(JS_COMPAT_DIR)/polyfill.js \
+	$(JS_COMPAT_DIR)/vendor/es6-promise.js \
+	$(JS_COMPAT_DIR)/vendor/url-search-params-polyfill.js \
+	$(JS_COMPAT_DIR)/web-platform.js \
+	$(JS_COMPAT_DIR)/storage.js
+
+$(OBJROOT)/duktape/polyfill.js.inc: $(JS_COMPAT_SRC) $(TOOLROOT)/xxd
 	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
 	$(VQ)echo "     XXD: $<"
-	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
-	$(Q)sed -e 's/content_handlers_javascript_duktape_polyfill_js/polyfill_js/' $@.tmp > $@
+	$(Q)cat $(JS_COMPAT_SRC) > $(OBJROOT)/duktape/polyfill.js
+	$(Q)cd $(OBJROOT)/duktape && "$(abspath $(TOOLROOT)/xxd)" -i polyfill.js polyfill.js.inc.tmp
+	$(Q)mv $@.tmp $@
 
 # ensure genbind generates debugging files
 GBFLAGS+=-D

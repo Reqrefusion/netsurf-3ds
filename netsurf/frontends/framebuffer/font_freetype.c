@@ -81,7 +81,7 @@ enum fb_face_e {
 static fb_faceid_t *fb_faces[FB_FACE_COUNT];
 /* Optional fallback face for scripts the DejaVu family does not cover
  * (Japanese/Chinese in the Nintendo NTLG face). */
-static fb_faceid_t *fb_fallback_face;
+static fb_faceid_t *fb_fallback_faces[2];
 
 /**
  * map cache manager handle to face id
@@ -350,7 +350,9 @@ bool fb_font_init(void)
 		char buf[PATH_MAX];
 
 		if (filepath_sfind(respaths, buf, "fallback.ttf") != NULL)
-			fb_fallback_face = fb_new_face_path(buf);
+			fb_fallback_faces[0] = fb_new_face_path(buf);
+		if (filepath_sfind(respaths, buf, "NanumGothic-Regular.ttf") != NULL)
+			fb_fallback_faces[1] = fb_new_face_path(buf);
 	}
 
         
@@ -389,10 +391,12 @@ bool fb_font_finalise(void)
 		fb_faces[i] = NULL;
 	}
 
-	if (fb_fallback_face != NULL) {
-		free(fb_fallback_face->fontfile);
-		free(fb_fallback_face);
-		fb_fallback_face = NULL;
+	for (size_t k = 0; k < sizeof(fb_fallback_faces) / sizeof(*fb_fallback_faces); k++) {
+		if (fb_fallback_faces[k] == NULL)
+			continue;
+		free(fb_fallback_faces[k]->fontfile);
+		free(fb_fallback_faces[k]);
+		fb_fallback_faces[k] = NULL;
 	}
 
         return true;
@@ -455,6 +459,9 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
 	/* Match compact handheld sans metrics for both measurement and paint. */
 	if ((fstyle->flags & FONTF_WEB_TEXT) && fstyle->family == PLOT_FONT_FAMILY_SANS_SERIF)
 		srec->width = srec->height * (fstyle->weight >= BOLD_WEIGHT ? 85 : 92) / 100;
+	if ((fstyle->flags & FONTF_WEB_TEXT) && fstyle->stretch_percent >= 10 &&
+	    fstyle->stretch_percent <= 400)
+		srec->width = (srec->width * fstyle->stretch_percent + 50) / 100;
 	srec->pixel = 0;
 
 	srec->x_res = srec->y_res = browser_get_dpi();
@@ -470,7 +477,9 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         fb_faceid_t *fb_face; 
         FTC_ImageTypeRec trec; 
         FT_Int32 mode = ft_load_type;
-	if (fstyle->flags & FONTF_WEB_TEXT)
+	if ((fstyle->flags & FONTF_WEB_TEXT) && (fstyle->flags & FONTF_WEB_PRECISE))
+		mode = FT_LOAD_NO_HINTING;
+	else if (fstyle->flags & FONTF_WEB_TEXT)
 		mode = FT_LOAD_TARGET_LIGHT;
 	else if (fstyle->flags & FB_FONT_FLAG_ANTIALIAS)
 		mode = FT_LOAD_TARGET_NORMAL;
@@ -482,8 +491,12 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
         glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
 			fb_face->cidx, ucs4);
 
-	if (glyph_index == 0 && fb_fallback_face != NULL) {
+	for (size_t k = 0; glyph_index == 0 &&
+	     k < sizeof(fb_fallback_faces) / sizeof(*fb_fallback_faces); k++) {
+		fb_faceid_t *fb_fallback_face = fb_fallback_faces[k];
 		FT_UInt fallback_index;
+		if (!fb_fallback_face)
+			continue;
 
 		fallback_index = FTC_CMapCache_Lookup(ft_cmap_cache,
 				(FTC_FaceID)fb_fallback_face,

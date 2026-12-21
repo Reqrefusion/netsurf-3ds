@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Box sizing and vertical limits</title>
+<style>
+.row { font: 12px/16px sans-serif; margin: 8px }
+.row > * { display: inline-block; vertical-align: top; width: 60px;
+  margin: 0; border: 2px solid navy; padding: 8px; box-sizing: border-box;
+  background: lightblue; overflow: hidden }
+.ref { height: 44px }
+.low { min-height: 44px }
+.high { height: 80px; max-height: 44px }
+.row .content { box-sizing: content-box; min-height: 24px }
+.percent { height: 88px }
+.percent .low { min-height: 50% }
+.percent .high { max-height: 50% }
+</style>
+Each row should have equal top and bottom edges (44px tall).
+<div class="row">
+<span class="ref">Ref</span><button class="low">Min</button><span class="high">Max</span><span class="content">Content</span>
+</div>
+<div class="row percent">
+<span class="ref">Ref</span><span class="low">Min</span><span class="high">Max</span>
+</div>

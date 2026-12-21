@@ -1288,8 +1288,8 @@ static inline uint8_t get_font_weight(const css_computed_style *style)
 #define HEIGHT_INDEX 6
 #define HEIGHT_SHIFT 25
 #define HEIGHT_MASK 0xfe000000
-static inline uint8_t get_height(const css_computed_style *style, css_fixed
-		*length, css_unit *unit)
+static inline uint8_t get_height(const css_computed_style *style,
+		css_fixed_or_calc *length, css_unit *unit)
 {
 	uint8_t type;
 	uint32_t bits = style->i.bits[HEIGHT_INDEX];

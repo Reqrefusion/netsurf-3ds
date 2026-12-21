@@ -1452,6 +1452,15 @@ css_error css__parse_unit_specifier(css_language *c,
  */
 css_error css__parse_unit_keyword(const char *ptr, size_t len, uint32_t *unit)
 {
+	/* The framebuffer has one stable viewport. Small, large and dynamic
+	 * CSS viewport units therefore share the existing viewport metrics. */
+	if ((len == 3 || len == 5) &&
+	    (ptr[0] == 's' || ptr[0] == 'l' || ptr[0] == 'd' ||
+	     ptr[0] == 'S' || ptr[0] == 'L' || ptr[0] == 'D') &&
+	    (ptr[1] == 'v' || ptr[1] == 'V')) {
+		ptr++;
+		len--;
+	}
 	if (len == 4) {
 		if (strncasecmp(ptr, "grad", 4) == 0)
 			*unit = UNIT_GRAD;

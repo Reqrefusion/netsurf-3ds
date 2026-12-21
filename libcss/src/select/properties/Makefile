@@ -1,5 +1,6 @@
 # Sources
 DIR_SOURCES := helpers.c \
+modern.c \
 align_content.c \
 align_items.c \
 align_self.c \
@@ -8,8 +9,8 @@ background_attachment.c \
 background_color.c \
 background_image.c \
 background_position.c \
-background_size.c \
 background_repeat.c \
+background_size.c \
 border_bottom_color.c \
 border_bottom_style.c \
 border_bottom_width.c \

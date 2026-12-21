@@ -32,6 +32,16 @@
 struct bitmap;
 struct rect;
 struct plotter_table;
+struct plot_effects {
+	double a, b, c, d, tx, ty;
+	double brightness, contrast, saturation, invert;
+	unsigned opacity;
+	bool affine, filter;
+	unsigned blur, backdrop_blur;
+	unsigned clip_kind; /* 0 none, 1 rectangle, 2 ellipse */
+	double clip_x, clip_y, clip_rx, clip_ry;
+	int backdrop_x0, backdrop_y0, backdrop_x1, backdrop_y1;
+};
 
 typedef unsigned long bitmap_flags_t;
 #define BITMAPF_NONE 0
@@ -338,6 +348,11 @@ struct plotter_table {
 	 *  than once. See desktop/knockout.c
 	 */
 	bool option_knockout;
+
+	/* Optional paired callbacks for compositing a CSS group. */
+	void *(*opacity_begin)(const struct redraw_context *ctx,
+			const struct rect *area, const struct plot_effects *effects);
+	void (*opacity_end)(const struct redraw_context *ctx, void *group);
 };
 
 #endif

@@ -12,14 +12,14 @@ var NetSurf = {
     makeListProxy: function(inner) {
 	return new Proxy(inner, {
 	    has: function(target, key) {
-		if (typeof key == 'number') {
+		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9]\d*)$/.test(key))) {
 		    return (key >= 0) && (key < target.length);
 		} else {
 		    return key in target;
 		}
 	    },
 	    get: function(target, key) {
-		if (typeof key == 'number') {
+		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9]\d*)$/.test(key))) {
 		    return target.item(key);
 		} else {
 		    return target[key];
@@ -31,14 +31,14 @@ var NetSurf = {
     makeNodeMapProxy: function(inner) {
 	return new Proxy(inner, {
 	    has: function(target, key) {
-		if (typeof key == 'number') {
+		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9]\d*)$/.test(key))) {
 		    return (key >= 0) && (key < target.length);
 		} else {
 		    return target.getNamedItem(key) || (key in target);
 		}
 	    },
 	    get: function(target, key) {
-		if (typeof key == 'number') {
+		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9]\d*)$/.test(key))) {
 		    return target.item(key);
 		} else {
 		    var attr = target.getNamedItem(key);

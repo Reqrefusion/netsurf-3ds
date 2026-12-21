@@ -490,6 +490,8 @@ class CSSGroup:
 
         t.indent(1)
         t.append('uint32_t bits[' + str(len(self.bits_array)) + '];')
+        t.append('uint64_t token_set[(CSS_N_PROPERTIES - CSS_PROP_BACKGROUND_SIZE + 63) / 64];')
+        t.append('lwc_string *tokens[CSS_N_PROPERTIES - CSS_PROP_BACKGROUND_SIZE];')
         t.append()
         t.append(self.make_value_declaration(for_commented=False))
 

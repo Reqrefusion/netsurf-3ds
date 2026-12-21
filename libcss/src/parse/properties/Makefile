@@ -30,6 +30,7 @@ $(eval $(foreach PROP,$(AUTOGEN_PARSERS),$(call gen_prop_parser,$(PROP))))
 
 
 DIR_SOURCES :=				\
+	modern.c \
 	azimuth.c			\
 	background.c			\
 	background_position.c		\

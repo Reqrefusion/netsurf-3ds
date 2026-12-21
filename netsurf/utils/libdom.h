@@ -66,4 +66,7 @@ nserror libdom_hubbub_error_to_nserror(dom_hubbub_error error);
  */
 nserror libdom_dump_structure(dom_node *node, FILE *f, int depth);
 
+/** Return an allocated UTF-8 serialization, or NULL on failure. */
+char *libdom_markup(dom_node *node, bool outer, size_t *length);
+
 #endif

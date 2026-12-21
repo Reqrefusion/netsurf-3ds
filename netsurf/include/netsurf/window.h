@@ -116,6 +116,10 @@ enum gui_window_event {
 	 * Called when the gui_window has new content.
 	 */
 	GW_EVENT_NEW_CONTENT,
+#ifdef __3DS__
+	/** The old document is about to be discarded before its replacement is ready. */
+	GW_EVENT_SUSPEND_CONTENT,
+#endif
 
 	/**
 	 * selection started

@@ -154,6 +154,14 @@ mark {
 	color: black;
 }
 
+details, summary, hgroup, search, dialog[open] { display: block; }
+summary { cursor: pointer; }
+details:not([open]) > * { display: none; }
+details:not([open]) > summary:first-child { display: block; }
+template, datalist, dialog:not([open]), source, track { display: none; }
+bdi { unicode-bidi: isolate; }
+s, del { text-decoration: line-through; }
+ins { text-decoration: underline; }
 [hidden] {
 	display: none;
 }

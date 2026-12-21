@@ -21,3 +21,40 @@ setter HTMLTableSectionElement::ch();
 
 getter HTMLTableSectionElement::vAlign();
 setter HTMLTableSectionElement::vAlign();
+
+getter HTMLTableSectionElement::rows()
+%{
+	dom_html_collection *items = NULL;
+	if (dom_html_table_section_element_get_rows((dom_html_table_section_element *)priv->parent.parent.parent.node, &items) != DOM_NO_ERR ||
+	    !items)
+		return 0;
+	dukky_push_generics(ctx, "makeListProxy");
+	duk_push_pointer(ctx, items);
+	duk_int_t status = dukky_create_object(ctx, PROTO_NAME(HTMLCOLLECTION), 1);
+	dom_html_collection_unref(items);
+	if (status != DUK_EXEC_SUCCESS || dukky_pcall(ctx, 1, false) != 0)
+		return 0;
+	return 1;
+%}
+
+method HTMLTableSectionElement::insertRow()
+%{
+	duk_int_t index = duk_opt_int(ctx, 0, -1);
+	duk_get_global_string(ctx, "__nsTableEdit");
+	duk_push_this(ctx);
+	duk_push_int(ctx, index);
+	duk_push_boolean(ctx, true);
+	duk_call(ctx, 3);
+	return 1;
+%}
+
+method HTMLTableSectionElement::deleteRow()
+%{
+	duk_int_t index = duk_opt_int(ctx, 0, 0);
+	duk_get_global_string(ctx, "__nsTableEdit");
+	duk_push_this(ctx);
+	duk_push_int(ctx, index);
+	duk_push_boolean(ctx, false);
+	duk_call(ctx, 3);
+	return 0;
+%}

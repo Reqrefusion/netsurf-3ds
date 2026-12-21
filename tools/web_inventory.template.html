@@ -1,0 +1,50 @@
+<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetSurf 3DS · Web özellikleri</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6f9;color:#16293f;font:15px/1.5 system-ui;margin:auto;padding:4vw;max-width:1400px}
+h1{font-weight:750;font-size:clamp(26px,4vw,46px);line-height:1.1;letter-spacing:-.04em;margin:14px 0}p{max-width:850px}
+small{font-weight:700;letter-spacing:.12em;color:#25675e}section,details{background:white;border:1px solid #d3dde5;border-radius:12px;padding:16px;margin:18px 0}
+nav{display:flex;align-items:center;flex-wrap:wrap;gap:10px}input,select,button{font:inherit;padding:9px;border:1px solid #bdcdd8;border-radius:7px;background:white;color:inherit}input{flex:1;min-width:160px}
+button{cursor:pointer;background:#155d56;color:white}button:disabled{opacity:.4}table{width:100%;text-align:left;border-collapse:collapse}td,th{padding:12px 6px;border-bottom:1px solid #e2e9ed}th{color:#526578;font-size:13px}td:first-child{font:14px monospace;overflow-wrap:anywhere}td:nth-child(2){white-space:nowrap}td:last-child{font-size:13px}i{display:block;height:4px;border-radius:3px;background:#339989}strong{color:#9b481b}summary{cursor:pointer;font-weight:600}a{color:#155d56}.summary{margin:14px 0;font-weight:600}.table{overflow:auto}
+</style>
+<small>NETSURF 3DS / STATİK İNCELEME</small><h1>Web özellikleri</h1>
+<p>19.193 kayıttan 978’i Chrome kullanım sayaçlarıyla eşleşti. Liste en sık kullanılanlardan başlıyor. Oranlar Chrome’daki sayfa görüntülemelerine aittir. Çizgi, ölçüm bulunmadığını gösterir.</p>
+<p><strong>Derleme ve test yapılmadı.</strong> Kaynak izi, işlevin eksiksiz çalıştığını göstermez. İz bulunmayan kayıtlar da doğrudan eksik sayılamaz.</p>
+<details><summary>İşaretleri nasıl okumalı?</summary><p>“Değer saklanıyor” etiketi CSS ayrıştırıcısında ve öncelik hesabında yol bulunduğunu, tüketici bulunamadığını anlatır. “Kaynak izi” yalnızca isim, bildirim veya uygulama eşleşmesidir. Ayrıntılar için <a href="WEB_COMPATIBILITY.md">kapsam notlarına</a> bakın.</p><p>Kaynaklar <a href="https://chromestatus.com/metrics/css/popularity">Chrome CSS</a> ve <a href="https://chromestatus.com/metrics/feature/popularity">özellik sayaçları</a> (18.12.2026), <a href="https://github.com/mdn/browser-compat-data">MDN BCD</a> ve <a href="https://github.com/w3c/webref">W3C WebRef</a>. BCD türevi <a href="https://creativecommons.org/licenses/by-sa/2.5/">CC BY-SA 2.5</a>.</p></details>
+<section><nav><input id="query" type="search" placeholder="Özellik veya kaynak izi ara" aria-label="Ara">
+<select id="group" aria-label="Alan"><option value="">Tüm alanlar</option><option value="css">CSS</option><option value="api">Web API</option><option value="javascript">JavaScript</option><option value="html">HTML</option></select>
+<select id="status" aria-label="Durum"><option value="">Tüm durumlar</option><option>İz bulunamadı</option><option>Değer saklanıyor</option><option>Sınırlı uygulama</option><option>Kaynak izi</option></select>
+<select id="range" aria-label="Chrome kullanımı"><option value="-1">Tüm kayıtlar</option><option value="0">Ölçüm bulunanlar</option><option value="10">%10 ve üstü</option><option value="25">%25 ve üstü</option><option value="50">%50 ve üstü</option></select></nav>
+<div class="summary" id="summary"></div>
+<div class="table"><table><thead><tr><th>Özellik</th><th>Chrome</th><th>Durum</th><th>Kaynak işaretleri</th></tr></thead><tbody id="body"></tbody></table></div>
+<nav style="margin-top:16px"><button id="prev">Önceki</button><button id="next">Sonraki</button><span id="pages"></span></nav></section>
+<script>
+const rows=__DATA__, $=id=>document.getElementById(id);
+function kind(s){
+ if(s==='unresolved')return 'İz bulunamadı';
+ if(s.includes('token-cascade')&&!/token-read|svg-paint/.test(s))return 'Değer saklanıyor';
+ if(/heap-counters|direct-get-only|svg-attributes-inline-only|fixed-screen|fallback-rewrite|partial-|known-stub|root-vars|alias/.test(s))return 'Sınırlı uygulama';
+ return 'Kaynak izi';
+}
+let page=0,filtered=[];
+function update(){
+ page=0;const q=$('query').value.toLowerCase(),g=$('group').value,v=$('status').value,m=Number($('range').value);
+ filtered=rows.filter(([k,s,p])=>(!g||k.startsWith(g+'.'))&&(!v||kind(s)===v)&&(m<0||p!==''&&Number(p)>=m)&&(k+' '+s).toLowerCase().includes(q));
+ show();
+}
+function show(){
+ const tbody=$('body');tbody.textContent='';
+ const total=Math.ceil(filtered.length/50);
+ $('summary').textContent=filtered.length.toLocaleString('tr-TR')+' kayıt';
+ $('prev').disabled=page===0;$('next').disabled=page+1>=total;
+ $('pages').textContent=total?(page+1)+' / '+total:'';
+ for(const [k,s,p] of filtered.slice(page*50,page*50+50)){
+  const tr=tbody.insertRow();tr.insertCell().textContent=k;
+  const percent=tr.insertCell();percent.textContent=p===''?'—':'%'+Number(p).toLocaleString('tr-TR',{maximumSignificantDigits:4});
+  if(p!==''){const bar=document.createElement('i');bar.style.width=Number(p)+'%';percent.appendChild(bar)}
+  tr.insertCell().textContent=kind(s);tr.insertCell().textContent=s.split('|').join(' · ');
+ }
+}
+for(const id of ['group','status','range','query'])$(id).oninput=update;
+$('prev').onclick=()=>{page--;show()};$('next').onclick=()=>{page++;show()};update();
+</script></html>

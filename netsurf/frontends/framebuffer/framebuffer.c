@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -654,7 +655,194 @@ framebuffer_plot_text(const struct redraw_context *ctx,
 
 
 /** framebuffer plot operation table */
+/* Blend the saved backdrop over the finished subtree. Unlike applying
+ * alpha per primitive, this preserves overlaps inside a translucent group. */
+struct fb_opacity_group {
+	nsfb_bbox_t area;
+	size_t pixels;
+	struct plot_effects effects;
+	nsfb_colour_t backdrop[];
+};
+
+static size_t opacity_pixels;
+
+/* Two running sums keep blur cost independent of the kernel diameter.
+ * A single line of temporary storage is reused for rows and columns. */
+static void fb_blur(nsfb_colour_t *pixels, int width, int height, int radius)
+{
+	if (radius <= 0) return;
+	nsfb_colour_t *temp = malloc((size_t)max(width, height) * sizeof(*temp));
+	if (!temp) return;
+	for (int axis = 0; axis < 2; axis++) {
+		int span = axis ? height : width, lines = axis ? width : height;
+		int step = axis ? width : 1;
+		for (int j = 0; j < lines; j++) {
+			nsfb_colour_t *line = pixels + (axis ? j : j * width);
+			int total[3] = {0}, count = 0;
+			for (int i = -radius; i < span; i++) {
+				int add = i + radius, sub = i - radius - 1;
+				if (add < span) {
+					nsfb_colour_t c = line[add * step];
+					for (int k = 0; k < 3; k++) total[k] += (c >> (8 * k)) & 255;
+					count++;
+				}
+				if (sub >= 0) {
+					nsfb_colour_t c = line[sub * step];
+					for (int k = 0; k < 3; k++) total[k] -= (c >> (8 * k)) & 255;
+					count--;
+				}
+				if (i >= 0) temp[i] = (total[0] / count) |
+						((total[1] / count) << 8) | ((total[2] / count) << 16);
+			}
+			for (int i = 0; i < span; i++) line[i * step] = temp[i];
+		}
+	}
+	free(temp);
+}
+
+static void *fb_opacity_begin(const struct redraw_context *ctx,
+		const struct rect *area, const struct plot_effects *effects)
+{
+	int width, height;
+	nsfb_bbox_t old, bounds;
+	struct fb_opacity_group *g;
+	const size_t limit = 512 * 1024; /* 2 MiB across all nested groups */
+	(void)ctx;
+	nsfb_get_geometry(nsfb, &width, &height, NULL);
+	bounds.x0 = area->x0 < 0 ? 0 : area->x0;
+	bounds.y0 = area->y0 < 0 ? 0 : area->y0;
+	bounds.x1 = area->x1 > width ? width : area->x1;
+	bounds.y1 = area->y1 > height ? height : area->y1;
+	width = bounds.x1 - bounds.x0;
+	height = bounds.y1 - bounds.y0;
+	if (width <= 0 || height <= 0 || (size_t)width > (limit - opacity_pixels) / height)
+		return NULL;
+	size_t count = (size_t)width * height;
+	size_t allocation = count;
+	bool extra = effects->affine || effects->filter;
+	if (extra) {
+		if (count > (limit - opacity_pixels) / 2) return NULL;
+		allocation = 2 * count;
+	}
+	g = malloc(sizeof(*g) + allocation * sizeof(*g->backdrop));
+	if (!g)
+		return NULL;
+	g->area = bounds;
+	g->pixels = allocation;
+	g->effects = *effects;
+	nsfb_plot_get_clip(nsfb, &old);
+	bool ok = nsfb_plot_set_clip(nsfb, &bounds) &&
+			nsfb_plot_readrect(nsfb, &bounds, g->backdrop);
+	nsfb_plot_set_clip(nsfb, &old);
+	if (!ok || bounds.x1 - bounds.x0 != width || bounds.y1 - bounds.y0 != height) {
+		free(g);
+		return NULL;
+	}
+	if (!extra) {
+		for (size_t i = 0; i < count; i++)
+			g->backdrop[i] = (g->backdrop[i] & 0xffffffu) | ((255u - effects->opacity) << 24);
+	}
+	if (effects->backdrop_blur) {
+		nsfb_colour_t *image = g->backdrop + count;
+		memcpy(image, g->backdrop, count * sizeof(*image));
+		fb_blur(image, width, height, effects->backdrop_blur);
+		nsfb_bbox_t local = {max(bounds.x0, effects->backdrop_x0),
+			max(bounds.y0, effects->backdrop_y0), min(bounds.x1, effects->backdrop_x1),
+			min(bounds.y1, effects->backdrop_y1)};
+		if (local.x0 < local.x1 && local.y0 < local.y1 && nsfb_plot_set_clip(nsfb, &local))
+			nsfb_plot_bitmap(nsfb, &bounds, image, width, height, width, false);
+		nsfb_plot_set_clip(nsfb, &old);
+	}
+	opacity_pixels += allocation;
+	return g;
+}
+
+static nsfb_colour_t fb_filter_color(nsfb_colour_t pixel, const struct plot_effects *fx)
+{
+	double gray = (pixel & 255) * 0.2126 + ((pixel >> 8) & 255) * 0.7152 +
+			((pixel >> 16) & 255) * 0.0722;
+	nsfb_colour_t result = 0;
+	for (unsigned shift = 0; shift < 24; shift += 8) {
+		double value = (pixel >> shift) & 255;
+		value = gray + (value - gray) * fx->saturation;
+		value = (value * fx->brightness - 127.5) * fx->contrast + 127.5;
+		value += (255 - 2 * value) * fx->invert;
+		result |= (unsigned)fmin(255, fmax(0, value + 0.5)) << shift;
+	}
+	return result;
+}
+
+static void fb_effect_render(struct fb_opacity_group *g, int width, int height)
+{
+	const struct plot_effects *f = &g->effects;
+	nsfb_colour_t *image = g->backdrop + (size_t)width * height;
+	nsfb_bbox_t bounds = g->area;
+	if (!nsfb_plot_readrect(nsfb, &bounds, image)) return;
+	if (f->blur) fb_blur(image, width, height, f->blur);
+	/* Restore the backdrop first. Pixels left untouched by the subtree
+	 * must not copy unrelated page content into the transformed region. */
+	nsfb_plot_bitmap(nsfb, &g->area, g->backdrop, width, height, width, false);
+	double det = f->a * f->d - f->b * f->c;
+	if (f->affine && fabs(det) < 1e-9) return;
+	nsfb_colour_t row[400];
+	for (int y = 0; y < height; y++) {
+		for (int start = 0; start < width; start += 400) {
+			int len = min(400, width - start);
+			for (int i = 0; i < len; i++) {
+				int x = start + i, sx = x, sy = y;
+				row[i] = 0;
+				if (f->affine) {
+					double u = x + g->area.x0 + 0.5 - f->tx;
+					double v = y + g->area.y0 + 0.5 - f->ty;
+					double px = (u * f->d - v * f->c) / det - g->area.x0;
+					double py = (v * f->a - u * f->b) / det - g->area.y0;
+					if (!(px >= 0 && py >= 0 && px < width && py < height)) continue;
+					sx = (int)px;
+					sy = (int)py;
+				}
+				if (f->clip_kind) {
+					double dx = sx + g->area.x0 + .5 - f->clip_x;
+					double dy = sy + g->area.y0 + .5 - f->clip_y;
+					if (f->clip_rx <= 0 || f->clip_ry <= 0 ||
+					    fabs(dx) > f->clip_rx || fabs(dy) > f->clip_ry) continue;
+					if (f->clip_kind == 2 && (dx * dx / (f->clip_rx * f->clip_rx) +
+							dy * dy / (f->clip_ry * f->clip_ry)) > 1) continue;
+				}
+				size_t offset = (size_t)sy * width + sx;
+				nsfb_colour_t color = image[offset] & 0xffffffu;
+				if (color == (g->backdrop[offset] & 0xffffffu)) continue;
+				if (f->filter) color = fb_filter_color(color, f);
+				row[i] = color | (f->opacity << 24);
+			}
+			nsfb_bbox_t line = {g->area.x0 + start, g->area.y0 + y,
+					g->area.x0 + start + len, g->area.y0 + y + 1};
+			nsfb_plot_bitmap(nsfb, &line, row, len, 1, len, true);
+		}
+	}
+}
+
+static void fb_opacity_end(const struct redraw_context *ctx, void *group)
+{
+	struct fb_opacity_group *g = group;
+	nsfb_bbox_t old;
+	int width = g->area.x1 - g->area.x0;
+	(void)ctx;
+	nsfb_plot_get_clip(nsfb, &old);
+	if (nsfb_plot_set_clip(nsfb, &g->area)) {
+		int height = g->area.y1 - g->area.y0;
+		if (g->effects.filter || g->effects.affine)
+			fb_effect_render(g, width, height);
+		else
+			nsfb_plot_bitmap(nsfb, &g->area, g->backdrop, width, height, width, true);
+	}
+	nsfb_plot_set_clip(nsfb, &old);
+	opacity_pixels -= g->pixels;
+	free(g);
+}
+
 const struct plotter_table fb_plotters = {
+	.opacity_begin = fb_opacity_begin,
+	.opacity_end = fb_opacity_end,
 	.clip = framebuffer_plot_clip,
 	.arc = framebuffer_plot_arc,
 	.disc = framebuffer_plot_disc,

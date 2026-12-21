@@ -214,6 +214,11 @@ struct box {
 
 	/** Paint properties updated by a DOM style attribute change. */
 	css_color paint_background;
+	struct box_transition *transition;
+	struct opacity_animation *animation;
+	bool animation_checked;
+	css_fixed paint_opacity;
+	bool has_paint_opacity;
 	uint8_t paint_visibility;
 	css_fixed paint_bg_x, paint_bg_y;
 	css_unit paint_bg_x_unit, paint_bg_y_unit;
@@ -291,6 +296,7 @@ struct box {
 	 * relative to ancestor that contains this box in
 	 * float_children for FLOAT_.
 	 */
+	int css_dx, css_dy; /**< Applied post-layout translation. */
 	int x;
 	/**
 	 * Coordinate of top padding edge, relative as for x.

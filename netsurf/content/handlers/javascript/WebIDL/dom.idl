@@ -114,6 +114,7 @@ CharacterData implements ChildNode;
 
 [Exposed=Window]
 interface NodeList {
+  void forEach(any callback, optional any thisArg);
   getter Node? item(unsigned long index);
   readonly attribute unsigned long length;
   iterable<Node>;
@@ -160,6 +161,7 @@ interface MutationRecord {
 
 [Exposed=Window]
 interface Node : EventTarget {
+  readonly attribute boolean isConnected;
   const unsigned short ELEMENT_NODE = 1;
   const unsigned short ATTRIBUTE_NODE = 2; // historical
   const unsigned short TEXT_NODE = 3;
@@ -216,6 +218,8 @@ interface Node : EventTarget {
 [Constructor,
  Exposed=Window]
 interface Document : Node {
+  readonly attribute boolean prerendering;
+  Element? elementFromPoint(double x, double y);
   [SameObject] readonly attribute DOMImplementation implementation;
   readonly attribute DOMString URL;
   readonly attribute DOMString documentURI;
@@ -462,6 +466,7 @@ callback interface NodeFilter {
 };
 
 interface DOMTokenList {
+  attribute DOMString value;
   readonly attribute unsigned long length;
   getter DOMString? item(unsigned long index);
   boolean contains(DOMString token);

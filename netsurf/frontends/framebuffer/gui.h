@@ -154,6 +154,8 @@ struct gui_window {
 	struct fbtk_widget_s *tabs_list;
 	struct fbtk_widget_s *url_slide;
 	uint32_t *url_frames;
+	uint32_t *pending_page;
+	bool network_error;
 	uint64_t url_started;
 	bool url_ready;
 	struct fbtk_widget_s *tabs_add;
@@ -225,6 +227,7 @@ bool gui_3ds_handle_control(const struct nsfb_event_s *event);
 void gui_3ds_cancel_address_input(void);
 void gui_3ds_url_guide(struct fbtk_widget_s *widget);
 void gui_3ds_keyboard_motion(bool language, bool opening);
+void gui_3ds_key_sound(bool cancel);
 bool gui_3ds_toolbar_touch(struct fbtk_widget_s *target, bool down);
 #endif
 

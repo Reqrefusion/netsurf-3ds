@@ -2766,7 +2766,9 @@ static nserror llcache_fetch_timeout(llcache_object *object)
 	/* The fetch has already been cleaned up by the fetcher but
 	 * we would like to retry if we can.
 	 */
-	if (object->fetch.retries_remaining > 1) {
+	if (object->fetch.retries_remaining > 1 &&
+	    object->fetch.post == NULL && object->num_headers == 0 &&
+	    object->source_len == 0) {
 		object->fetch.retries_remaining--;
 		return llcache_object_refetch(object);
 	}

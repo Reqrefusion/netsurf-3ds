@@ -8,6 +8,7 @@
 /* https://drafts.csswg.org/mediaqueries/ */
 
 #include <string.h>
+#include <strings.h>
 
 #include <libcss/fpmath.h>
 
@@ -171,6 +172,36 @@ static css_error mq_populate_value(css_mq_value *value,
 	}
 
 	return CSS_OK;
+}
+
+/* Fold same-unit length sums without needing a document or viewport. */
+static css_error mq_calc_dimension(const parserutils_vector *vector,
+		int32_t *ctx, css_mq_value *value)
+{
+	bool first = true, subtract = false;
+	while (true) {
+		css_mq_value part;
+		consumeWhitespace(vector, ctx);
+		const css_token *t = parserutils_vector_iterate(vector, ctx);
+		if (!t || t->type != CSS_TOKEN_DIMENSION ||
+		    mq_populate_value(&part, t) != CSS_OK) return CSS_INVALID;
+		if (first) {
+			*value = part;
+			first = false;
+		} else {
+			if (part.data.dim.unit != value->data.dim.unit) return CSS_INVALID;
+			int64_t sum = value->data.dim.len;
+			sum += subtract ? -(int64_t)part.data.dim.len : part.data.dim.len;
+			if (sum < INT32_MIN || sum > INT32_MAX) return CSS_INVALID;
+			value->data.dim.len = sum;
+		}
+		consumeWhitespace(vector, ctx);
+		t = parserutils_vector_iterate(vector, ctx);
+		if (!t) return CSS_INVALID;
+		if (tokenIsChar(t, ')')) return CSS_OK;
+		subtract = tokenIsChar(t, '-');
+		if (!subtract && !tokenIsChar(t, '+')) return CSS_INVALID;
+	}
 }
 
 static css_error mq_parse_op(const css_token *token,
@@ -486,7 +517,10 @@ static css_error mq_parse_media_feature(lwc_string **strings,
 			token = parserutils_vector_iterate(vector, ctx);
 			if (token == NULL || (token->type != CSS_TOKEN_NUMBER &&
 					token->type != CSS_TOKEN_DIMENSION &&
-					token->type != CSS_TOKEN_IDENT)) {
+					token->type != CSS_TOKEN_IDENT &&
+					!(token->type == CSS_TOKEN_FUNCTION &&
+					  lwc_string_length(token->idata) == 4 &&
+					  !strncasecmp(lwc_string_data(token->idata), "calc", 4)))) {
 				return CSS_INVALID;
 			}
 
@@ -513,7 +547,9 @@ static css_error mq_parse_media_feature(lwc_string **strings,
 				result->value.data.num_or_ratio = ratio;
 			} else {
 				/* num/dim/ident */
-				error = mq_populate_value(&result->value, token);
+				error = token->type == CSS_TOKEN_FUNCTION ?
+						mq_calc_dimension(vector, ctx, &result->value) :
+						mq_populate_value(&result->value, token);
 				if (error != CSS_OK) {
 					css__mq_feature_destroy(result);
 					return error;

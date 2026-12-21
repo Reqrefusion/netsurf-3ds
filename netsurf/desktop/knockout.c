@@ -1006,6 +1006,23 @@ bool knockout_plot_end(const struct redraw_context *ctx)
 }
 
 
+/* A group needs a complete backdrop before drawing and all its
+ * children must be committed before the final blend. */
+static void *knockout_opacity_begin(const struct redraw_context *ctx,
+		const struct rect *area, const struct plot_effects *effects)
+{
+	if (!real_plot.opacity_begin || !real_plot.opacity_end)
+		return NULL;
+	knockout_plot_flush(ctx);
+	return real_plot.opacity_begin(ctx, area, effects);
+}
+
+static void knockout_opacity_end(const struct redraw_context *ctx, void *group)
+{
+	knockout_plot_flush(ctx);
+	real_plot.opacity_end(ctx, group);
+}
+
 /**
  * knockout plotter operation table
  */
@@ -1020,6 +1037,8 @@ const struct plotter_table knockout_plotters = {
 	.bitmap = knockout_plot_bitmap,
 	.group_start = knockout_plot_group_start,
 	.group_end = knockout_plot_group_end,
+	.opacity_begin = knockout_opacity_begin,
+	.opacity_end = knockout_opacity_end,
 	.flush = knockout_plot_flush,
 	.path = knockout_plot_path,
 	.option_knockout = true,

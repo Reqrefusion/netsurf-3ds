@@ -28,12 +28,15 @@
  * Redrawing CONTENT_HTML implementation.
  */
 
+#include <strings.h>
 #include "utils/config.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <ctype.h>
+#include <stdio.h>
 #include <dom/dom.h>
 
 #include "utils/log.h"
@@ -48,6 +51,9 @@
 #include "netsurf/layout.h"
 #include "content/content.h"
 #include "content/content_protected.h"
+#ifdef WITH_NS_SVG
+#include "image/svg.h"
+#endif
 #include "content/textsearch.h"
 #include "css/utils.h"
 #include "desktop/selection.h"
@@ -70,37 +76,37 @@ bool html_redraw_debug = false;
 /* Circular corners for solid boxes with a uniform border. Coalesce the
  * straight centre into one rectangle and clip the arcs to the dirty area. */
 static bool rounded_fill(const struct redraw_context *ctx, struct rect bounds,
-		const struct rect *clip, int radius, colour color, colour under)
+		const struct rect *clip, const int corners[4], int border,
+		colour color, colour under)
 {
 	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID, .fill_colour = color };
 	int end = min(bounds.y1, clip->y1);
+	int limit = min(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) / 2;
+	int top = min(limit, max(corners[0], corners[1]));
+	int bottom = min(limit, max(corners[2], corners[3]));
 	for (int y = max(bounds.y0, clip->y0); y < end; ) {
-		int edge = min(y - bounds.y0, bounds.y1 - y - 1);
-		int inset = 0;
-		int next = min(end, bounds.y1 - radius);
-		if (edge < radius) {
+		int inset[2] = {0};
+		bool upper = y - bounds.y0 < top;
+		bool middle = !upper && y < bounds.y1 - bottom;
+		int next = middle ? min(end, bounds.y1 - bottom) : y + 1;
+		int edge = upper ? y - bounds.y0 : bounds.y1 - y - 1;
+		for (int side = 0; side < 2 && !middle; side++) {
+			int radius = min(limit, corners[upper ? side : 3 - side] - border);
+			if (edge >= radius) continue;
 			double dy = radius - edge - 0.5;
 			double cut = radius - sqrt((double)radius * radius - dy * dy);
-			inset = (int)ceil(cut);
-			next = y + 1;
-			/* Composite the partially covered pixels at both arc ends. */
-			unsigned int coverage = (unsigned int)((inset - cut) * 255);
-			if (coverage > 0) {
-				plot_style_t edge_fill = fill;
-				edge_fill.fill_colour = mix_colour(color, under, coverage);
-				int sides[] = { bounds.x0 + inset - 1, bounds.x1 - inset };
-				for (unsigned int i = 0; i < 2; i++) {
-					int px = sides[i];
-					if (px < clip->x0 || px >= clip->x1)
-						continue;
-					struct rect pixel = { px, y, px + 1, next };
-					if (ctx->plot->rectangle(ctx, &edge_fill, &pixel) != NSERROR_OK)
-						return false;
-				}
+			inset[side] = (int)ceil(cut);
+			unsigned coverage = (unsigned)((inset[side] - cut) * 255);
+			int px = side ? bounds.x1 - inset[side] : bounds.x0 + inset[side] - 1;
+			if (coverage && px >= clip->x0 && px < clip->x1) {
+				plot_style_t shade = fill;
+				shade.fill_colour = mix_colour(color, under, coverage);
+				struct rect pixel = {px, y, px + 1, next};
+				if (ctx->plot->rectangle(ctx, &shade, &pixel) != NSERROR_OK) return false;
 			}
 		}
-		struct rect span = { max(clip->x0, bounds.x0 + inset), y,
-				min(clip->x1, bounds.x1 - inset), next };
+		struct rect span = {max(clip->x0, bounds.x0 + inset[0]), y,
+				min(clip->x1, bounds.x1 - inset[1]), next};
 		if (span.x0 < span.x1 && ctx->plot->rectangle(ctx, &fill, &span) != NSERROR_OK)
 			return false;
 		y = next;
@@ -108,30 +114,43 @@ static bool rounded_fill(const struct redraw_context *ctx, struct rect bounds,
 	return true;
 }
 
-static int solid_box_radius(const struct box *box, const css_unit_ctx *units,
-		int width, int height, float scale)
+static bool solid_box_corners(const struct box *box, const css_unit_ctx *units,
+		int width, int height, float scale, int corners[4])
 {
 	css_fixed length = 0;
 	css_unit unit = CSS_UNIT_PX;
-	if (box->style == NULL || box->background != NULL ||
-	    (box->type != BOX_BLOCK && box->type != BOX_INLINE_BLOCK) ||
-	    css_computed_border_radius(box->style, &length, &unit) != CSS_BORDER_RADIUS_SET ||
-	    length <= 0 || nscss_color_is_transparent(box_background_colour(box)))
-		return 0;
-
-	for (int side = 0; side < 4; side++) {
-		if (box->border[side].width != box->border[TOP].width)
-			return 0;
-		if (box->border[side].width &&
-		    (box->border[side].style != CSS_BORDER_STYLE_SOLID ||
-		     box->border[side].c != box->border[TOP].c ||
-		     nscss_color_is_transparent(box->border[side].c)))
-			return 0;
+	if (!box->style || box->background || width <= 0 || height <= 0 ||
+	    (box->type != BOX_BLOCK && box->type != BOX_INLINE_BLOCK &&
+	     box->type != BOX_FLEX && box->type != BOX_INLINE_FLEX) ||
+	    nscss_color_is_transparent(box_background_colour(box))) return false;
+	for (int i = 0; i < 4; i++) {
+		if (box->border[i].width != box->border[TOP].width) return false;
+		if (box->border[i].width && (box->border[i].style != CSS_BORDER_STYLE_SOLID ||
+		    box->border[i].c != box->border[TOP].c ||
+		    nscss_color_is_transparent(box->border[i].c))) return false;
 	}
 	int extent = min(width, height);
-	float radius = unit == CSS_UNIT_PCT ? FIXTOFLT(length) * extent / 100 :
+	double common = 0;
+	if (css_computed_border_radius(box->style, &length, &unit) == CSS_BORDER_RADIUS_SET &&
+	    length > 0)
+		common = unit == CSS_UNIT_PCT ? FIXTOFLT(length) * extent / 100 :
 			FIXTOFLT(css_unit_len2device_px(box->style, units, length, unit)) * scale;
-	return min(extent / 2, (int)(radius + 0.5f));
+	bool any = false;
+	for (int i = 0; i < 4; i++) {
+		double radius = common;
+		const char *v = css_computed_tokens(box->style, CSS_PROP_BORDER_TOP_LEFT_RADIUS + i);
+		if (v) {
+			char *end;
+			double r = strtod(v, &end);
+			if (end != v && r >= 0 && isfinite(r)) {
+				if (*end == '%') radius = r * extent / 100;
+				else if (!strncasecmp(end, "px", 2) || r == 0) radius = r * scale;
+			}
+		}
+		corners[i] = (int)round(fmin(extent / 2, fmax(0, radius)));
+		any |= corners[i] > 0;
+	}
+	return any;
 }
 
 /**
@@ -680,6 +699,8 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		return true;
 
 	plot_content = (background->background != NULL);
+	bool masked = css_computed_tokens(background->style, CSS_PROP_MASK_IMAGE) != NULL;
+	if (masked && !plot_content) return true;
 
 	if (plot_content) {
 		if (!box->parent) {
@@ -698,6 +719,30 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 					box->padding[RIGHT];
 			height = box->padding[TOP] + box->height +
 					box->padding[BOTTOM];
+		}
+#ifdef WITH_NS_SVG
+		if (masked) {
+			css_color tint = box_background_colour(background);
+			if (nscss_color_is_transparent(tint)) css_computed_color(background->style, &tint);
+			if (ctx->plot->clip(ctx, clip) != NSERROR_OK) return false;
+			if (svg_draw_mask(background->background, x, y, (int)round(width * scale),
+					(int)round(height * scale), clip, ctx, scale,
+					*background_colour, nscss_color_to_ns(tint))) return true;
+		}
+#endif
+		const char *origin = css_computed_tokens(background->style, CSS_PROP_BACKGROUND_ORIGIN);
+		if (box->parent && origin) {
+			if (!strcasecmp(origin, "content-box")) {
+				x += (int)round(box->padding[LEFT] * scale);
+				y += (int)round(box->padding[TOP] * scale);
+				width = box->width;
+				height = box->height;
+			} else if (!strcasecmp(origin, "border-box")) {
+				x -= (int)round(box->border[LEFT].width * scale);
+				y -= (int)round(box->border[TOP].width * scale);
+				width += box->border[LEFT].width + box->border[RIGHT].width;
+				height += box->border[TOP].width + box->border[BOTTOM].width;
+			}
 		}
 		/* handle background-repeat */
 		switch (css_computed_background_repeat(background->style)) {
@@ -734,6 +779,39 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 			double factor = size == CSS_BACKGROUND_SIZE_COVER ? max(sw, sh) : min(sw, sh);
 			image_width = (int)round(image_width * factor);
 			image_height = (int)round(image_height * factor);
+		}
+		const char *dims = css_computed_tokens(background->style, CSS_PROP_BACKGROUND_SIZE);
+		if (dims && size == CSS_BACKGROUND_SIZE_AUTO && image_width > 0 && image_height > 0) {
+			double d[2] = {-1, -1};
+			for (int axis = 0; axis < 2 && *dims; axis++) {
+				if (!strncasecmp(dims, "auto", 4)) {
+					dims += 4;
+				} else {
+					char *end;
+					double v = strtod(dims, &end);
+					if (end == dims || !isfinite(v) || v < 0) break;
+					if (*end == '%') {
+						v *= (axis ? height : width) / 100.0;
+						end++;
+					} else if (!strncasecmp(end, "px", 2)) {
+						v *= FIXTOFLT(css_unit_len2device_px(background->style,
+								unit_len_ctx, INTTOFIX(1), CSS_UNIT_PX));
+						end += 2;
+					} else if (v != 0) break;
+					d[axis] = v;
+					dims = end;
+				}
+				while (*dims == ' ') dims++;
+			}
+			if (!*dims && (d[0] >= 0 || d[1] >= 0)) {
+				if (d[0] < 0) d[0] = d[1] * image_width / image_height;
+				if (d[1] < 0) d[1] = d[0] * image_height / image_width;
+				if (d[0] >= 0 && d[1] >= 0 && d[0] < 65536 && d[1] < 65536) {
+					image_width = (int)round(d[0]);
+					image_height = (int)round(d[1]);
+					if (!image_width || !image_height) plot_content = false;
+				}
+			}
 		}
 		if (background->flags & PAINT_STYLE_OVERRIDE) {
 			hpos = background->paint_bg_x;
@@ -817,7 +895,7 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		}
 
 		/* plot the background colour */
-		bgcol = box_background_colour(background);
+		bgcol = masked ? 0 : box_background_colour(background);
 
 		if (nscss_color_is_transparent(bgcol) == false) {
 			*background_colour = nscss_color_to_ns(bgcol);
@@ -1034,6 +1112,71 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
 }
 
 
+static bool decoration_or_shadow_color(const char **cursor, colour *color, int *alpha)
+{
+	const char *s = *cursor;
+	if (*s == '#') {
+		s++;
+		size_t len = 0;
+		while (isxdigit((unsigned char)s[len])) len++;
+		if (len != 3 && len != 4 && len != 6 && len != 8) return false;
+		int step = len > 4 ? 2 : 1;
+		unsigned channels[4] = {0, 0, 0, 255};
+		for (size_t i = 0; i < len; i += step) {
+			char hex[] = {s[i], s[i + step - 1], 0};
+			channels[i / step] = strtoul(hex, NULL, 16);
+		}
+		*color = channels[0] | channels[1] << 8 | channels[2] << 16;
+		*alpha = channels[3];
+		s += len;
+	} else if (!strncasecmp(s, "rgb(", 4) || !strncasecmp(s, "rgba(", 5)) {
+		const char *end = strchr(s, ')');
+		if (!end) return false;
+		double channels[4] = {0, 0, 0, 1};
+		s = strchr(s, '(') + 1;
+		for (int i = 0; i < 4; i++) {
+			while (s < end && (*s == ' ' || *s == ',' || *s == '/')) s++;
+			if (i == 3 && s == end) break;
+			char *tail;
+			double c = strtod(s, &tail);
+			if (tail == s || tail > end || !isfinite(c)) return false;
+			if (*tail == '%') { c *= i == 3 ? .01 : 2.55; tail++; }
+			channels[i] = fmin(i == 3 ? 1 : 255, fmax(c, 0));
+			s = tail;
+		}
+		*color = (unsigned)channels[0] | (unsigned)channels[1] << 8 |
+				(unsigned)channels[2] << 16;
+		*alpha = (int)round(channels[3] * 255);
+		s = end + 1;
+	} else if (!strncasecmp(s, "black", 5)) { *color = 0; s += 5; }
+	else if (!strncasecmp(s, "white", 5)) { *color = 0xffffff; s += 5; }
+	else if (!strncasecmp(s, "currentcolor", 12)) s += 12;
+	else if (!strncasecmp(s, "transparent", 11)) { *alpha = 0; s += 11; }
+	else return false;
+	*cursor = s;
+	return true;
+}
+
+static int decoration_pixels(const char *value, float scale, int fallback)
+{
+	if (!value) return fallback;
+	char *end;
+	double n = strtod(value, &end);
+	if (end == value || !isfinite(n) || fabs(n * scale) > 256 ||
+	    (strcasecmp(end, "px") && (n != 0 || *end))) return fallback;
+	return (int)round(n * scale);
+}
+
+static nserror decoration_line(const struct redraw_context *ctx,
+		const plot_style_t *pen, struct rect rect, bool twice)
+{
+	nserror result = ctx->plot->line(ctx, pen, &rect);
+	if (!twice || result != NSERROR_OK) return result;
+	rect.y0 += 2 * plot_style_fixed_to_int(pen->stroke_width);
+	rect.y1 = rect.y0;
+	return ctx->plot->line(ctx, pen, &rect);
+}
+
 /**
  * Plot text decoration for an inline box.
  *
@@ -1041,7 +1184,8 @@ static bool html_redraw_inline_background(int x, int y, struct box *box,
  * \param  x       x coordinate of parent of box
  * \param  y       y coordinate of parent of box
  * \param  scale   scale for redraw
- * \param  colour  colour for decorations
+ * \param  pen     decoration stroke
+ * \param  twice   draw a second parallel line
  * \param  ratio   position of line as a ratio of line height
  * \param  ctx	   current redraw context
  * \return true if successful, false otherwise
@@ -1051,15 +1195,11 @@ static bool
 html_redraw_text_decoration_inline(struct box *box,
 				   int x, int y,
 				   float scale,
-				   colour colour,
+				   const plot_style_t *pen, bool twice,
 				   float ratio,
 				   const struct redraw_context *ctx)
 {
 	struct box *c;
-	plot_style_t plot_style_box = {
-		.stroke_type = PLOT_OP_TYPE_SOLID,
-		.stroke_colour = colour,
-	};
 	nserror res;
 	struct rect rect;
 
@@ -1073,7 +1213,7 @@ html_redraw_text_decoration_inline(struct box *box,
 		rect.y0 = (y + c->y + c->height * ratio) * scale;
 		rect.x1 = (x + c->x + c->width) * scale;
 		rect.y1 = (y + c->y + c->height * ratio) * scale;
-		res = ctx->plot->line(ctx, &plot_style_box, &rect);
+		res = decoration_line(ctx, pen, rect, twice);
 		if (res != NSERROR_OK) {
 			return false;
 		}
@@ -1089,7 +1229,8 @@ html_redraw_text_decoration_inline(struct box *box,
  * \param  x       x coordinate of box
  * \param  y       y coordinate of box
  * \param  scale   scale for redraw
- * \param  colour  colour for decorations
+ * \param  pen     decoration stroke
+ * \param  twice   draw a second parallel line
  * \param  ratio   position of line as a ratio of line height
  * \param  ctx	   current redraw context
  * \return true if successful, false otherwise
@@ -1099,15 +1240,11 @@ static bool
 html_redraw_text_decoration_block(struct box *box,
 				  int x, int y,
 				  float scale,
-				  colour colour,
+				  const plot_style_t *pen, bool twice,
 				  float ratio,
 				  const struct redraw_context *ctx)
 {
 	struct box *c;
-	plot_style_t plot_style_box = {
-		.stroke_type = PLOT_OP_TYPE_SOLID,
-		.stroke_colour = colour,
-	};
 	nserror res;
 	struct rect rect;
 
@@ -1118,14 +1255,14 @@ html_redraw_text_decoration_block(struct box *box,
 			rect.y0 = (y + c->y + c->height * ratio) * scale;
 			rect.x1 = (x + c->x + c->width) * scale;
 			rect.y1 = (y + c->y + c->height * ratio) * scale;
-			res = ctx->plot->line(ctx, &plot_style_box, &rect);
+			res = decoration_line(ctx, pen, rect, twice);
 			if (res != NSERROR_OK) {
 				return false;
 			}
 		} else if ((c->type == BOX_INLINE_CONTAINER) || (c->type == BOX_BLOCK)) {
 			if (!html_redraw_text_decoration_block(c,
 					x + c->x, y + c->y,
-					scale, colour, ratio, ctx))
+					scale, pen, twice, ratio, ctx))
 				return false;
 		}
 	}
@@ -1164,6 +1301,28 @@ static bool html_redraw_text_decoration(struct box *box,
 	if (html_redraw_printing == false)
 		fgcol = blend_colour(background_colour, fgcol);
 
+	const char *color = css_computed_tokens(box->style, CSS_PROP_TEXT_DECORATION_COLOR);
+	const char *pattern = css_computed_tokens(box->style, CSS_PROP_TEXT_DECORATION_STYLE);
+	const char *width = css_computed_tokens(box->style, CSS_PROP_TEXT_DECORATION_THICKNESS);
+	int offset = decoration_pixels(css_computed_tokens(box->style,
+			CSS_PROP_TEXT_UNDERLINE_OFFSET), 1, 0);
+	int thickness = decoration_pixels(width, scale, 1);
+	if (thickness < 1) thickness = 1;
+	if (color) {
+		colour ink = nscss_color_to_ns(col);
+		int alpha = 255;
+		if (decoration_or_shadow_color(&color, &ink, &alpha) && !*color) {
+			if (!alpha) return true;
+			fgcol = mix_colour(ink, background_colour, alpha);
+		}
+	}
+	bool twice = pattern && !strcasecmp(pattern, "double");
+	plot_style_t pen = {
+		.stroke_type = pattern && !strcasecmp(pattern, "dashed") ? PLOT_OP_TYPE_DASH :
+				pattern && !strcasecmp(pattern, "dotted") ? PLOT_OP_TYPE_DOT : PLOT_OP_TYPE_SOLID,
+		.stroke_colour = fgcol,
+		.stroke_width = thickness * PLOT_STYLE_SCALE
+	};
 	if (box->type == BOX_INLINE) {
 		if (!box->inline_end)
 			return true;
@@ -1171,8 +1330,8 @@ static bool html_redraw_text_decoration(struct box *box,
 			if (css_computed_text_decoration(box->style) &
 					decoration[i])
 				if (!html_redraw_text_decoration_inline(box,
-						x_parent, y_parent, scale,
-						fgcol, line_ratio[i], ctx))
+						x_parent, y_parent + (i == 0 ? offset : 0), scale,
+						&pen, twice, line_ratio[i], ctx))
 					return false;
 	} else {
 		for (i = 0; i != NOF_ELEMENTS(decoration); i++)
@@ -1180,9 +1339,9 @@ static bool html_redraw_text_decoration(struct box *box,
 					decoration[i])
 				if (!html_redraw_text_decoration_block(box,
 						x_parent + box->x,
-						y_parent + box->y,
+						y_parent + box->y + (i == 0 ? offset : 0),
 						scale,
-						fgcol, line_ratio[i], ctx))
+						&pen, twice, line_ratio[i], ctx))
 					return false;
 	}
 
@@ -1205,6 +1364,74 @@ static bool html_redraw_text_decoration(struct box *box,
  * \return true iff successful and redraw should proceed
  */
 
+struct css_shadow_layer {
+	int x, y, blur, spread, alpha;
+	colour color;
+};
+
+/* One outer shadow, with a color before or after its offsets. */
+static bool shadow_layer(const char *s, float scale, colour current,
+		struct css_shadow_layer *shadow)
+{
+	int d[4] = {0}, n = 0;
+	if (!s) return false;
+	shadow->alpha = 255;
+	shadow->color = current;
+	while (*s && *s != ',') {
+		if (*s == ' ') { s++; continue; }
+		if (decoration_or_shadow_color(&s, &shadow->color, &shadow->alpha)) continue;
+		{
+			char *end;
+			double v = strtod(s, &end);
+			if (end == s || !isfinite(v) || fabs(v * scale) > 4096 || n == 4)
+				return false;
+			if (!strncasecmp(end, "px", 2)) end += 2;
+			else if (v != 0) return false;
+			d[n++] = (int)round(v * scale);
+			s = end;
+		}
+	}
+	shadow->x = d[0];
+	shadow->y = d[1];
+	shadow->blur = min(d[2], 48);
+	shadow->spread = d[3];
+	return n >= 2 && d[2] >= 0 && shadow->alpha > 0;
+}
+
+/* Concentric strips approximate the blur without allocating a second
+ * screen-sized bitmap. Exclude the original box even if transparent. */
+static bool shadow_paint(const struct redraw_context *ctx, const struct rect *clip,
+		struct rect box, struct css_shadow_layer layer, colour under)
+{
+	int steps = layer.blur ? min(layer.blur * 2, 24) : 1;
+	for (int i = steps; i > 0; i--) {
+		int spread = layer.spread + (2 * i - steps) * layer.blur / steps;
+		struct rect r = {box.x0 + layer.x - spread, box.y0 + layer.y - spread,
+				box.x1 + layer.x + spread, box.y1 + layer.y + spread};
+		if (r.x0 >= r.x1 || r.y0 >= r.y1) continue;
+		int alpha = layer.alpha * (steps - i + 1) / steps;
+		plot_style_t paint = { .fill_type = PLOT_OP_TYPE_SOLID,
+			.fill_colour = mix_colour(layer.color, under, alpha) };
+		struct rect pieces[] = {
+			{r.x0,r.y0,r.x1,min(r.y1,box.y0)},
+			{r.x0,max(r.y0,box.y1),r.x1,r.y1},
+			{r.x0,max(r.y0,box.y0),min(r.x1,box.x0),min(r.y1,box.y1)},
+			{max(r.x0,box.x1),max(r.y0,box.y0),r.x1,min(r.y1,box.y1)}
+		};
+		for (int j = 0; j < 4; j++) {
+			struct rect *part = &pieces[j];
+			part->x0 = max(part->x0, clip->x0);
+			part->y0 = max(part->y0, clip->y0);
+			part->x1 = min(part->x1, clip->x1);
+			part->y1 = min(part->y1, clip->y1);
+			if (part->x1 > part->x0 && part->y1 > part->y0 &&
+			    ctx->plot->rectangle(ctx, &paint, part) != NSERROR_OK)
+				return false;
+		}
+	}
+	return true;
+}
+
 static bool html_redraw_text_box(const html_content *html, struct box *box,
 		int x, int y, const struct rect *clip, float scale,
 		colour current_background_color,
@@ -1215,6 +1442,57 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
 
 	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
 	fstyle.background = current_background_color;
+	css_color text_color;
+	css_computed_color(box->style, &text_color);
+	bool transparent = nscss_color_is_transparent(text_color);
+
+	/* Measure against the containing block, never against a dirty rect. */
+	struct box *container = box->parent;
+	int local_x = box->x;
+	while (container && container->type == BOX_INLINE_CONTAINER) {
+		local_x += container->x;
+		container = container->parent;
+	}
+	if (container && container->style && scale > 0 &&
+	    css_computed_overflow_x(container->style) != CSS_OVERFLOW_VISIBLE) {
+		const char *mode = css_computed_tokens(container->style, CSS_PROP_TEXT_OVERFLOW);
+		int room = container->width + container->padding[LEFT] - local_x;
+		if (!transparent && mode && !strcasecmp(mode, "ellipsis") && room > 0 && box->width > room) {
+			const char dots[] = "\xe2\x80\xa6";
+			int mark = 0, actual = 0;
+			size_t n = 0;
+			if (html->font_func->width(&fstyle, dots, 3, &mark) == NSERROR_OK &&
+			    html->font_func->position(&fstyle, box->text, box->length,
+					max(0, room - mark), &n, &actual) == NSERROR_OK) {
+				while (n && actual + mark > room) {
+					do { n--; } while (n && (box->text[n] & 0xc0) == 0x80);
+					if (n) html->font_func->width(&fstyle, box->text, n, &actual);
+				}
+				if (!n) actual = 0;
+				if (n && !text_redraw(box->text, n, box->byte_offset, 0, &fstyle,
+						x, y, clip, box->height, scale, excluded,
+						(struct content *)html, html->sel, ctx))
+					return false;
+				fstyle.size *= scale;
+				return ctx->plot->text(ctx, &fstyle, x + (int)(actual * scale),
+						y + (int)(box->height * 0.75 * scale), dots, 3) == NSERROR_OK;
+			}
+		}
+	}
+	struct css_shadow_layer shadow;
+	if (shadow_layer(css_computed_tokens(box->style, CSS_PROP_TEXT_SHADOW),
+			scale, fstyle.foreground, &shadow)) {
+		plot_font_style_t shade = fstyle;
+		shade.foreground = mix_colour(shadow.color, current_background_color, shadow.alpha);
+		if (!text_redraw(box->text, box->length, box->byte_offset, box->space,
+				&shade, x + shadow.x, y + shadow.y, clip, box->height,
+				scale, true, (struct content *)html, html->sel, ctx))
+			return false;
+	}
+
+	/* Transparent icon labels may cast shadows but have no ink. */
+	if (transparent)
+		return true;
 
 	if (!text_redraw(box->text,
 			 box->length,
@@ -1328,6 +1606,20 @@ html_redraw_solid_outline(const css_computed_style *style,
 	if (css_computed_outline_color(style, &color) != CSS_OUTLINE_COLOR_COLOR)
 		css_computed_color(style, &color);
 	line.fill_colour = nscss_color_to_ns(color);
+	const char *offset = css_computed_tokens(style, CSS_PROP_OUTLINE_OFFSET);
+	struct rect adjusted = *box;
+	if (offset) {
+		char *end;
+		double amount = strtod(offset, &end);
+		if (end != offset && !strcasecmp(end, "px") && fabs(amount * scale) < 65536) {
+			int delta = (int)round(amount * scale);
+			adjusted.x0 -= delta;
+			adjusted.x1 += delta;
+			adjusted.y0 -= delta;
+			adjusted.y1 += delta;
+			box = &adjusted;
+		}
+	}
 	sides[0] = (struct rect){box->x0 - width, box->y0 - width,
 			box->x1 + width, box->y0};
 	sides[1] = (struct rect){box->x0 - width, box->y1,
@@ -1359,11 +1651,122 @@ html_redraw_solid_outline(const css_computed_style *style,
  * x, y, clip_[xy][01] are in target coordinates.
  */
 
+static unsigned effect_blur(const char *s, double scale)
+{
+	if (!s || !(s = strstr(s, "blur("))) return 0;
+	char *end;
+	double radius = strtod(s + 5, &end);
+	if (end == s + 5 || strncasecmp(end, "px)", 3) || !(radius > 0)) return 0;
+	return (unsigned)round(fmin(24, radius * scale));
+}
+
+static bool effect_distance(const char **s, double extent, double scale, double *value)
+{
+	char *end;
+	double v = strtod(*s, &end);
+	if (end == *s || !isfinite(v) || fabs(v) > 65536) return false;
+	if (*end == '%') { v *= extent / 100; end++; }
+	else if (!strncasecmp(end, "px", 2)) { v *= scale; end += 2; }
+	else if (v != 0) return false;
+	while (*end == ' ') end++;
+	*s = end;
+	*value = v;
+	return true;
+}
+
+static void effect_clip(const char *s, struct plot_effects *fx, int x, int y,
+		int width, int height, float scale)
+{
+	if (!s || width <= 0 || height <= 0) return;
+	if (!strncasecmp(s, "inset(", 6)) {
+		s += 6;
+		double d[4];
+		int n = 0;
+		const char *begin[4];
+		while (n < 4 && *s && *s != ')') {
+			begin[n] = s;
+			if (!effect_distance(&s, n % 2 ? width : height, scale, &d[n])) return;
+			n++;
+		}
+		if (!n || *s != ')') return;
+		for (int j = n; j < 4; j++) {
+			const char *p = begin[n == 1 ? 0 : j % 2];
+			if (!effect_distance(&p, j % 2 ? width : height, scale, &d[j])) return;
+		}
+		fx->clip_kind = 1;
+		fx->clip_rx = (width - d[3] - d[1]) / 2;
+		fx->clip_ry = (height - d[0] - d[2]) / 2;
+		fx->clip_x = x + d[3] + fx->clip_rx;
+		fx->clip_y = y + d[0] + fx->clip_ry;
+		return;
+	}
+	bool circle = !strncasecmp(s, "circle(", 7);
+	if (!circle && strncasecmp(s, "ellipse(", 8)) return;
+	s += circle ? 7 : 8;
+	double rx = width * .5, ry = height * .5, cx = rx, cy = ry;
+	if (*s != ')' && strncmp(s, "at ", 3)) {
+		double extent = circle ? hypot(width, height) / sqrt(2) : width;
+		if (!effect_distance(&s, extent, scale, &rx)) return;
+		if (circle) ry = rx;
+		else if (!effect_distance(&s, height, scale, &ry)) return;
+	} else if (circle) rx = ry = fmin(rx, ry);
+	if (!strncmp(s, "at ", 3)) {
+		s += 3;
+		if (!effect_distance(&s, width, scale, &cx) ||
+		    !effect_distance(&s, height, scale, &cy)) return;
+	}
+	if (*s != ')') return;
+	fx->clip_kind = 2;
+	fx->clip_x = x + cx; fx->clip_y = y + cy;
+	fx->clip_rx = rx; fx->clip_ry = ry;
+}
+
+static void effect_filters(const char *p, struct plot_effects *fx)
+{
+	fx->brightness = fx->contrast = fx->saturation = 1;
+	while (p && *p) {
+		const char *arg = strchr(p, '(');
+		if (!arg) break;
+		char *end;
+		double v = strtod(arg + 1, &end);
+		if (end == arg + 1 || !isfinite(v) || v < 0) break;
+		if (*end == '%') { v /= 100; end++; }
+		if (*end != ')') break;
+		v = fmin(v, 16);
+		if (!strncasecmp(p, "brightness(", 11)) fx->brightness = v;
+		else if (!strncasecmp(p, "contrast(", 9)) fx->contrast = v;
+		else if (!strncasecmp(p, "grayscale(", 10)) fx->saturation = fmax(0, 1 - v);
+		else if (!strncasecmp(p, "saturate(", 9)) fx->saturation = v;
+		else if (!strncasecmp(p, "invert(", 7)) fx->invert = fmin(1, v);
+		else if (!strncasecmp(p, "opacity(", 8)) fx->opacity *= fmin(1, v);
+		else break;
+		fx->filter = true;
+		p = end + 1;
+		while (*p == ' ') p++;
+	}
+}
+
+static bool html_redraw_box_inner(const html_content *html, struct box *box,
+		int x_parent, int y_parent,
+		const struct rect *clip, const float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx, bool compositing);
+
 bool html_redraw_box(const html_content *html, struct box *box,
 		int x_parent, int y_parent,
 		const struct rect *clip, const float scale,
 		colour current_background_color,
 		const struct redraw_context *ctx)
+{
+	return html_redraw_box_inner(html, box, x_parent, y_parent, clip, scale,
+			current_background_color, ctx, false);
+}
+
+static bool html_redraw_box_inner(const html_content *html, struct box *box,
+		int x_parent, int y_parent,
+		const struct rect *clip, const float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx, bool compositing)
 {
 	const struct plotter_table *plot = ctx->plot;
 	int x, y;
@@ -1388,6 +1791,10 @@ bool html_redraw_box(const html_content *html, struct box *box,
 	if (box->style != NULL) {
 		overflow_x = css_computed_overflow_x(box->style);
 		overflow_y = css_computed_overflow_y(box->style);
+		const char *contain = css_computed_tokens(box->style, CSS_PROP_CONTAIN);
+		if (contain && (strstr(contain, "paint") || !strcmp(contain, "strict") ||
+		    !strcmp(contain, "content")))
+			overflow_x = overflow_y = CSS_OVERFLOW_HIDDEN;
 	}
 
 	/* avoid trivial FP maths */
@@ -1517,6 +1924,87 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		else box->flags |= PRINTED; /*it won't be printed anymore*/
 	}
 
+	/* Anonymous boxes may reuse their parent's style. Apply opacity
+	 * once to the element, leaving layout and hit testing unchanged. */
+	if (!compositing && box->node && box->style && box->type != BOX_TEXT) {
+		css_fixed opacity = html_animated_opacity((html_content *)html, box,
+				box_paint_opacity(box));
+		if (opacity <= 0)
+			return true;
+		struct plot_effects fx = { .opacity = (unsigned)((opacity * 255 + F_1 / 2) / F_1) };
+		fx.affine = box_effect_matrix(box,
+				&fx, x - border_left, y - border_top,
+				padding_width + border_left + border_right,
+				padding_height + border_top + border_bottom, scale);
+		const char *zoom = css_computed_tokens(box->style, CSS_PROP_ZOOM);
+		if (zoom) {
+			char *end;
+			double z = strtod(zoom, &end);
+			if (*end == '%') { z /= 100; end++; }
+			if (!*end && z > 0 && z <= 16 && z != 1) {
+				if (!fx.affine) { fx.a = 1; fx.d = 1; }
+				fx.a *= z; fx.b *= z; fx.c *= z; fx.d *= z;
+				fx.tx = fx.tx * z + (1 - z) * (x + padding_width * .5);
+				fx.ty = fx.ty * z + (1 - z) * y;
+				fx.affine = true;
+			}
+		}
+		const char *filter = css_computed_tokens(box->style, CSS_PROP_FILTER);
+		effect_filters(filter, &fx);
+		fx.blur = effect_blur(filter, scale);
+		fx.backdrop_blur = effect_blur(css_computed_tokens(box->style, CSS_PROP_BACKDROP_FILTER), scale);
+		fx.backdrop_x0 = x - border_left;
+		fx.backdrop_y0 = y - border_top;
+		fx.backdrop_x1 = x + padding_width + border_right;
+		fx.backdrop_y1 = y + padding_height + border_bottom;
+		effect_clip(css_computed_tokens(box->style, CSS_PROP_CLIP_PATH), &fx,
+				fx.backdrop_x0, fx.backdrop_y0, fx.backdrop_x1 - fx.backdrop_x0,
+				fx.backdrop_y1 - fx.backdrop_y0, scale);
+		fx.filter |= fx.clip_kind || fx.blur || fx.backdrop_blur;
+		if ((fx.opacity < 255 || fx.affine || fx.filter) && plot->opacity_begin && plot->opacity_end) {
+			struct rect area = {
+				.x0 = r.x0 > clip->x0 ? r.x0 : clip->x0,
+				.y0 = r.y0 > clip->y0 ? r.y0 : clip->y0,
+				.x1 = r.x1 < clip->x1 ? r.x1 : clip->x1,
+				.y1 = r.y1 < clip->y1 ? r.y1 : clip->y1
+			};
+			if (fx.affine) {
+				for (int i = 0; i < 4; i++) {
+					double px = i & 1 ? r.x1 : r.x0;
+					double py = i & 2 ? r.y1 : r.y0;
+					double dx = fmin(clip->x1, fmax(clip->x0, fx.a * px + fx.c * py + fx.tx));
+					double dy = fmin(clip->y1, fmax(clip->y0, fx.b * px + fx.d * py + fx.ty));
+					area.x0 = min(area.x0, (int)floor(dx));
+					area.y0 = min(area.y0, (int)floor(dy));
+					area.x1 = max(area.x1, (int)ceil(dx));
+					area.y1 = max(area.y1, (int)ceil(dy));
+				}
+			}
+			void *group = plot->opacity_begin(ctx, &area, &fx);
+			if (group) {
+				bool ok = html_redraw_box_inner(html, box, x_parent,
+						y_parent, clip, scale, current_background_color,
+						ctx, true);
+				plot->opacity_end(ctx, group);
+				return ok;
+			}
+		}
+	}
+
+	if (box->node && box->style && box_visible(box) && box->type != BOX_TEXT) {
+		const char *value = css_computed_tokens(box->style, CSS_PROP_BOX_SHADOW);
+		if (value) {
+			css_color current = 0;
+			struct css_shadow_layer shadow;
+			css_computed_color(box->style, &current);
+			struct rect bounds = {x - border_left, y - border_top,
+				x + padding_width + border_right, y + padding_height + border_bottom};
+			if (shadow_layer(value, scale, nscss_color_to_ns(current), &shadow) &&
+			    !shadow_paint(ctx, clip, bounds, shadow, current_background_color))
+				return false;
+		}
+	}
+
 	/* if visibility is hidden render children only */
 	if (!box_visible(box)) {
 		if ((ctx->plot->group_start) &&
@@ -1641,23 +2129,32 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			p.x1 = p.x1 + m_right < r.x1 ? p.x1 + m_right : r.x1;
 			p.y1 = p.y1 + m_bottom < r.y1 ? p.y1 + m_bottom : r.y1;
 		}
+		const char *bgclip = css_computed_tokens(bg_box->style, CSS_PROP_BACKGROUND_CLIP);
+		if (box->parent && bgclip && (!strcasecmp(bgclip, "padding-box") ||
+		    !strcasecmp(bgclip, "content-box"))) {
+			bool content_only = !strcasecmp(bgclip, "content-box");
+			p.x0 = max(p.x0, x + (content_only ? padding_left : 0));
+			p.y0 = max(p.y0, y + (content_only ? padding_top : 0));
+			p.x1 = min(p.x1, x + (content_only ? padding_left + width : padding_width));
+			p.y1 = min(p.y1, y + (content_only ? padding_top + height : padding_height));
+		}
 		/* valid clipping rectangles only */
 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
-			int radius = bg_box == box && box->parent ?
-					solid_box_radius(box, &html->unit_len_ctx,
-						padding_width + border_left + border_right,
-						padding_height + border_top + border_bottom, scale) : 0;
-			if (radius > 0) {
+			int radii[4];
+			if (bg_box == box && box->parent && (!bgclip || !strcasecmp(bgclip, "border-box")) &&
+			    solid_box_corners(box, &html->unit_len_ctx,
+					padding_width + border_left + border_right,
+					padding_height + border_top + border_bottom, scale, radii)) {
 				struct rect inner = { x, y, x + padding_width, y + padding_height };
 				struct rect outer = { x - border_left, y - border_top,
 						inner.x1 + border_right, inner.y1 + border_bottom };
 				rounded = true;
 				colour under = current_background_color;
 				colour border = nscss_color_to_ns(box->border[TOP].c);
-				if (border_top && !rounded_fill(ctx, outer, &p, radius, border, under))
+				if (border_top && !rounded_fill(ctx, outer, &p, radii, 0, border, under))
 					return false;
 				current_background_color = nscss_color_to_ns(box_background_colour(box));
-				if (!rounded_fill(ctx, inner, &p, max(0, radius - border_top),
+				if (!rounded_fill(ctx, inner, &p, radii, border_top,
 						current_background_color, border_top ? border : under))
 					return false;
 			} else if (!html_redraw_background(x, y, box, scale, &p,
@@ -1902,6 +2399,8 @@ bool html_redraw_box(const html_content *html, struct box *box,
 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
 	}
 
+	const char *appearance = css_computed_tokens(box->style, CSS_PROP_APPEARANCE);
+	bool native_control = !appearance || strcasecmp(appearance, "none");
 	if (box->object && width != 0 && height != 0) {
 		struct content_redraw_data obj_data;
 
@@ -1922,7 +2421,48 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			obj_data.y /= scale;
 		}
 
-		if (!content_redraw(box->object, &obj_data, &r, ctx)) {
+		struct rect image_clip = r;
+		const char *fit = css_computed_tokens(box->style, CSS_PROP_OBJECT_FIT);
+		const char *position = css_computed_tokens(box->style, CSS_PROP_OBJECT_POSITION);
+		if (content_get_type(box->object) == CONTENT_IMAGE && fit &&
+		    width > 0 && height > 0 && content_get_width(box->object) > 0 &&
+		    content_get_height(box->object) > 0) {
+			double iw = content_get_width(box->object);
+			double ih = content_get_height(box->object);
+			double factor = fmin(width / iw, height / ih);
+			if (!strcasecmp(fit, "cover")) factor = fmax(width / iw, height / ih);
+			else if (!strcasecmp(fit, "none")) factor = scale;
+			else if (!strcasecmp(fit, "scale-down")) factor = fmin(factor, scale);
+			else if (strcasecmp(fit, "contain")) factor = 0;
+			if (factor > 0 && iw * factor < 1048576 && ih * factor < 1048576) {
+				int ox = obj_data.x, oy = obj_data.y;
+				obj_data.width = fmax(1, round(iw * factor));
+				obj_data.height = fmax(1, round(ih * factor));
+				double px = 50, py = 50;
+				if (position) {
+					char *end;
+					double first = strtod(position, &end);
+					if (end != position && *end == '%' && fabs(first) < 10000) {
+						px = first;
+						const char *second = end + 1;
+						double other = strtod(second, &end);
+						if (end != second && *end == '%' && fabs(other) < 10000)
+							py = other;
+					}
+					if (strstr(position, "left")) px = 0;
+					if (strstr(position, "right")) px = 100;
+					if (strstr(position, "top")) py = 0;
+					if (strstr(position, "bottom")) py = 100;
+				}
+				obj_data.x += (int)round((width - obj_data.width) * px / 100);
+				obj_data.y += (int)round((height - obj_data.height) * py / 100);
+				if (image_clip.x0 < ox) image_clip.x0 = ox;
+				if (image_clip.y0 < oy) image_clip.y0 = oy;
+				if (image_clip.x1 > ox + width) image_clip.x1 = ox + width;
+				if (image_clip.y1 > oy + height) image_clip.y1 = oy + height;
+			}
+		}
+		if (!content_redraw(box->object, &obj_data, &image_clip, ctx)) {
 			/* Show image fail */
 			/* Unicode (U+FFFC) 'OBJECT REPLACEMENT CHARACTER' */
 			const char *obj = "\xef\xbf\xbc";
@@ -1977,12 +2517,12 @@ bool html_redraw_box(const html_content *html, struct box *box,
 				x + padding_left,
 				y + padding_top, &r, ctx);
 
-	} else if (box->gadget && box->gadget->type == GADGET_CHECKBOX) {
+	} else if (native_control && box->gadget && box->gadget->type == GADGET_CHECKBOX) {
 		if (!html_redraw_checkbox(x + padding_left, y + padding_top,
 				width, height, box->gadget->selected, ctx))
 			return false;
 
-	} else if (box->gadget && box->gadget->type == GADGET_RADIO) {
+	} else if (native_control && box->gadget && box->gadget->type == GADGET_RADIO) {
 		if (!html_redraw_radio(x + padding_left, y + padding_top,
 				width, height, box->gadget->selected, ctx))
 			return false;
@@ -2053,13 +2593,15 @@ bool html_redraw_box(const html_content *html, struct box *box,
 			return false;
 		}
 
-		if (HTML_SCROLLBAR_WIDTH && box->scroll_x != NULL)
+		const char *scrollbar = css_computed_tokens(box->style, CSS_PROP_SCROLLBAR_WIDTH);
+		bool draw_bars = HTML_SCROLLBAR_WIDTH && (!scrollbar || strcasecmp(scrollbar, "none"));
+		if (draw_bars && box->scroll_x != NULL)
 			scrollbar_redraw(box->scroll_x,
 					x_parent + box->x,
 					y_parent + box->y + box->padding[TOP] +
 					box->height + box->padding[BOTTOM] -
 					HTML_SCROLLBAR_WIDTH, clip, scale, ctx);
-		if (HTML_SCROLLBAR_WIDTH && box->scroll_y != NULL)
+		if (draw_bars && box->scroll_y != NULL)
 			scrollbar_redraw(box->scroll_y,
 					x_parent + box->x + box->padding[LEFT] +
 					box->width + box->padding[RIGHT] -

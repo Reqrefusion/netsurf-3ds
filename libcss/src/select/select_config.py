@@ -84,7 +84,7 @@ style = {
     ('flex_grow', 1, 'fixed', 'CSS_FLEX_GROW_SET'),
     ('flex_shrink', 1, 'fixed', 'CSS_FLEX_SHRINK_SET'),
     ('font_size', 4, 'length', 'CSS_FONT_SIZE_DIMENSION'),
-    ('height', 2, 'length', 'CSS_HEIGHT_SET'),
+    ('height', 2, (('length', None, 'calc'),), 'CSS_HEIGHT_SET'),
     ('line_height', 2, 'length', None, None, None, 'get'),
     ('list_style_image', 1, 'string'),
     ('margin_top', 2, 'length', 'CSS_MARGIN_SET'),

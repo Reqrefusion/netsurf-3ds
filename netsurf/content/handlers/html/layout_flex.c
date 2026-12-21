@@ -31,6 +31,9 @@
  * layout_minmax_X() and layout_X().
  */
 
+#include <stdlib.h>
+#include <math.h>
+#include <limits.h>
 #include <string.h>
 
 #include "utils/log.h"
@@ -59,10 +62,13 @@ struct flex_item_data {
 	int min_cross;
 	int max_cross;
 
+	int32_t order;
+	size_t source_index;
 	int target_main_size;
 	int base_size;
 	int main_size;
 	size_t line;
+	int grid_span;
 
 	bool freeze;
 	bool min_violation;
@@ -77,6 +83,8 @@ struct flex_line_data {
 	int cross_size;
 
 	int used_main_size;
+	int gaps;
+	int in_flow;
 	int main_auto_margin_count;
 
 	int pos;
@@ -99,6 +107,8 @@ struct flex_ctx {
 
 	int available_main;
 	int available_cross;
+	int main_gap;
+	int cross_gap;
 
 	bool horizontal;
 	bool main_reversed;
@@ -290,9 +300,18 @@ static inline bool layout_flex__base_and_main_sizes(
 
 	if (ctx->horizontal == false) {
 		if (b->width == AUTO) {
-			b->width = min(max(content_min_width, available_width),
-					content_max_width);
-			b->width -= lh__delta_outer_width(b);
+			/* A single-line column has a definite cross axis. Size a
+			 * stretched child before measuring its wrapped content. */
+			if (ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
+			    lh__box_align_self(ctx->flex, b) == CSS_ALIGN_SELF_STRETCH &&
+			    available_width >= 0 && available_width != UNKNOWN_WIDTH) {
+				b->width = max(0, available_width - lh__delta_outer_width(b));
+				if (item->max_cross >= 0) b->width = min(b->width, item->max_cross);
+				b->width = max(b->width, item->min_cross);
+			} else {
+				b->width = min(max(content_min_width, available_width),
+						content_max_width) - lh__delta_outer_width(b);
+			}
 		}
 
 		if (!layout_flex_item(ctx, item, b->width)) {
@@ -333,6 +352,34 @@ static inline bool layout_flex__base_and_main_sizes(
 	return true;
 }
 
+/* Keep the DOM and box sibling chain intact for event dispatch. */
+static int flex_compare_items(const void *a, const void *b)
+{
+	const struct flex_item_data *x = a, *y = b;
+	if (x->order != y->order)
+		return x->order < y->order ? -1 : 1;
+	return (x->source_index > y->source_index) -
+			(x->source_index < y->source_index);
+}
+
+static int flex_gap(const struct flex_ctx *ctx, bool column, int extent)
+{
+	css_fixed length = 0;
+	css_unit unit = CSS_UNIT_PX;
+	const css_computed_style *style = ctx->flex->style;
+	uint8_t type = column ? css_computed_column_gap(style, &length, &unit) :
+			css_computed_row_gap(style, &length, &unit);
+	if (type != CSS_COLUMN_GAP_SET || length <= 0)
+		return 0;
+	if (unit == CSS_UNIT_PCT) {
+		if (extent <= 0 || extent == AUTO || extent == UNKNOWN_WIDTH)
+			return 0;
+		return (int)((int64_t)extent * length / (100 * F_1));
+	}
+	return FIXTOINT(css_unit_len2device_px(style, ctx->unit_len_ctx,
+			length, unit));
+}
+
 /**
  * Fill out all item's data in a flex container.
  *
@@ -365,6 +412,8 @@ static void layout_flex_ctx__populate_item_data(
 				b, b->width);
 
 		item->box = b;
+		item->source_index = i - 1;
+		css_computed_order(b->style, &item->order);
 		item->basis = css_computed_flex_basis(b->style,
 				&item->basis_length, &item->basis_unit);
 
@@ -373,6 +422,8 @@ static void layout_flex_ctx__populate_item_data(
 
 		layout_flex__base_and_main_sizes(ctx, item, available_width);
 	}
+	if (i > 1)
+		qsort(ctx->item.data, i, sizeof(*ctx->item.data), flex_compare_items);
 }
 
 /**
@@ -432,20 +483,22 @@ static struct flex_line_data *layout_flex__build_line(struct flex_ctx *ctx,
 		struct flex_item_data *item = &ctx->item.data[item_index];
 		struct box *b = item->box;
 		int pos_main;
+		int gap = line->in_flow ? ctx->main_gap : 0;
 
 		pos_main = ctx->horizontal ?
 				item->main_size :
 				b->height + lh__delta_outer_main(ctx->flex, b);
 
 		if (ctx->wrap == CSS_FLEX_WRAP_NOWRAP ||
-		    pos_main + used_main <= ctx->available_main ||
+		    pos_main + used_main + gap <= ctx->available_main ||
 		    lh__box_is_absolute(item->box) ||
 		    ctx->available_main == AUTO ||
-		    line->count == 0 ||
-		    pos_main == 0) {
+		    line->in_flow == 0) {
 			if (lh__box_is_absolute(item->box) == false) {
 				line->main_size += item->main_size;
-				used_main += pos_main;
+				used_main += pos_main + gap;
+				line->gaps += gap;
+				line->in_flow++;
 
 				if (b->margin[start_side] == AUTO) {
 					line->main_auto_margin_count++;
@@ -520,6 +573,8 @@ static inline int layout_flex__remaining_free_main(
 	for (size_t i = line->first; i < item_count; i++) {
 		struct flex_item_data *item = &ctx->item.data[i];
 
+		if (lh__box_is_absolute(item->box))
+			continue;
 		if (item->freeze) {
 			remaining_free_main -= item->target_main_size;
 		} else {
@@ -586,7 +641,14 @@ static inline int layout_flex__get_min_max_violations(
 					item->min_main);
 		}
 
-		if (target_main_size < item->box->min_width) {
+		/* The automatic minimum is content-based on the horizontal
+		 * main axis only. An explicit min-width:0 permits shrinking. */
+		css_fixed min_value;
+		css_unit min_unit;
+		if (ctx->horizontal && item->box->style &&
+		    css_computed_min_width(item->box->style, &min_value, &min_unit) ==
+				CSS_MIN_WIDTH_AUTO &&
+		    target_main_size < item->box->min_width) {
 			target_main_size = item->box->min_width;
 			item->min_violation = true;
 			NSLOG(flex, DEEPDEBUG, "Violation: box min_width: %i",
@@ -716,6 +778,7 @@ static bool layout_flex__resolve_line(
 		available_main = INT_MAX;
 	}
 
+	available_main -= line->gaps;
 	grow = (line->main_size < available_main);
 	initial_free_main = available_main;
 
@@ -727,6 +790,14 @@ static bool layout_flex__resolve_line(
 
 	for (size_t i = line->first; i < item_count; i++) {
 		struct flex_item_data *item = &ctx->item.data[i];
+
+		/* Out-of-flow children retain a static position but consume
+		 * neither free space nor a share of the flex factors. */
+		if (lh__box_is_absolute(item->box)) {
+			item->target_main_size = item->main_size;
+			layout_flex__item_freeze(line, item);
+			continue;
+		}
 
 		/* 3. Size inflexible items */
 		if (grow) {
@@ -813,6 +884,10 @@ static bool layout_flex__place_line_items_main(
 	int extra_remainder = 0;
 	int extra = 0;
 
+	int placed = 0, previous_offset = 0;
+	int free_space = 0;
+	int justify = css_computed_justify_content(ctx->flex->style);
+	line->used_main_size += line->gaps;
 	if (ctx->main_reversed) {
 		main_pos = lh__box_size_main(ctx->horizontal, ctx->flex) -
 				main_pos;
@@ -826,6 +901,8 @@ static bool layout_flex__place_line_items_main(
 
 			extra_remainder = extra % line->main_auto_margin_count;
 			extra /= line->main_auto_margin_count;
+		} else {
+			free_space = ctx->available_main - line->used_main_size;
 		}
 	}
 
@@ -853,11 +930,38 @@ static bool layout_flex__place_line_items_main(
 		box_pos_main = ctx->horizontal ? &b->x : &b->y;
 
 		if (!lh__box_is_absolute(b)) {
+			/* Use cumulative offsets to avoid losing fractional pixels. */
+			int offset = 0;
+			int n = line->in_flow;
+			switch (justify) {
+			case CSS_JUSTIFY_CONTENT_CENTER:
+				offset = free_space / 2;
+				break;
+			case CSS_JUSTIFY_CONTENT_FLEX_END:
+				offset = free_space;
+				break;
+			case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:
+				if (n > 1)
+					offset = (int64_t)free_space * placed / (n - 1);
+				break;
+			case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
+				offset = (int64_t)free_space * (2 * placed + 1) / (2 * n);
+				break;
+			case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
+				offset = (int64_t)free_space * (placed + 1) / (n + 1);
+				break;
+			}
+			main_pos += (ctx->main_reversed ? -1 : 1) *
+					(offset - previous_offset + (placed ? ctx->main_gap : 0));
+			previous_offset = offset;
+			placed++;
 			if (b->margin[main_start] == AUTO) {
-				extra_pre = extra + extra_remainder;
+				extra_pre = extra + (extra_remainder > 0);
+				if (extra_remainder > 0) extra_remainder--;
 			}
 			if (b->margin[main_end] == AUTO) {
-				extra_post = extra + extra_remainder;
+				extra_post = extra + (extra_remainder > 0);
+				if (extra_remainder > 0) extra_remainder--;
 			}
 			extra_total = extra_pre + extra_post;
 
@@ -923,6 +1027,12 @@ static bool layout_flex__collect_items_into_lines(
 			return false;
 		}
 
+		if (!ctx->horizontal && ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
+		    ctx->available_cross >= 0 && ctx->available_cross != UNKNOWN_WIDTH)
+			line->cross_size = ctx->available_cross;
+		if (ctx->line.count > 1)
+			ctx->cross_size += ctx->cross_gap;
+		line->main_size += line->gaps;
 		ctx->cross_size += line->cross_size;
 		if (ctx->main_size < line->main_size) {
 			ctx->main_size = line->main_size;
@@ -961,7 +1071,7 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 		switch (lh__box_align_self(ctx->flex, b)) {
 		default:
 		case CSS_ALIGN_SELF_STRETCH:
-			if (lh__box_size_cross_is_auto(ctx->horizontal, b)) {
+			if (cross_free_space != 0 && lh__box_size_cross_is_auto(ctx->horizontal, b)) {
 				*box_size_cross += cross_free_space;
 
 				/* Relayout children for stretch. */
@@ -1003,36 +1113,402 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
 static void layout_flex__place_lines(struct flex_ctx *ctx)
 {
 	bool reversed = ctx->wrap == CSS_FLEX_WRAP_WRAP_REVERSE;
-	int line_pos = reversed ? ctx->cross_size : 0;
-	int post_multiplier = reversed ? 0 : 1;
-	int pre_multiplier = reversed ? -1 : 0;
-	int extra_remainder = 0;
-	int extra = 0;
+	int n = (int)ctx->line.count;
+	int space = 0, pos = 0;
+	int align = css_computed_align_content(ctx->flex->style);
+	if (ctx->available_cross != AUTO && ctx->available_cross != UNKNOWN_WIDTH &&
+	    ctx->available_cross > ctx->cross_size)
+		space = ctx->available_cross - ctx->cross_size;
+	if (ctx->wrap == CSS_FLEX_WRAP_NOWRAP)
+		align = CSS_ALIGN_CONTENT_STRETCH;
 
-	if (ctx->available_cross != AUTO &&
-	    ctx->available_cross > ctx->cross_size &&
-	    ctx->line.count > 0) {
-		extra = ctx->available_cross - ctx->cross_size;
-
-		extra_remainder = extra % ctx->line.count;
-		extra /= ctx->line.count;
-	}
-
-	for (size_t i = 0; i < ctx->line.count; i++) {
+	for (int i = 0; i < n; i++) {
 		struct flex_line_data *line = &ctx->line.data[i];
+		int offset = 0, extra = 0;
+		switch (align) {
+		case CSS_ALIGN_CONTENT_STRETCH:
+			extra = space / n + (i < space % n);
+			break;
+		case CSS_ALIGN_CONTENT_FLEX_END:
+			offset = space;
+			break;
+		case CSS_ALIGN_CONTENT_CENTER:
+			offset = space / 2;
+			break;
+		case CSS_ALIGN_CONTENT_SPACE_BETWEEN:
+			if (n > 1)
+				offset = (int64_t)space * i / (n - 1);
+			break;
+		case CSS_ALIGN_CONTENT_SPACE_AROUND:
+			offset = (int64_t)space * (2 * i + 1) / (2 * n);
+			break;
+		case CSS_ALIGN_CONTENT_SPACE_EVENLY:
+			offset = (int64_t)space * (i + 1) / (n + 1);
+			break;
+		}
+		line->pos = pos + offset;
+		if (reversed)
+			line->pos = ctx->cross_size + space - line->pos -
+					line->cross_size - extra;
+		layout_flex__place_line_items_cross(ctx, line, extra);
+		pos += line->cross_size + extra + ctx->cross_gap;
+	}
+}
 
-		line_pos += pre_multiplier * line->cross_size;
-		line->pos = line_pos;
-		line_pos += post_multiplier * line->cross_size +
-				extra + extra_remainder;
+/* Bounded track list for small screens. Templates are resolved against
+ * the available content width each time the viewport changes. */
+#define GRID_TRACKS 32
+struct grid_track { int size; double weight; };
 
-		layout_flex__place_line_items_cross(ctx, line,
-				extra + extra_remainder);
+static const char *grid_space(const char *s)
+{
+	while (*s == ' ') s++;
+	return s;
+}
 
-		if (extra_remainder > 0) {
-			extra_remainder--;
+static const char *grid_track_read(const char *s, int extent, struct grid_track *t)
+{
+	s = grid_space(s);
+	if (!strncmp(s, "auto", 4)) {
+		t->weight = 1;
+		return s + 4;
+	}
+	char *end;
+	double value = strtod(s, &end);
+	if (end == s || !isfinite(value) || value < 0 || value > 65536) return NULL;
+	if (!strncmp(end, "fr", 2)) {
+		t->weight = value;
+		return end + 2;
+	}
+	if (*end == '%') {
+		if (extent < 0 || extent > 1048576) return NULL;
+		value *= extent / 100.0;
+		end++;
+	} else if (!strncmp(end, "px", 2)) end += 2;
+	else if (value != 0) return NULL;
+	if (value > 1048576) return NULL;
+	t->size = (int)round(value);
+	return end;
+}
+
+static int grid_template(const char *s, struct grid_track *tracks, int extent,
+		int gap, size_t items)
+{
+	int n = 0;
+	if (!s || !strcmp(s, "none")) return 0;
+	while (*(s = grid_space(s)) && n < GRID_TRACKS) {
+		struct grid_track track = {0};
+		int count = 1;
+		bool repeat = !strncmp(s, "repeat(", 7);
+		bool automatic = false, fit = false;
+		if (repeat) {
+			s = grid_space(s + 7);
+			fit = !strncmp(s, "auto-fit", 8);
+			automatic = fit || !strncmp(s, "auto-fill", 9);
+			if (automatic) s += fit ? 8 : 9;
+			else {
+				char *end;
+				long v = strtol(s, &end, 10);
+				if (v < 1 || v > GRID_TRACKS) return 0;
+				count = (int)v;
+				s = end;
+			}
+			s = grid_space(s);
+			if (*s != ',') return 0;
+			s = grid_space(s + 1);
+		}
+		if (!strncmp(s, "minmax(", 7)) {
+			s = grid_track_read(s + 7, extent, &track);
+			if (!s || *(s = grid_space(s)) != ',') return 0;
+			struct grid_track upper = {0};
+			s = grid_track_read(s + 1, extent, &upper);
+			if (!s || *(s = grid_space(s)) != ')') return 0;
+			s++;
+			track.weight = upper.weight;
+			if (!upper.weight) track.size = max(track.size, upper.size);
+		} else {
+			s = grid_track_read(s, extent, &track);
+			if (!s) return 0;
+		}
+		if (repeat) {
+			s = grid_space(s);
+			if (*s != ')') return 0;
+			s++;
+			if (automatic) {
+				if (track.size <= 0 || extent < 0 || extent > 1048576) return 0;
+				count = max(1, (extent + gap) / (track.size + gap));
+				count = min(count, GRID_TRACKS);
+				if (fit && items && items < (size_t)count) count = (int)items;
+			}
+		}
+		if (count > GRID_TRACKS - n) return 0;
+		while (count-- > 0) tracks[n++] = track;
+	}
+	return n;
+}
+
+static void grid_distribute(struct grid_track *tracks, int n, int available, int gap)
+{
+	double weight = 0;
+	int space = available - gap * (n - 1);
+	for (int i = 0; i < n; i++) {
+		space -= tracks[i].size;
+		weight += tracks[i].weight;
+	}
+	for (int i = 0; i < n && weight > 0 && space > 0; i++) {
+		int extra = (int)round(space * tracks[i].weight / weight);
+		tracks[i].size += extra;
+		space -= extra;
+		weight -= tracks[i].weight;
+	}
+}
+
+struct grid_axis { int start, span; };
+
+static struct grid_axis grid_axis_value(const char *a, const char *b, int count)
+{
+	struct grid_axis axis = {-1, 1};
+	if (a) {
+		a = grid_space(a);
+		long first = strtol(a, NULL, 10);
+		if (first > 0 && first <= count) axis.start = (int)first - 1;
+		if (first < -1 && first >= -count - 1) axis.start = count + (int)first + 1;
+		if (!strncmp(a, "span ", 5)) b = a;
+	}
+	if (b) {
+		b = grid_space(b);
+		if (!strncmp(b, "span ", 5)) {
+			long span = strtol(b + 5, NULL, 10);
+			if (span > 0 && span <= count) axis.span = (int)span;
+		} else if (axis.start >= 0) {
+			long end = strtol(b, NULL, 10);
+			if (end < 0 && end >= -count - 1) end += count + 2;
+			if (end > axis.start + 1 && end <= count + 1)
+				axis.span = (int)end - 1 - axis.start;
 		}
 	}
+	if (axis.start >= 0) axis.span = min(axis.span, count - axis.start);
+	return axis;
+}
+
+static const char *next_line_number(const char *text)
+{
+	const char *p = text ? strchr(text, '/') : NULL;
+	return p ? p + 1 : NULL;
+}
+
+/* Names borrow their bytes from the computed value only during layout. */
+struct grid_region {
+	const char *name;
+	size_t len;
+	int x, y, last_x, last_y, cells;
+};
+
+static int grid_regions(const char *p, struct grid_region *areas, int *cols, int *rows)
+{
+	int count = 0, width = 0, y = 0;
+	if (!p) return 0;
+	while (*(p = grid_space(p))) {
+		if (*p++ != '"' || y == GRID_TRACKS) return 0;
+		int x = 0;
+		while (*p && *p != '"') {
+			if (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r') { p++; continue; }
+			if (x == GRID_TRACKS) return 0;
+			if (*p == '.') {
+				while (*p == '.') p++;
+			} else {
+				size_t len = strcspn(p, ".\" \n\t\r");
+				int k = 0;
+				for (; k < count; k++)
+					if (areas[k].len == len && !memcmp(areas[k].name, p, len)) break;
+				if (k == count) {
+					if (count == 64) return 0;
+					areas[count++] = (struct grid_region){p, len, x, y, x, y, 0};
+				}
+				areas[k].x = min(areas[k].x, x);
+				areas[k].last_x = max(areas[k].last_x, x);
+				areas[k].last_y = y;
+				areas[k].cells++;
+				p += len;
+			}
+			x++;
+		}
+		if (!x || (width && width != x) || *p != '"') return 0;
+		p++;
+		width = x;
+		y++;
+	}
+	for (int k = 0; k < count; k++) {
+		const struct grid_region *a = &areas[k];
+		if ((a->last_x - a->x + 1) * (a->last_y - a->y + 1) != a->cells) return 0;
+	}
+	*cols = width;
+	*rows = y;
+	return count;
+}
+
+static bool layout_grid_tracks(struct flex_ctx *ctx, struct box *grid, int width)
+{
+	struct grid_track tracks[GRID_TRACKS] = {{0}}, rows[GRID_TRACKS] = {{0}};
+	int gx = flex_gap(ctx, true, width), gy = flex_gap(ctx, false, grid->height);
+	int n = grid_template(css_computed_tokens(grid->style, CSS_PROP_GRID_TEMPLATE_COLUMNS),
+			tracks, width, gx, ctx->item.count);
+	int nr = grid_template(css_computed_tokens(grid->style, CSS_PROP_GRID_TEMPLATE_ROWS),
+			rows, grid->height, gy, ctx->item.count);
+	struct grid_region *areas = NULL;
+	const char *template = css_computed_tokens(grid->style, CSS_PROP_GRID_TEMPLATE_AREAS);
+	int cols = 0, lines = 0, regions = 0;
+	if (template) {
+		areas = malloc(64 * sizeof(*areas));
+		if (!areas) return false;
+		regions = grid_regions(template, areas, &cols, &lines);
+	}
+	while (n < cols) tracks[n++].weight = 1;
+	while (nr < lines) rows[nr++].weight = 1;
+	if (!n) { n = 1; tracks[0].size = width; }
+	grid_distribute(tracks, n, width, gx);
+	if (nr && grid->height != AUTO) grid_distribute(rows, nr, grid->height, gy);
+	int offsets[GRID_TRACKS + 1] = {0};
+	for (int j = 0; j < n; j++) offsets[j + 1] = offsets[j] + tracks[j].size + gx;
+	const char *flow = css_computed_tokens(grid->style, CSS_PROP_GRID_AUTO_FLOW);
+	bool down = flow && strstr(flow, "column") && nr > 0;
+	bool dense = flow && strstr(flow, "dense");
+	struct grid_track implicit = {0};
+	const char *auto_rows = css_computed_tokens(grid->style, CSS_PROP_GRID_AUTO_ROWS);
+	if (auto_rows) grid_track_read(auto_rows, grid->height, &implicit);
+	/* A row occupancy bitmap allows spanning items to reserve cells without
+	 * changing source order. Always leave enough implicit rows for auto flow. */
+	if (ctx->item.count > (INT_MAX - GRID_TRACKS) / 2) { free(areas); return false; }
+	int count = (int)ctx->item.count, capacity = GRID_TRACKS + count * 2;
+	struct grid_row { uint32_t used; int size; int y; };
+	struct grid_row *layout = calloc(capacity, sizeof(*layout));
+	if (!layout) { free(areas); return false; }
+	for (int i = 0; i < capacity; i++)
+		layout[i].size = i < nr ? rows[i].size : implicit.size;
+	int cursor = 0, used = nr;
+	for (int i = 0; i < count; i++) {
+		struct flex_item_data *item = &ctx->item.data[i];
+		struct box *b = item->box;
+		if (lh__box_is_absolute(b)) continue;
+		const char *column = css_computed_tokens(b->style, CSS_PROP_GRID_COLUMN);
+		const char *row = css_computed_tokens(b->style, CSS_PROP_GRID_ROW);
+		const char *area = css_computed_tokens(b->style, CSS_PROP_GRID_AREA);
+		const char *second = next_line_number(area);
+		const char *third = next_line_number(second);
+		const char *fourth = next_line_number(third);
+		struct grid_axis cx = grid_axis_value(column ? column : second,
+				column ? next_line_number(column) : fourth, n);
+		struct grid_axis cy = grid_axis_value(row ? row : area,
+				row ? next_line_number(row) : third, max(nr, 1 + count));
+		if (area && !second) {
+			for (int k = 0; k < regions; k++) {
+				const struct grid_region *a = &areas[k];
+				if (strlen(area) != a->len || memcmp(area, a->name, a->len)) continue;
+				if (!column) cx = (struct grid_axis){a->x, a->last_x - a->x + 1};
+				if (!row) cy = (struct grid_axis){a->y, a->last_y - a->y + 1};
+				break;
+			}
+		}
+		if (cy.span > GRID_TRACKS) cy.span = GRID_TRACKS;
+		int pos = dense || cy.start >= 0 ? 0 : cursor;
+		int col, line;
+		uint32_t mask;
+		for (;;) {
+			bool vertical = down && pos < n * nr;
+			col = cx.start >= 0 ? cx.start : (vertical ? pos / nr : pos % n);
+			line = cy.start >= 0 ? cy.start : (vertical ? pos % nr : pos / n);
+			if (line > capacity - cy.span) {
+				/* Grow for unusually tall automatic spans. */
+				if (capacity > INT_MAX / 2 || (size_t)capacity > SIZE_MAX / sizeof(*layout) / 2)
+					goto fail;
+				struct grid_row *larger = realloc(layout, sizeof(*layout) * capacity * 2);
+				if (!larger) goto fail;
+				layout = larger;
+				for (int r = capacity; r < capacity * 2; r++)
+					layout[r] = (struct grid_row){ .size = implicit.size };
+				capacity *= 2;
+			}
+			bool fits = col + cx.span <= n;
+			mask = fits ? (uint32_t)(((UINT64_C(1) << cx.span) - 1) << col) : 0;
+			if (cx.start >= 0 && cy.start >= 0) break;
+			for (int r = line; fits && r < line + cy.span; r++)
+				if (layout[r].used & mask) fits = false;
+			if (fits) break;
+			if (cy.start >= 0 && pos >= n * max(nr, 1)) {
+				/* Explicit row with no remaining free tracks. */
+				col = 0;
+				mask = (uint32_t)((UINT64_C(1) << cx.span) - 1);
+				break;
+			}
+			pos++;
+		}
+		for (int r = line; r < line + cy.span; r++) layout[r].used |= mask;
+		used = max(used, line + cy.span);
+		item->line = line;
+		item->grid_span = cy.span;
+		if (cy.start < 0) cursor = pos + 1;
+		int span = cx.span;
+		int cell = offsets[col + span] - offsets[col] - gx;
+		int w, h, lo, hi, hmin, hmax;
+		b->float_container = grid;
+		layout_find_dimensions(ctx->unit_len_ctx, cell, -1, b, b->style,
+				&w, &h, &hi, &lo, &hmax, &hmin, b->margin, b->padding, b->border);
+		b->float_container = NULL;
+		const char *justify = css_computed_tokens(b->style, CSS_PROP_JUSTIFY_SELF);
+		if (!justify || !strcmp(justify, "auto"))
+			justify = css_computed_tokens(grid->style, CSS_PROP_JUSTIFY_ITEMS);
+		if (w == AUTO && justify && (!strcmp(justify, "center") ||
+		    !strcmp(justify, "start") || !strcmp(justify, "end")) &&
+		    b->max_width != UNKNOWN_MAX_WIDTH)
+			w = max(0, min(cell, b->max_width) - lh__delta_outer_width(b));
+		if (w == AUTO) w = max(0, cell - lh__delta_outer_width(b));
+		if (hi >= 0 && w > hi) w = hi;
+		if (lo > w && lo != AUTO) w = lo;
+		b->width = w;
+		b->height = h;
+		if (!layout_flex_item(ctx, item, w)) goto fail;
+		b->x = grid->padding[LEFT] + offsets[col] + lh__non_auto_margin(b, LEFT) +
+				b->border[LEFT].width;
+		if (justify) {
+			int spare = cell - b->width - lh__delta_outer_width(b);
+			if (!strcmp(justify, "center")) b->x += spare / 2;
+			else if (!strcmp(justify, "end")) b->x += spare;
+		}
+		int need = b->height + lh__delta_outer_height(b);
+		for (int r = line; r < line + cy.span - 1; r++) need -= layout[r].size + gy;
+		int last = line + cy.span - 1;
+		layout[last].size = max(layout[last].size, need);
+	}
+	int y = 0;
+	for (int i = 0; i < used; i++) {
+		layout[i].y = y;
+		int64_t next = (int64_t)y + layout[i].size + (i + 1 < used ? gy : 0);
+		if (next > INT_MAX) goto fail;
+		y = (int)next;
+	}
+	for (int i = 0; i < count; i++) {
+		struct flex_item_data *item = &ctx->item.data[i];
+		struct box *b = item->box;
+		if (lh__box_is_absolute(b)) continue;
+		b->y = grid->padding[TOP] + layout[item->line].y + lh__non_auto_margin(b, TOP) +
+				b->border[TOP].width;
+		int last = (int)item->line + item->grid_span - 1;
+		int spare = layout[last].y + layout[last].size - layout[item->line].y -
+				b->height - lh__delta_outer_height(b);
+		switch (lh__box_align_self(grid, b)) {
+		case CSS_ALIGN_SELF_CENTER: b->y += spare / 2; break;
+		case CSS_ALIGN_SELF_FLEX_END: b->y += spare; break;
+		default: break;
+		}
+	}
+	if (grid->height == AUTO) grid->height = y;
+	free(areas);
+	free(layout);
+	return true;
+fail:
+	free(areas);
+	free(layout);
+	return false;
 }
 
 /**
@@ -1080,7 +1556,16 @@ bool layout_flex(struct box *flex, int available_width,
 	NSLOG(flex, DEEPDEBUG, "box %p: available_cross: %i",
 			flex, ctx->available_cross);
 
+	ctx->main_gap = flex_gap(ctx, ctx->horizontal, ctx->available_main);
+	ctx->cross_gap = flex_gap(ctx, !ctx->horizontal, ctx->available_cross);
 	layout_flex_ctx__populate_item_data(ctx, flex, available_width);
+
+	uint8_t display = css_computed_display_static(flex->style);
+	if (display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID) {
+		success = layout_grid_tracks(ctx, flex, available_width);
+		if (!success) goto cleanup;
+		goto constrain_height;
+	}
 
 	/* Place items onto lines. */
 	success = layout_flex__collect_items_into_lines(ctx);
@@ -1088,6 +1573,14 @@ bool layout_flex(struct box *flex, int available_width,
 		goto cleanup;
 	}
 
+	/* Determine the constrained cross size before centering children.
+	 * Otherwise min-height adds all free space below a single row. */
+	if (ctx->horizontal && flex->height == AUTO) {
+		int used = ctx->cross_size;
+		if (max_height >= 0) used = min(used, max_height);
+		if (min_height > 0) used = max(used, min_height);
+		ctx->available_cross = used;
+	}
 	layout_flex__place_lines(ctx);
 
 	if (flex->height == AUTO) {
@@ -1096,6 +1589,7 @@ bool layout_flex(struct box *flex, int available_width,
 				ctx->main_size;
 	}
 
+constrain_height:
 	if (flex->height != AUTO) {
 		if (max_height >= 0 && flex->height > max_height) {
 			flex->height = max_height;

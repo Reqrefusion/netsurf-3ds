@@ -23,6 +23,21 @@ prologue Document()
 
 init Document(struct dom_document *document::node);
 
+method Document::elementFromPoint()
+%{
+	html_content *html = NULL;
+	dom_node *node = NULL;
+	double x = duk_to_number(ctx, 0);
+	double y = duk_to_number(ctx, 1);
+	if (dom_node_get_user_data(priv->parent.node,
+			corestring_dom___ns_key_html_content_data, &html) == DOM_NO_ERR &&
+	    html != NULL && x >= 0 && y >= 0 && x < 1048576 && y < 1048576)
+		node = html_element_at_viewport_point(html, (int)x, (int)y);
+	if (!node || !dukky_push_node(ctx, node))
+		duk_push_null(ctx);
+	return 1;
+%}
+
 method Document::write()
 %{
 	struct html_content *htmlc;
@@ -580,3 +595,20 @@ getter Document::onwaiting();
 setter Document::onwaiting();
 getter Document::onwheel();
 setter Document::onwheel();
+
+getter Document::readyState()
+%{
+	html_content *html = NULL;
+	dom_node_get_user_data(priv->parent.node,
+			corestring_dom___ns_key_html_content_data, &html);
+	duk_push_string(ctx, !html || html->load_event_fired ? "complete" :
+			html->dom_interactive ? "interactive" : "loading");
+	return 1;
+%}
+
+getter Document::prerendering()
+%{
+	/* The framebuffer frontend does not create speculative documents. */
+	duk_push_false(ctx);
+	return 1;
+%}

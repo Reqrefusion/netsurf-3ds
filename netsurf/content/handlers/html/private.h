@@ -130,9 +130,12 @@ typedef struct html_content {
 	bool had_initial_layout;
 	/** An inline display change requires new render boxes. */
 	bool display_rebuild_pending;
+	bool transition_pending;
+	uint64_t transition_until;
 	dom_node *single_display_change;
 	bool display_assets_pending;
 	bool load_event_fired;
+	bool dom_interactive;
 
 	/** Whether scripts are enabled for this content */
 	bool enable_scripting;
@@ -224,6 +227,8 @@ typedef struct html_content {
 
 /** Get this document's current viewport in CSS pixels and its media context. */
 void html_get_viewport(html_content *htmlc, css_media *media, css_unit_ctx *units);
+void html_view_scroll(html_content *html, int *x, int *y);
+struct dom_node *html_element_at_viewport_point(html_content *html, int x, int y);
 
 
 /**
@@ -243,6 +248,8 @@ extern bool html_redraw_debug;
 void html__redraw_a_box(html_content *htmlc, struct box *box);
 void html_update_display_change(html_content *html, dom_node *node, bool changed);
 
+void html_transition_tick(void *pw);
+css_fixed html_animated_opacity(html_content *html, struct box *box, css_fixed base);
 void html_box_update_paint_style(html_content *html, dom_node *node,
 		dom_string *inline_style);
 

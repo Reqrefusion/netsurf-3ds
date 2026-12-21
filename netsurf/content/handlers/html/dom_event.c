@@ -588,15 +588,30 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
 
 	if (dom_mutation_event_get_attr_name(evt, &name) != DOM_NO_ERR ||
 	    name == NULL ||
-	    (!dom_string_isequal(name, corestring_dom_style) &&
-	     !dom_string_isequal(name, corestring_dom_src)) ||
 	    dom_event_get_target(evt, &node) != DOM_NO_ERR || node == NULL ||
 	    dom_mutation_event_get_new_value(evt, &value) != DOM_NO_ERR)
 		goto done;
 
 	if (dom_string_isequal(name, corestring_dom_style)) {
 		html_box_update_paint_style(pw, (dom_node *)node, value);
-	} else if (value != NULL && dom_string_length(value) != 0 &&
+	} else if (dom_string_isequal(name, corestring_dom_class) ||
+		   dom_string_isequal(name, corestring_dom_id) ||
+		   dom_string_isequal(name, corestring_dom_hidden) ||
+		   dom_string_isequal(name, corestring_dom_open) ||
+		   dom_string_isequal(name, corestring_dom_dir) ||
+		   dom_string_isequal(name, corestring_dom_width) ||
+		   dom_string_isequal(name, corestring_dom_height) ||
+		   dom_string_isequal(name, corestring_dom_colspan) ||
+		   dom_string_isequal(name, corestring_dom_rowspan) ||
+		   dom_string_isequal(name, corestring_dom_disabled) ||
+		   dom_string_isequal(name, corestring_dom_checked) ||
+		   dom_string_isequal(name, corestring_dom_multiple)) {
+		/* These attributes may affect siblings or reveal hidden boxes. */
+		html_content *html = pw;
+		if (html->had_initial_layout && !html->aborted)
+			html_update_display_change(html, NULL, true);
+	} else if (dom_string_isequal(name, corestring_dom_src) &&
+		   value != NULL && dom_string_length(value) != 0 &&
 		   dom_html_element_get_tag_type(node, &tag) == DOM_NO_ERR &&
 		   tag == DOM_HTML_ELEMENT_TYPE_IMG) {
 		html_object_update_image(pw, (dom_node *)node, dom_string_data(value));
@@ -654,6 +669,68 @@ html_process_inserted_script_children(html_content *htmlc, dom_element *root)
 	free(scripts);
 }
 
+/* A script can insert a whole subtree in one turn. Queue one layout
+ * refresh for visible content, leaving metadata to its own handlers. */
+static bool
+dom_changes_layout(dom_html_element_type tag)
+{
+	switch (tag) {
+	case DOM_HTML_ELEMENT_TYPE_BASE:
+	case DOM_HTML_ELEMENT_TYPE_LINK:
+	case DOM_HTML_ELEMENT_TYPE_META:
+	case DOM_HTML_ELEMENT_TYPE_TITLE:
+	case DOM_HTML_ELEMENT_TYPE_SCRIPT:
+	case DOM_HTML_ELEMENT_TYPE_STYLE:
+		return false;
+	default:
+		return true;
+	}
+}
+
+/* textContent replaces a text node rather than editing the old box.
+ * A plain inline counter can update in place when only its digits change.
+ * Other inline replacements need fresh line breaks and box metrics. */
+static void
+html_inline_text_inserted(html_content *html, dom_node *node)
+{
+	dom_node *parent = NULL;
+	dom_string *value = NULL;
+	struct box *run, *box;
+	if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR || !parent)
+		return;
+	box = box_for_node(parent);
+	if (!box)
+		goto done;
+	if (box->type != BOX_INLINE) {
+		if (!box->gadget)
+			html_update_display_change(html, NULL, true);
+		goto done;
+	}
+	run = box->next;
+	if (run && run->type == BOX_TEXT && run->text &&
+	    run->next == box->inline_end && box->inline_end &&
+	    dom_node_get_text_content(parent, &value) == DOM_NO_ERR && value &&
+	    run->length == dom_string_byte_length(value)) {
+		const char *text = dom_string_data(value);
+		size_t i;
+		for (i = 0; i < run->length; i++) {
+			if (text[i] != run->text[i] &&
+			    (text[i] < '0' || text[i] > '9' ||
+			     run->text[i] < '0' || run->text[i] > '9'))
+				break;
+		}
+		if (i == run->length) {
+			memcpy(run->text, text, run->length);
+			html__redraw_a_box(html, run);
+			goto done;
+		}
+	}
+	html_update_display_change(html, NULL, true);
+done:
+	dom_string_unref(value);
+	dom_node_unref(parent);
+}
+
 /**
  * callback for DOMNodeInserted end type
  */
@@ -672,6 +749,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 	}
 
 	exc = dom_node_get_node_type(node, &type);
+	if (exc == DOM_NO_ERR && type == DOM_TEXT_NODE && htmlc->had_initial_layout)
+		html_inline_text_inserted(htmlc, (dom_node *)node);
 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
 		/* an element node has been inserted */
 		dom_html_element_type tag_type;
@@ -681,12 +760,10 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 			tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
 		}
 
-		switch (tag_type) {
-		case DOM_HTML_ELEMENT_TYPE_CANVAS:
-			if (htmlc->had_initial_layout)
-				html_update_display_change(htmlc, NULL, true);
-			break;
+		if (htmlc->had_initial_layout && dom_changes_layout(tag_type))
+			html_update_display_change(htmlc, NULL, true);
 
+		switch (tag_type) {
 		case DOM_HTML_ELEMENT_TYPE_BASE:
 			html_process_inserted_base(htmlc, (dom_node *)node);
 			break;
@@ -748,7 +825,7 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
 }
 
 
-static void dom_canvas_removed(struct dom_event *evt, void *pw)
+static void dom_layout_node_removed(struct dom_event *evt, void *pw)
 {
 	html_content *html = pw;
 	dom_event_target *target = NULL;
@@ -761,7 +838,7 @@ static void dom_canvas_removed(struct dom_event *evt, void *pw)
 	if (dom_node_get_node_type(target, &type) == DOM_NO_ERR &&
 	    type == DOM_ELEMENT_NODE &&
 	    dom_html_element_get_tag_type(target, &tag) == DOM_NO_ERR &&
-	    tag == DOM_HTML_ELEMENT_TYPE_CANVAS && box_for_node((dom_node *)target))
+	    dom_changes_layout(tag) && box_for_node((dom_node *)target))
 		html_update_display_change(html, NULL, true);
 	dom_node_unref(target);
 }
@@ -844,7 +921,7 @@ html_dom_event_fetcher(dom_string *type,
 		} else if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
 			return dom_default_action_DOMNodeInserted_cb;
 		} else if (dom_string_isequal(type, corestring_dom_DOMNodeRemoved)) {
-			return dom_canvas_removed;
+			return dom_layout_node_removed;
 		} else if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
 			return dom_default_action_DOMSubtreeModified_cb;
 		}

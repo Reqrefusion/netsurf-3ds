@@ -22,6 +22,13 @@
  * implementation of box tree inspection.
  */
 
+#include <strings.h>
+#include <stdlib.h>
+#include <math.h>
+#include <ctype.h>
+#include <string.h>
+#include <limits.h>
+#include <nsutils/time.h>
 #include <stdio.h>
 #include <dom/dom.h>
 
@@ -29,6 +36,7 @@
 #include "utils/nsurl.h"
 #include "utils/errors.h"
 #include "netsurf/types.h"
+#include "netsurf/plotters.h"
 #include "netsurf/content.h"
 #include "netsurf/mouse.h"
 #include "css/utils.h"
@@ -579,6 +587,158 @@ void box_bounds(struct box *box, struct rect *r)
 
 
 /* Exported function documented in html/box.h */
+/* A two-dimensional CSS transform list, post-multiplied in source order.
+ * Pure translations are already part of the hit-test geometry. */
+bool box_effect_matrix(const struct box *box, struct plot_effects *fx,
+		double x, double y, double width, double height, double scale)
+{
+	const char *origin = css_computed_tokens(box->style, CSS_PROP_TRANSFORM_ORIGIN);
+	const char *tail = css_computed_tokens(box->style, CSS_PROP_TRANSFORM);
+	const char *rot = css_computed_tokens(box->style, CSS_PROP_ROTATE);
+	const char *sz = css_computed_tokens(box->style, CSS_PROP_SCALE);
+	if (tail && !strcasecmp(tail, "none")) tail = NULL;
+	if (rot && !strcasecmp(rot, "none")) rot = NULL;
+	if (sz && !strcasecmp(sz, "none")) sz = NULL;
+	if (!tail && !rot && !sz) return false;
+	if (rot && !strncasecmp(rot, "z ", 2)) rot += 2;
+	char prefix[192];
+	int length = snprintf(prefix, sizeof(prefix), "%s%s%s%s%s%s",
+			rot ? "rotate(" : "", rot ? rot : "", rot ? ") " : "",
+			sz ? "scale(" : "", sz ? sz : "", sz ? ")" : "");
+	if (length < 0 || (size_t)length >= sizeof(prefix)) return false;
+	const char *p = prefix;
+	double a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0;
+	bool affine = false;
+	while (*p || tail) {
+		if (!*p) { p = tail; tail = NULL; }
+		const char *start = p;
+		while (isalnum((unsigned char)*p)) p++;
+		size_t len = p - start;
+		if (*p != '(') return false;
+		p++;
+		double args[6] = {0};
+		unsigned n = 0;
+		while (*p && *p != ')' && n < 6) {
+			char *end;
+			double v = strtod(p, &end);
+			if (p == end || !isfinite(v) || fabs(v) > 1048576) return false;
+			if (!strncasecmp(end, "deg", 3)) { v *= 0.017453292519943295; end += 3; }
+			else if (!strncasecmp(end, "rad", 3)) end += 3;
+			else if (!strncasecmp(end, "turn", 4)) { v *= 6.283185307179586; end += 4; }
+			else if (!strncasecmp(end, "px", 2)) { v *= scale; end += 2; }
+			else if (*end == '%') {
+				v /= 100;
+				if (len >= 9 && !strncasecmp(start, "translate", 9))
+					v *= n || (len == 10 && tolower((unsigned char)start[9]) == 'y') ? height : width;
+				end++;
+			}
+			args[n++] = v;
+			p = end;
+			while (*p == ' ' || *p == ',') p++;
+		}
+		if (!n || *p != ')') return false;
+		p++;
+		while (*p == ' ') p++;
+		double m = 1, l = 0, r = 0, s = 1, u = 0, v = 0;
+#define FX_NAME(str) (len == sizeof(str) - 1 && !strncasecmp(start, str, len))
+		if (FX_NAME("translate") || FX_NAME("translateX") || FX_NAME("translate3d")) {
+			u = args[0]; v = args[1];
+		} else if (FX_NAME("translateY")) v = args[0];
+		else {
+			affine = true;
+			if (FX_NAME("scale") || FX_NAME("scale3d")) {
+				m = args[0]; s = n > 1 ? args[1] : args[0];
+			} else if (FX_NAME("scaleX")) m = args[0];
+			else if (FX_NAME("scaleY")) s = args[0];
+			else if (FX_NAME("rotate") || FX_NAME("rotateZ")) {
+				m = s = cos(args[0]); l = sin(args[0]); r = -l;
+			} else if (FX_NAME("skewX")) r = tan(args[0]);
+			else if (FX_NAME("skewY")) l = tan(args[0]);
+			else if (FX_NAME("matrix") && n == 6) {
+				m = args[0]; l = args[1]; r = args[2]; s = args[3];
+				u = args[4] * scale; v = args[5] * scale;
+			} else return false;
+		}
+#undef FX_NAME
+		tx += a * u + c * v; ty += b * u + d * v;
+		double na = a * m + c * l, nb = b * m + d * l;
+		c = a * r + c * s; d = b * r + d * s;
+		a = na; b = nb;
+	}
+	if (!affine || !(fabs(a) + fabs(b) + fabs(c) + fabs(d) < 65536) ||
+	    !(fabs(tx) + fabs(ty) < 1048576)) return false;
+	double ox = width / 2, oy = height / 2;
+	if (origin) {
+		for (int i = 0; i < 2 && *origin; i++) {
+			char *end;
+			double val = strtod(origin, &end);
+			if (end != origin && fabs(val) < 1048576) {
+				double extent = i ? height : width;
+				val *= *end == '%' ? extent / 100 : scale;
+				if (i) oy = val; else ox = val;
+			} else if (!strncmp(origin, "left", 4)) ox = 0;
+			else if (!strncmp(origin, "right", 5)) ox = width;
+			else if (!strncmp(origin, "top", 3)) oy = 0;
+			else if (!strncmp(origin, "bottom", 6)) oy = height;
+			while (*origin && *origin != ' ') origin++;
+			while (*origin == ' ') origin++;
+		}
+	}
+	ox += x; oy += y;
+	fx->a = a; fx->b = b; fx->c = c; fx->d = d;
+	fx->tx = tx + ox - a * ox - c * oy;
+	fx->ty = ty + oy - b * ox - d * oy;
+	return true;
+}
+
+/* Combine transforms from the leaf out to the document, all expressed
+ * in unscaled document coordinates. Translation-only boxes already moved. */
+static bool box_world_matrix(struct box *box, struct plot_effects *world)
+{
+	*world = (struct plot_effects){ .a = 1, .d = 1 };
+	for (struct box *b = box; b; b = b->parent) {
+		if (!b->node || !b->style || b->type == BOX_TEXT) continue;
+		if (!css_computed_tokens(b->style, CSS_PROP_TRANSFORM) &&
+		    !css_computed_tokens(b->style, CSS_PROP_ROTATE) &&
+		    !css_computed_tokens(b->style, CSS_PROP_SCALE)) continue;
+		int x, y;
+		box_coords(b, &x, &y);
+		struct plot_effects local = {0};
+		double w = (double)b->width + b->padding[LEFT] + b->padding[RIGHT] +
+				b->border[LEFT].width + b->border[RIGHT].width;
+		double h = (double)b->height + b->padding[TOP] + b->padding[BOTTOM] +
+				b->border[TOP].width + b->border[BOTTOM].width;
+		if (!box_effect_matrix(b,
+				&local, x - b->border[LEFT].width, y - b->border[TOP].width,
+				w, h, 1)) continue;
+		struct plot_effects src = *world;
+		world->a = local.a * src.a + local.c * src.b;
+		world->b = local.b * src.a + local.d * src.b;
+		world->c = local.a * src.c + local.c * src.d;
+		world->d = local.b * src.c + local.d * src.d;
+		world->tx = local.a * src.tx + local.c * src.ty + local.tx;
+		world->ty = local.b * src.tx + local.d * src.ty + local.ty;
+		world->affine = true;
+	}
+	return world->affine;
+}
+
+void box_visual_bounds(struct box *box, double *left, double *top,
+		double *width, double *height)
+{
+	struct plot_effects m;
+	if (!box_world_matrix(box, &m)) return;
+	double x = m.a * *left + m.c * *top + m.tx;
+	double y = m.b * *left + m.d * *top + m.ty;
+	double ax = m.a * *width, ay = m.b * *width;
+	double bx = m.c * *height, by = m.d * *height;
+	if (!isfinite(x + y + ax + ay + bx + by)) return;
+	*left = x + fmin(0, ax) + fmin(0, bx);
+	*top = y + fmin(0, ay) + fmin(0, by);
+	*width = fabs(ax) + fabs(bx);
+	*height = fabs(ay) + fabs(by);
+}
+
 struct box *
 box_at_point(const css_unit_ctx *unit_len_ctx,
 	     struct box *box,
@@ -592,13 +752,35 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
 
 	skip_children = false;
 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
-		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
+		double px = x, py = y;
+		struct plot_effects m;
+		if (box_world_matrix(box, &m)) {
+			double det = m.a * m.d - m.b * m.c;
+			if (fabs(det) < 1e-9) { skip_children = true; continue; }
+			px = (m.d * (x - m.tx) - m.c * (y - m.ty)) / det;
+			py = (m.a * (y - m.ty) - m.b * (x - m.tx)) / det;
+		}
+		px -= *box_x;
+		py -= *box_y;
+		if (!(fabs(px) < INT_MAX && fabs(py) < INT_MAX)) {
+			skip_children = true;
+			continue;
+		}
+		if (box_contains_point(unit_len_ctx, box, (int)floor(px), (int)floor(py),
 				       &physically)) {
 			*box_x -= scrollbar_get_offset(box->scroll_x);
 			*box_y -= scrollbar_get_offset(box->scroll_y);
 
-			if (physically)
-				return box;
+			if (physically) {
+				const struct box *owner = box;
+				while (owner && !owner->style)
+					owner = owner->parent;
+				const char *events = owner ? css_computed_tokens(
+						owner->style, CSS_PROP_POINTER_EVENTS) : NULL;
+				if (!events || strcasecmp(events, "none") != 0)
+					return box;
+				/* Still visit children, which can explicitly opt back in. */
+			}
 
 			skip_children = false;
 		} else {
@@ -638,12 +820,41 @@ bool box_visible(struct box *box)
 	return box_visibility(box) != CSS_VISIBILITY_HIDDEN;
 }
 
+static unsigned transition_fraction(const struct box_transition *t)
+{
+	uint64_t now = 0;
+	if (!t || !t->duration) return 1024;
+	nsu_getmonotonic_ms(&now);
+	if (now <= t->start) return 0;
+	if (now - t->start >= t->duration) return 1024;
+	unsigned x = (unsigned)((now - t->start) * 1024 / t->duration);
+	return t->linear ? x : x * x * (3072 - 2 * x) / 1048576;
+}
+
+css_fixed box_paint_opacity(const struct box *box)
+{
+	css_fixed end = F_1;
+	if (box->has_paint_opacity) end = box->paint_opacity;
+	else if (box->style) css_computed_opacity(box->style, &end);
+	unsigned t = transition_fraction(box->transition);
+	if (t == 1024) return end;
+	return (box->transition->opacity * (1024 - t) + end * t) / 1024;
+}
+
 css_color box_background_colour(const struct box *box)
 {
 	css_color value = 0;
 
-	if (box->flags & PAINT_STYLE_OVERRIDE)
-		return box->paint_background;
+	if (box->flags & PAINT_STYLE_OVERRIDE) {
+		unsigned t = transition_fraction(box->transition);
+		if (t == 1024) return box->paint_background;
+		for (unsigned shift = 0; shift < 32; shift += 8) {
+			unsigned a = (box->transition->background >> shift) & 255;
+			unsigned b = (box->paint_background >> shift) & 255;
+			value |= ((a * (1024 - t) + b * t) / 1024) << shift;
+		}
+		return value;
+	}
 	if (box->style != NULL)
 		css_computed_background_color(box->style, &value);
 	return value;

@@ -13,6 +13,7 @@ class Window {
 	private struct html_content * htmlc;
 	private struct window_schedule_s * schedule_ring;
 	private bool closed_down;
+	private struct window_request * requests;
 	prologue %{
 #include <limits.h>
 #include <math.h>
@@ -23,6 +24,14 @@ class Window {
 #include "content/hlcache.h"
 #include "html/html.h"
 #include "html/private.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/box_inspect.h"
+#include <stdio.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include "content/fetch.h"
 #include "desktop/gui_internal.h"
 #include "netsurf/misc.h"
 #include "utils/ring.h"
@@ -52,6 +61,183 @@ window_b64_value(unsigned char c)
 	return -1;
 }
 
+
+/* Copy layout data into JS strings. Never retain a box across reflows. */
+static void window_css_color(duk_context *ctx, const char *key, css_color c)
+{
+	char text[64];
+	unsigned r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+	if ((c >> 24) == 255)
+		snprintf(text, sizeof(text), "rgb(%u, %u, %u)", r, g, b);
+	else
+		snprintf(text, sizeof(text), "rgba(%u, %u, %u, %.4g)",
+				r, g, b, (c >> 24) / 255.0);
+	duk_push_string(ctx, text);
+	duk_put_prop_string(ctx, -2, key);
+}
+
+static void window_css_number(duk_context *ctx, const char *key,
+		double value, const char *unit)
+{
+	char text[48];
+	snprintf(text, sizeof(text), "%.7g%s", value, unit);
+	duk_push_string(ctx, text);
+	duk_put_prop_string(ctx, -2, key);
+}
+
+static void window_css_snapshot(duk_context *ctx, html_content *html, struct box *box)
+{
+	static const char *const display[] = {
+		"", "inline", "block", "list-item", "run-in", "inline-block",
+		"table", "inline-table", "table-row-group", "table-header-group",
+		"table-footer-group", "table-row", "table-column-group",
+		"table-column", "table-cell", "table-caption", "none",
+		"flex", "inline-flex", "grid", "inline-grid"
+	};
+	static const char *const position[] = {
+		"", "static", "relative", "absolute", "fixed", "sticky"
+	};
+	const css_computed_style *style = box->style;
+	static const char *const token_keys[] = {
+		"transform",
+		"transformOrigin",
+		"boxShadow",
+		"textShadow",
+		"transition",
+		"transitionProperty",
+		"transitionDuration",
+		"transitionDelay",
+		"transitionTimingFunction",
+		"pointerEvents",
+		"userSelect",
+		"backgroundClip",
+		"objectFit",
+		"objectPosition",
+		"textOverflow",
+		"wordBreak",
+		"overflowWrap",
+		"aspectRatio",
+		"filter",
+		"gridTemplateColumns",
+		"gridTemplateRows",
+		"gridColumn",
+		"gridRow",
+		"gridAutoFlow",
+		"gridAutoRows",
+		"animation",
+		"animationName",
+		"animationDuration",
+		"animationDelay",
+		"animationTimingFunction",
+		"animationIterationCount",
+		"animationDirection",
+		"animationFillMode",
+		"animationPlayState",
+		"touchAction",
+		"appearance",
+		"willChange",
+		"clipPath",
+		"fill",
+		"stroke",
+		"strokeWidth",
+		"borderTopLeftRadius",
+		"borderTopRightRadius",
+		"borderBottomRightRadius",
+		"borderBottomLeftRadius",
+		"outlineOffset",
+		"scrollbarWidth",
+		"backgroundOrigin",
+		"gridArea",
+		"backdropFilter",
+		"textRendering",
+		"transformStyle",
+		"perspective",
+		"fontStretch",
+		"fontFeatureSettings",
+		"fontVariationSettings",
+		"zoom",
+		"textWrap",
+		"colorScheme",
+		"justifySelf",
+		"contain",
+		"backfaceVisibility",
+		"isolation",
+		"resize",
+		"translate", "rotate", "scale", "scrollBehavior",
+		"textUnderlineOffset",
+		"textDecorationColor",
+		"textDecorationStyle",
+		"textDecorationThickness",
+		"gridTemplateAreas",
+		"justifyItems",
+		"maskImage",
+	};
+	for (size_t i = 0; i < sizeof(token_keys) / sizeof(*token_keys); i++) {
+		const char *v = css_computed_tokens(style, CSS_PROP_TRANSFORM + i);
+		if (v) {
+			duk_push_string(ctx, v);
+			duk_put_prop_string(ctx, -2, token_keys[i]);
+		}
+	}
+	const css_unit_ctx *units = &html->unit_len_ctx;
+	css_fixed value = 0;
+	css_unit unit = CSS_UNIT_PX;
+	css_color color = 0;
+	int32_t integer = 0;
+	int type = css_computed_display(style, box == html->layout);
+	double scale = units->device_dpi > 0 ? 96.0 / FIXTOFLT(units->device_dpi) : 1;
+	if ((unsigned)type < sizeof(display) / sizeof(*display)) {
+		duk_push_string(ctx, display[type]);
+		duk_put_prop_string(ctx, -2, "display");
+	}
+	type = css_computed_position(style);
+	if ((unsigned)type < sizeof(position) / sizeof(*position)) {
+		duk_push_string(ctx, position[type]);
+		duk_put_prop_string(ctx, -2, "position");
+	}
+	type = box_visibility(box);
+	duk_push_string(ctx, type == CSS_VISIBILITY_HIDDEN ? "hidden" :
+			type == CSS_VISIBILITY_COLLAPSE ? "collapse" : "visible");
+	duk_put_prop_string(ctx, -2, "visibility");
+	css_computed_color(style, &color);
+	window_css_color(ctx, "color", color);
+	window_css_color(ctx, "backgroundColor", box_background_colour(box));
+	value = box_paint_opacity(box);
+	window_css_number(ctx, "opacity", FIXTOFLT(value), "");
+	css_computed_flex_grow(style, &value);
+	window_css_number(ctx, "flexGrow", FIXTOFLT(value), "");
+	css_computed_flex_shrink(style, &value);
+	window_css_number(ctx, "flexShrink", FIXTOFLT(value), "");
+	css_computed_order(style, &integer);
+	window_css_number(ctx, "order", integer, "");
+	if (css_computed_z_index(style, &integer) == CSS_Z_INDEX_SET)
+		window_css_number(ctx, "zIndex", integer, "");
+	else {
+		duk_push_string(ctx, "auto");
+		duk_put_prop_string(ctx, -2, "zIndex");
+	}
+	if (css_computed_font_size(style, &value, &unit) == CSS_FONT_SIZE_DIMENSION)
+		window_css_number(ctx, "fontSize", FIXTOFLT(css_unit_len2css_px(
+				style, units, value, unit)), "px");
+	type = css_computed_font_weight(style);
+	window_css_number(ctx, "fontWeight", type >= CSS_FONT_WEIGHT_100 ?
+			100 * (type - CSS_FONT_WEIGHT_100 + 1) :
+			type == CSS_FONT_WEIGHT_BOLD ? 700 : 400, "");
+	if (box->type != BOX_INLINE) {
+		bool border = css_computed_box_sizing(style) == CSS_BOX_SIZING_BORDER_BOX;
+		double width = box->width, height = box->height;
+		if (border) {
+			width += box->padding[LEFT] + box->padding[RIGHT] +
+					box->border[LEFT].width + box->border[RIGHT].width;
+			height += box->padding[TOP] + box->padding[BOTTOM] +
+					box->border[TOP].width + box->border[BOTTOM].width;
+		}
+		if (width >= 0 && width < INT_MAX)
+			window_css_number(ctx, "width", width * scale, "px");
+		if (height >= 0 && height < INT_MAX)
+			window_css_number(ctx, "height", height * scale, "px");
+	}
+}
 
 static size_t next_handle = 0;
 
@@ -243,6 +429,330 @@ window_remove_callback_by_handle(duk_context *ctx,
 }
 
 /* This is the dodgy thread closedown method */
+/* Only HTTP(S) GETs to the document origin. The fetch callback never
+ * enters the interpreter: a scheduled JS task collects the completed result.
+ * This keeps navigation and cancellation independent of script execution. */
+static const char *const window_response_headers[] = {
+	"content-type", "content-language", "content-length", "cache-control",
+	"last-modified", "expires", "etag", "pragma"
+};
+#define NS_HEADER_COUNT (sizeof(window_response_headers) / sizeof(window_response_headers[0]))
+
+struct window_request {
+	char headers[NS_HEADER_COUNT][256];
+	struct window_request *next;
+	struct fetch *fetch;
+	unsigned id, status;
+	size_t length, capacity;
+	char *data;
+	bool failed;
+};
+
+static void window_ignore_fetch(const fetch_msg *msg, void *pw)
+{
+	(void)msg;
+	(void)pw;
+}
+
+static void window_request_free(struct window_request **slot)
+{
+	struct window_request *r = *slot;
+	*slot = r->next;
+	if (r->fetch) {
+		fetch_change_callback(r->fetch, window_ignore_fetch, NULL);
+		fetch_abort(r->fetch);
+	}
+	free(r->data);
+	free(r);
+}
+
+static void window_request_data(const fetch_msg *msg, void *pw)
+{
+	struct window_request *r = pw;
+	if (msg->type == FETCH_HEADER) {
+		const uint8_t *line = msg->data.header_or_data.buf;
+		size_t len = msg->data.header_or_data.len;
+		if (len >= 5 && !memcmp(line, "HTTP/", 5)) {
+			memset(r->headers, 0, sizeof(r->headers));
+			return;
+		}
+		/* Never forward authentication or cookie headers to script. */
+		for (size_t i = 0; i < NS_HEADER_COUNT; i++) {
+			const char *key = window_response_headers[i];
+			size_t k = strlen(key);
+			if (len <= k || line[k] != ':')
+				continue;
+			size_t j;
+			for (j = 0; j < k; j++) {
+				unsigned c = line[j];
+				if (c >= 'A' && c <= 'Z')
+					c += 'a' - 'A';
+				if (c != (unsigned)key[j])
+					break;
+			}
+			if (j < k)
+				continue;
+			k++;
+			while (k < len && (line[k] == ' ' || line[k] == '\t'))
+				k++;
+			while (len > k && (line[len - 1] == '\r' || line[len - 1] == '\n' ||
+					line[len - 1] == ' ' || line[len - 1] == '\t'))
+				len--;
+			if (len - k >= sizeof(r->headers[i]))
+				return;
+			for (j = k; j < len; j++)
+				if (line[j] < 32 || line[j] > 126)
+					return;
+			memcpy(r->headers[i], line + k, len - k);
+			r->headers[i][len - k] = 0;
+			return;
+		}
+	} else if (msg->type == FETCH_DATA && !r->failed) {
+		size_t n = msg->data.header_or_data.len;
+		if (!n)
+			return;
+		if (n > 512 * 1024 - r->length) {
+			r->failed = true;
+			return;
+		}
+		if (r->length + n > r->capacity) {
+			size_t cap = r->capacity ? r->capacity : 4096;
+			while (cap < r->length + n)
+				cap *= 2;
+			char *data = realloc(r->data, cap);
+			if (!data) {
+				r->failed = true;
+				return;
+			}
+			r->data = data;
+			r->capacity = cap;
+		}
+		memcpy(r->data + r->length, msg->data.header_or_data.buf, n);
+		r->length += n;
+	} else if (msg->type >= FETCH_MIN_FINISHED_MSG) {
+		/* Never follow redirects, request credentials or override TLS. */
+		if (!r->failed && msg->type == FETCH_FINISHED && r->fetch) {
+			unsigned code = fetch_http_code(r->fetch);
+			if (code >= 200 && code <= 599 && (code < 300 || code >= 400))
+				r->status = code;
+		}
+		r->fetch = NULL;
+	}
+}
+
+/* Parsing is independent of the fetch path and never issues a request. */
+#ifdef __3DS__
+/* A document never supplies a path or an origin. The hash is only a file
+ * locator: every read and write also requires exact origin equality. Two
+ * generations leave the previous committed snapshot intact on a short write. */
+struct ns_store_header {
+	uint32_t magic, generation, origin_len, size, checksum;
+};
+
+static uint32_t ns_store_hash(const char *bytes, size_t size, uint32_t h)
+{
+	for (size_t i = 0; i < size; i++)
+		h = (h ^ (unsigned char)bytes[i]) * 16777619u;
+	return h;
+}
+
+static duk_ret_t window_store(duk_context *ctx)
+{
+	bool database = duk_get_boolean(ctx, 0);
+	bool writing = duk_is_string(ctx, 1);
+	duk_size_t size = 0, expected_size = 0;
+	const char *value = writing ? duk_get_lstring(ctx, 1, &size) : NULL;
+	const char *expected = writing ? duk_get_lstring(ctx, 2, &expected_size) : NULL;
+	size_t limit = database ? 512 * 1024 : 128 * 1024;
+	if (size > limit || (writing && !expected)) return 0;
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, dukky_magic_string_private);
+	window_private_t *priv = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	if (!priv || priv->closed_down || !priv->htmlc || !priv->htmlc->base.llcache)
+		return 0;
+	nsurl *url = llcache_handle_get_url(priv->htmlc->base.llcache);
+	char *origin = NULL;
+	size_t len = 0;
+	if (!url || !nsurl_has_component(url, NSURL_HOST) ||
+	    (nsurl_get_scheme_type(url) != NSURL_SCHEME_HTTP &&
+	     nsurl_get_scheme_type(url) != NSURL_SCHEME_HTTPS) ||
+	    nsurl_get(url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT, &origin, &len) != NSERROR_OK)
+		return 0;
+	if (!origin || !len || len > 1024) { free(origin); return 0; }
+	uint32_t key = ns_store_hash(origin, len, 2166136261u);
+	char paths[2][96];
+	int latest = -1;
+	char *snapshot = NULL;
+	struct ns_store_header best = {0};
+	bool corrupt = false, blocked = false;
+	for (int i = 0; i < 2; i++) {
+		snprintf(paths[i], sizeof(paths[i]), "sdmc:/.netsurf/web-%c-%08lx-%d.dat",
+				database ? 'd' : 'l', (unsigned long)key, i);
+		FILE *fp = fopen(paths[i], "rb");
+		if (!fp) {
+			if (errno != ENOENT) blocked = true;
+			continue;
+		}
+		struct ns_store_header h;
+		char stored[1024];
+		if (fread(&h, sizeof(h), 1, fp) != 1 || h.magic != 0x4e533344 ||
+		    !h.generation || h.size > limit || h.origin_len > sizeof(stored) ||
+		    fread(stored, 1, h.origin_len, fp) != h.origin_len) {
+			corrupt = true;
+		} else if (h.origin_len != len || memcmp(stored, origin, len)) {
+			blocked = true;
+		} else if (h.generation > best.generation) {
+			char *buf = malloc(h.size + 1);
+			if (!buf) blocked = true;
+			else if (fread(buf, 1, h.size, fp) != h.size ||
+				 ns_store_hash(buf, h.size, key) != h.checksum) {
+				free(buf);
+				corrupt = true;
+			} else {
+				free(snapshot);
+				snapshot = buf;
+				best = h;
+				latest = i;
+			}
+		}
+		fclose(fp);
+	}
+	if (blocked || (corrupt && latest < 0)) {
+		free(origin);
+		free(snapshot);
+		return 0;
+	}
+	if (!writing) {
+		free(origin);
+		duk_push_lstring(ctx, snapshot ? snapshot : "", best.size);
+		free(snapshot);
+		return 1;
+	}
+	bool same = best.size == expected_size && (!best.size ||
+			memcmp(expected, snapshot, best.size) == 0);
+	free(snapshot);
+	if (!same || best.generation == UINT32_MAX) {
+		free(origin);
+		return 0;
+	}
+	struct ns_store_header h = {0x4e533344, best.generation + 1, len, size,
+			ns_store_hash(value, size, key)};
+	FILE *fp = fopen(paths[latest == 0 ? 1 : 0], "wb");
+	bool ok = fp && fwrite(&h, sizeof(h), 1, fp) == 1 && fwrite(origin, 1, len, fp) == len &&
+			fwrite(value, 1, size, fp) == size;
+	if (fp && fclose(fp) != 0) ok = false;
+	free(origin);
+	duk_push_boolean(ctx, ok);
+	return 1;
+}
+#endif
+
+static duk_ret_t window_resolve_url(duk_context *ctx)
+{
+	duk_size_t len;
+	const char *text = duk_require_lstring(ctx, 0, &len);
+	if (memchr(text, 0, len)) return 0;
+	nsurl *url = NULL, *base = NULL;
+	if (duk_is_string(ctx, 1)) {
+		const char *s = duk_get_lstring(ctx, 1, &len);
+		if (memchr(s, 0, len) || nsurl_create(s, &base) != NSERROR_OK)
+			return 0;
+	}
+	nserror error = base ? nsurl_join(base, text, &url) : nsurl_create(text, &url);
+	if (base) nsurl_unref(base);
+	if (error != NSERROR_OK) return 0;
+	duk_push_string(ctx, nsurl_access(url));
+	nsurl_unref(url);
+	return 1;
+}
+
+static duk_ret_t window_request_text(duk_context *ctx)
+{
+	duk_push_global_object(ctx);
+	duk_get_prop_string(ctx, -1, dukky_magic_string_private);
+	window_private_t *priv = duk_get_pointer(ctx, -1);
+	duk_pop_2(ctx);
+	if (!priv || priv->closed_down || !priv->htmlc || !priv->htmlc->base.llcache)
+		return 0;
+	if (duk_is_number(ctx, 0)) {
+		unsigned id = duk_get_uint(ctx, 0);
+		struct window_request **slot = &priv->requests;
+		while (*slot && (*slot)->id != id)
+			slot = &(*slot)->next;
+		if (!*slot)
+			return 0;
+		struct window_request *r = *slot;
+		if (duk_get_boolean(ctx, 1) || r->failed) {
+			window_request_free(slot);
+			return 0;
+		}
+		if (r->fetch) {
+			duk_push_null(ctx);
+			return 1;
+		}
+		duk_push_bare_object(ctx);
+		duk_push_uint(ctx, r->status);
+		duk_put_prop_string(ctx, -2, "status");
+		if (r->status) {
+			duk_push_bare_object(ctx);
+			for (size_t i = 0; i < NS_HEADER_COUNT; i++) {
+				if (r->headers[i][0]) {
+					duk_push_string(ctx, r->headers[i]);
+					duk_put_prop_string(ctx, -2, window_response_headers[i]);
+				}
+			}
+			duk_put_prop_string(ctx, -2, "headers");
+			void *bytes = duk_push_fixed_buffer(ctx, r->length);
+			if (r->length)
+				memcpy(bytes, r->data, r->length);
+			duk_push_buffer_object(ctx, -1, 0, r->length, DUK_BUFOBJ_ARRAYBUFFER);
+			duk_put_prop_string(ctx, -3, "bytes");
+			duk_pop(ctx);
+		}
+		window_request_free(slot);
+		return 1;
+	}
+
+	duk_size_t len;
+	const char *input = duk_require_lstring(ctx, 0, &len);
+	nsurl *origin = llcache_handle_get_url(priv->htmlc->base.llcache);
+	nsurl *target = NULL;
+	if (!origin || !priv->htmlc->base_url || len > 8192 || memchr(input, 0, len) ||
+	    strpbrk(input, "\\\r\n\t") ||
+	    (nsurl_get_scheme_type(origin) != NSURL_SCHEME_HTTPS &&
+	     nsurl_get_scheme_type(origin) != NSURL_SCHEME_HTTP) ||
+	    nsurl_join(priv->htmlc->base_url, input, &target) != NSERROR_OK)
+		return 0;
+	if (!nsurl_has_component(target, NSURL_HOST) ||
+	    nsurl_has_component(target, NSURL_USERNAME) ||
+	    nsurl_has_component(target, NSURL_PASSWORD) ||
+	    !nsurl_compare(origin, target, NSURL_SCHEME | NSURL_HOST | NSURL_PORT)) {
+		nsurl_unref(target);
+		return 0;
+	}
+	unsigned id = 1, count = 0;
+	for (struct window_request *p = priv->requests; p; p = p->next) {
+		count++;
+		if (p->id >= id)
+			id = p->id + 1;
+	}
+	struct window_request *r = count < 4 ? calloc(1, sizeof(*r)) : NULL;
+	const char *headers[] = { NULL };
+	if (!r || fetch_start(target, origin, window_request_data, r,
+			false, NULL, NULL, false, false, headers, &r->fetch) != NSERROR_OK) {
+		nsurl_unref(target);
+		free(r);
+		return 0;
+	}
+	nsurl_unref(target);
+	r->id = id;
+	r->next = priv->requests;
+	priv->requests = r;
+	duk_push_uint(ctx, id);
+	return 1;
+}
+
 static duk_ret_t dukky_window_closedown_thread(duk_context *ctx)
 {
 	window_private_t *priv = NULL;
@@ -257,6 +767,8 @@ static duk_ret_t dukky_window_closedown_thread(duk_context *ctx)
 	}
 
 	priv->closed_down = true;
+	while (priv->requests)
+		window_request_free(&priv->requests);
 
 	NSLOG(dukky, DEEPDEBUG, "Closing down thread");
 	while (priv->schedule_ring != NULL) {
@@ -312,6 +824,19 @@ init Window(struct browser_window *win, struct html_content *htmlc)
 	duk_put_prop_string(ctx, 0, MAGIC(WindowDocument));
 	priv->schedule_ring = NULL;
 	priv->closed_down = false;
+	priv->requests = NULL;
+	duk_push_c_function(ctx, dukky_heap_usage, 0);
+	duk_put_prop_string(ctx, 0, "__nsHeapUsage");
+	duk_push_c_function(ctx, dukky_deliver_message, 1);
+	duk_put_prop_string(ctx, 0, "__nsDeliverMessage");
+#ifdef __3DS__
+	duk_push_c_function(ctx, window_store, 3);
+	duk_put_prop_string(ctx, 0, "__nsStorage");
+#endif
+	duk_push_c_function(ctx, window_resolve_url, 2);
+	duk_put_prop_string(ctx, 0, "__nsResolveURL");
+	duk_push_c_function(ctx, window_request_text, 2);
+	duk_put_prop_string(ctx, 0, "__nsRequestText");
 	NSLOG(netsurf, DEEPDEBUG, "win=%p htmlc=%p", priv->win, priv->htmlc);
 
 	NSLOG(netsurf, DEEPDEBUG,
@@ -323,6 +848,8 @@ init Window(struct browser_window *win, struct html_content *htmlc)
 fini Window()
 %{
 	NSLOG(dukky, DEEPDEBUG, "Shutting down Window %p", priv->win);
+	while (priv->requests)
+		window_request_free(&priv->requests);
 	/* Cheaply iterate the schedule ring, cancelling any pending callbacks */
 	while (priv->schedule_ring != NULL) {
 		window_remove_callback_by_handle(ctx, priv, priv->schedule_ring->handle);
@@ -504,7 +1031,14 @@ method Window::requestAnimationFrame()
 				 "requestAnimationFrame requires a callback");
 	}
 	duk_set_top(ctx, 1);
-	/* Reuse the timer ring: the callback gets no timestamp argument. */
+	/* Sample at dispatch, not when the frame was requested. */
+	if (duk_get_global_string(ctx, "__nsFrameCallback") && duk_is_callable(ctx, -1)) {
+		duk_dup(ctx, 0);
+		duk_call(ctx, 1);
+		duk_replace(ctx, 0);
+	} else {
+		duk_pop(ctx);
+	}
 	duk_push_int(ctx, 16);
 	size_t handle = window_alloc_new_callback(ctx, priv, false, 16);
 	duk_push_int(ctx, (duk_int_t) handle);
@@ -520,6 +1054,17 @@ method Window::cancelAnimationFrame()
 	return 0;
 %}
 
+method Window::postMessage()
+%{
+	duk_set_top(ctx, 3);
+	duk_get_global_string(ctx, "__nsPostMessage");
+	duk_dup(ctx, 0);
+	duk_dup(ctx, 1);
+	duk_dup(ctx, 2);
+	duk_call(ctx, 3);
+	return 0;
+%}
+
 method Window::getComputedStyle()
 %{
 	if (duk_get_top(ctx) < 1 || !dukky_instanceof(ctx, 0, PROTO_NAME(ELEMENT))) {
@@ -527,21 +1072,20 @@ method Window::getComputedStyle()
 				 "getComputedStyle requires an Element");
 	}
 
-	/* There is no layout-backed style object in this port; return the
-	 * inline style shim polyfill.js installs so callers can still read
-	 * and write properties instead of getting undefined.
-	 */
-	if (duk_get_global_string(ctx, "__nsGetInlineStyle") &&
-	    duk_is_callable(ctx, -1)) {
-		duk_dup(ctx, 0);
-		duk_call(ctx, 1);
-		return 1;
-	}
+	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
+	node_private_t *np = duk_get_pointer(ctx, -1);
 	duk_pop(ctx);
-
-	duk_dup(ctx, 0);
-	duk_get_prop_string(ctx, -1, "style");
-	duk_remove(ctx, -2);
+	struct box *box = np && np->node ? box_for_node(np->node) : NULL;
+	duk_push_bare_object(ctx);
+	if (box && box->style && priv->htmlc && !priv->htmlc->base.locked)
+		window_css_snapshot(ctx, priv->htmlc, box);
+	if (duk_get_global_string(ctx, "__nsComputedStyle") && duk_is_callable(ctx, -1)) {
+		duk_dup(ctx, 0);
+		duk_dup(ctx, -3);
+		duk_call(ctx, 2);
+	} else {
+		duk_pop(ctx);
+	}
 	return 1;
 %}
 
@@ -693,6 +1237,42 @@ setter Window::name()
 	return 0;
 %}
 
+getter Window::scrollX()
+%{
+	int x, y;
+	html_view_scroll(priv->htmlc, &x, &y);
+	double dpi = FIXTOFLT(priv->htmlc->unit_len_ctx.device_dpi);
+	duk_push_number(ctx, x * (dpi > 0 ? 96.0 / dpi : 1.0));
+	return 1;
+%}
+
+getter Window::scrollY()
+%{
+	int x, y;
+	html_view_scroll(priv->htmlc, &x, &y);
+	double dpi = FIXTOFLT(priv->htmlc->unit_len_ctx.device_dpi);
+	duk_push_number(ctx, y * (dpi > 0 ? 96.0 / dpi : 1.0));
+	return 1;
+%}
+
+getter Window::pageXOffset()
+%{
+	int x, y;
+	html_view_scroll(priv->htmlc, &x, &y);
+	double dpi = FIXTOFLT(priv->htmlc->unit_len_ctx.device_dpi);
+	duk_push_number(ctx, x * (dpi > 0 ? 96.0 / dpi : 1.0));
+	return 1;
+%}
+
+getter Window::pageYOffset()
+%{
+	int x, y;
+	html_view_scroll(priv->htmlc, &x, &y);
+	double dpi = FIXTOFLT(priv->htmlc->unit_len_ctx.device_dpi);
+	duk_push_number(ctx, y * (dpi > 0 ? 96.0 / dpi : 1.0));
+	return 1;
+%}
+
 getter Window::innerWidth()
 %{
 	css_media media;
@@ -739,8 +1319,10 @@ method Window::scrollTo()
 %{
 	if (priv->htmlc != NULL && duk_get_top(ctx) >= 2) {
 		union content_msg_data msg = {0};
-		double x = duk_to_number(ctx, 0);
-		double y = duk_to_number(ctx, 1);
+		double dpi = FIXTOFLT(priv->htmlc->unit_len_ctx.device_dpi);
+		double factor = dpi > 0 ? dpi / 96.0 : 1.0;
+		double x = round(duk_to_number(ctx, 0) * factor);
+		double y = round(duk_to_number(ctx, 1) * factor);
 
 		msg.scroll.x0 = isfinite(x) && x > 0 ? (int)fmin(x, INT_MAX) : 0;
 		msg.scroll.y0 = isfinite(y) && y > 0 ? (int)fmin(y, INT_MAX) : 0;

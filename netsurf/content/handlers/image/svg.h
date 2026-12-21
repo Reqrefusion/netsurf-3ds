@@ -23,6 +23,12 @@
 #ifndef _NETSURF_IMAGE_SVG_H_
 #define _NETSURF_IMAGE_SVG_H_
 
+struct hlcache_handle;
+struct rect;
+struct redraw_context;
+bool svg_draw_mask(struct hlcache_handle *handle, int x, int y,
+		int w, int h, const struct rect *clip, const struct redraw_context *ctx,
+		float scale, colour under, colour ink);
 nserror svg_init(void);
 
 #endif

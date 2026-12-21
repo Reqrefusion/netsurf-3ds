@@ -119,6 +119,11 @@ box_create(css_select_results *styles,
 	box->styles = styles;
 	box->style = style;
 	box->x = box->y = 0;
+	box->css_dx = box->css_dy = 0;
+	box->has_paint_opacity = false;
+	box->transition = NULL;
+	box->animation = NULL;
+	box->animation_checked = false;
 	box->width = UNKNOWN_WIDTH;
 	box->height = 0;
 	box->descendant_x0 = box->descendant_y0 = 0;

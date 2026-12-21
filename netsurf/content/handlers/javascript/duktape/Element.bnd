@@ -11,6 +11,8 @@
 class Element {
 	prologue %{
 #include <utils/corestrings.h>
+#include "utils/libdom.h"
+#include <stdlib.h>
 #include <dom/bindings/hubbub/parser.h>
 #include <limits.h>
 #include <math.h>
@@ -19,48 +21,75 @@ class Element {
 #include "desktop/scrollbar.h"
 #include "html/box.h"
 #include "html/box_construct.h"
+#include "html/box_inspect.h"
+#include "html/private.h"
 
-/* Check whether `node` matches the CSS selector at stack index `sel_idx`.
- *
- * Selector matching is delegated to the querySelectorAll() shim which
- * polyfill.js installs on the document object, keeping Element::matches()
- * and Element::closest() consistent with querySelector() support.
- * The helper restores the stack top before returning.
- */
+struct element_geometry {
+	double left, top, width, height, ow, oh, ox, oy, sw, sh, cx, cy;
+};
+
+static struct element_geometry geometry_for_node(dom_node *node)
+{
+	struct element_geometry m = {0};
+	dom_document *doc = NULL;
+	html_content *html = NULL;
+	struct box *box = box_for_node(node);
+	if (!box || box->width == UNKNOWN_WIDTH || box->width < 0 || box->height < 0 ||
+	    dom_node_get_owner_document(node, &doc) != DOM_NO_ERR || !doc)
+		return m;
+	dom_node_get_user_data(doc, corestring_dom___ns_key_html_content_data, &html);
+	dom_node_unref(doc);
+	if (!html || !html->layout || html->base.locked) return m;
+	double dpi = FIXTOFLT(html->unit_len_ctx.device_dpi);
+	double px = dpi > 0 ? 96.0 / dpi : 1.0;
+	int x, y, sx, sy;
+	box_coords(box, &x, &y);
+	html_view_scroll(html, &sx, &sy);
+	double w = (double)box->width + box->padding[LEFT] + box->padding[RIGHT];
+	double h = (double)box->height + box->padding[TOP] + box->padding[BOTTOM];
+	m.cx = box->border[LEFT].width * px;
+	m.cy = box->border[TOP].width * px;
+	m.left = (double)x - box->border[LEFT].width;
+	m.top = (double)y - box->border[TOP].width;
+	m.width = w + box->border[RIGHT].width + box->border[LEFT].width;
+	m.height = h + box->border[BOTTOM].width + box->border[TOP].width;
+	m.ow = m.width * px;
+	m.oh = m.height * px;
+	box_visual_bounds(box, &m.left, &m.top, &m.width, &m.height);
+	m.left = (m.left - sx) * px;
+	m.top = (m.top - sy) * px;
+	m.width *= px;
+	m.height *= px;
+	m.sw = fmax(w, box->descendant_x1) * px;
+	m.sh = fmax(h, box->descendant_y1) * px;
+	int ax = 0, ay = 0;
+	for (struct box *p = box->parent; p; p = p->parent) {
+		if (p->style && css_computed_position(p->style) != CSS_POSITION_STATIC) {
+			box_coords(p, &ax, &ay);
+			ax -= scrollbar_get_offset(p->scroll_x);
+			ay -= scrollbar_get_offset(p->scroll_y);
+			break;
+		}
+	}
+	m.ox = ((double)x - ax - box->css_dx) * px - m.cx;
+	m.oy = ((double)y - ay - box->css_dy) * px - m.cy;
+	return m;
+}
+
+/* Direct matching also works for detached nodes and avoids walking the
+ * entire document once per ancestor in closest(). */
 static bool
 dukky_node_matches_selector(duk_context *ctx, dom_node *node, duk_idx_t sel_idx)
 {
 	duk_idx_t top = duk_get_top(ctx);
-	dom_node *doc = NULL;
 	bool matched = false;
-
-	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
-	    doc == NULL) {
-		return false;
+	sel_idx = duk_normalize_index(ctx, sel_idx);
+	if (duk_get_global_string(ctx, "__nsMatches") &&
+	    duk_is_callable(ctx, -1) && dukky_push_node(ctx, node)) {
+		duk_dup(ctx, sel_idx);
+		if (duk_pcall(ctx, 2) == DUK_EXEC_SUCCESS)
+			matched = duk_to_boolean(ctx, -1);
 	}
-
-	if (dukky_push_node(ctx, doc)) {
-		duk_get_prop_string(ctx, -1, "querySelectorAll");
-		if (duk_is_callable(ctx, -1)) {
-			duk_dup(ctx, sel_idx);
-			if (duk_pcall_method(ctx, 1) == DUK_EXEC_SUCCESS) {
-				duk_size_t len = duk_get_length(ctx, -1);
-				for (duk_size_t i = 0; i < len && !matched; i++) {
-					duk_get_prop_index(ctx, -1, i);
-					if (duk_is_object(ctx, -1)) {
-						duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
-						node_private_t *np = duk_get_pointer(ctx, -1);
-						duk_pop(ctx);
-						if (np != NULL && np->node == node) {
-							matched = true;
-						}
-					}
-					duk_pop(ctx);
-				}
-			}
-		}
-	}
-	dom_node_unref(doc);
 	duk_set_top(ctx, top);
 	return matched;
 }
@@ -266,6 +295,85 @@ getter Element::nextElementSibling()
 
 /* Return numeric dimensions even without a layout box. An undefined
  * value propagates NaN into canvas sprite positions and hit tests. */
+method Element::getBoundingClientRect()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_bare_object(ctx);
+	duk_push_number(ctx, m.left);
+	duk_put_prop_string(ctx, -2, "left");
+	duk_push_number(ctx, m.left);
+	duk_put_prop_string(ctx, -2, "x");
+	duk_push_number(ctx, m.top);
+	duk_put_prop_string(ctx, -2, "top");
+	duk_push_number(ctx, m.top);
+	duk_put_prop_string(ctx, -2, "y");
+	duk_push_number(ctx, m.left + m.width);
+	duk_put_prop_string(ctx, -2, "right");
+	duk_push_number(ctx, m.top + m.height);
+	duk_put_prop_string(ctx, -2, "bottom");
+	duk_push_number(ctx, m.width);
+	duk_put_prop_string(ctx, -2, "width");
+	duk_push_number(ctx, m.height);
+	duk_put_prop_string(ctx, -2, "height");
+	return 1;
+%}
+
+getter Element::offsetWidth()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.ow));
+	return 1;
+%}
+
+getter Element::offsetHeight()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.oh));
+	return 1;
+%}
+
+getter Element::offsetLeft()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.ox));
+	return 1;
+%}
+
+getter Element::offsetTop()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.oy));
+	return 1;
+%}
+
+getter Element::scrollWidth()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.sw));
+	return 1;
+%}
+
+getter Element::scrollHeight()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.sh));
+	return 1;
+%}
+
+getter Element::clientLeft()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.cx));
+	return 1;
+%}
+
+getter Element::clientTop()
+%{
+	struct element_geometry m = geometry_for_node(priv->parent.node);
+	duk_push_number(ctx, round(m.cy));
+	return 1;
+%}
+
 getter Element::clientWidth()
 %{
 	struct box *box = box_for_node(priv->parent.node);
@@ -280,6 +388,27 @@ getter Element::clientHeight()
 	duk_push_int(ctx, box != NULL && box->height >= 0 && box->height != UNKNOWN_WIDTH ?
 			box->height + box->padding[TOP] + box->padding[BOTTOM] : 0);
 	return 1;
+%}
+
+getter Element::scrollLeft()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	int offset = box != NULL && box->scroll_x != NULL ?
+			scrollbar_get_offset(box->scroll_x) : 0;
+	duk_push_int(ctx, offset);
+	return 1;
+%}
+
+setter Element::scrollLeft()
+%{
+	struct box *box = box_for_node(priv->parent.node);
+	double value = duk_to_number(ctx, 0);
+
+	if (box != NULL && box->scroll_x != NULL) {
+		int offset = value > 0 ? (value >= INT_MAX ? INT_MAX : (int)nearbyint(value)) : 0;
+		scrollbar_set(box->scroll_x, offset, false);
+	}
+	return 0;
 %}
 
 getter Element::scrollTop()
@@ -389,7 +518,7 @@ getter Element::id ()
 		duk_push_lstring(ctx, "", 0);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(idstr),
-				 dom_string_length(idstr));
+				 dom_string_byte_length(idstr));
 		dom_string_unref(idstr);
 	}
 	return 1;
@@ -455,7 +584,7 @@ method Element::getAttribute()
 		duk_push_null(ctx);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(attr_value),
-				 dom_string_length(attr_value));
+				 dom_string_byte_length(attr_value));
 		dom_string_unref(attr_value);
 	}
 	return 1;
@@ -524,7 +653,7 @@ getter Element::className ()
 		duk_push_lstring(ctx, "", 0);
 	} else {
 		duk_push_lstring(ctx, dom_string_data(classstr),
-				 dom_string_length(classstr));
+				 dom_string_byte_length(classstr));
 		dom_string_unref(classstr);
 	}
 	return 1;
@@ -581,7 +710,21 @@ getter Element::classList ()
 
 getter Element::innerHTML()
 %{
-	duk_push_lstring(ctx, "", 0);
+	size_t length;
+	char *markup = libdom_markup(priv->parent.node, false, &length);
+	if (!markup) return duk_error(ctx, DUK_ERR_RANGE_ERROR, "Cannot serialize element");
+	duk_push_lstring(ctx, markup, length);
+	free(markup);
+	return 1;
+%}
+
+getter Element::outerHTML()
+%{
+	size_t length;
+	char *markup = libdom_markup(priv->parent.node, true, &length);
+	if (!markup) return duk_error(ctx, DUK_ERR_RANGE_ERROR, "Cannot serialize element");
+	duk_push_lstring(ctx, markup, length);
+	free(markup);
 	return 1;
 %}
 

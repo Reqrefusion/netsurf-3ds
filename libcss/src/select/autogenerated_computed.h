@@ -222,6 +222,8 @@ struct css_computed_style_i {
  * background_image
  */
 	uint32_t bits[16];
+	uint64_t token_set[(CSS_N_PROPERTIES - CSS_PROP_BACKGROUND_SIZE + 63) / 64];
+	lwc_string *tokens[CSS_N_PROPERTIES - CSS_PROP_BACKGROUND_SIZE];
 
 	css_color background_color;
 	lwc_string *background_image;
@@ -254,7 +256,7 @@ struct css_computed_style_i {
 	css_fixed flex_grow;
 	css_fixed flex_shrink;
 	css_fixed font_size;
-	css_fixed height;
+	css_fixed_or_calc height;
 	css_fixed left;
 	css_fixed letter_spacing;
 	css_fixed line_height;

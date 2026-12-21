@@ -22,6 +22,12 @@ typedef int svgtiny_colour;
 #define svgtiny_BLUE(c) ((c) & 0xff)
 #endif
 
+struct svgtiny_dash {
+	float segments[16];
+	float offset;
+	unsigned count;
+};
+
 struct svgtiny_shape {
 	float *path;
 	unsigned int path_length;
@@ -30,6 +36,7 @@ struct svgtiny_shape {
 	svgtiny_colour fill;
 	svgtiny_colour stroke;
 	int stroke_width;
+	struct svgtiny_dash dash;
 };
 
 struct svgtiny_diagram {

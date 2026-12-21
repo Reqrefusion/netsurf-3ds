@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include <parserutils/utils/stack.h>
+#include <strings.h>
 
 #include "stylesheet.h"
 #include "lex/lex.h"
@@ -99,6 +100,156 @@ static css_error parseSelectorList(css_language *c,
 		const parserutils_vector *vector, css_rule *rule);
 
 /* Declaration parsing */
+/* Reuse longhand grammar and bytecode for shorthands and legacy aliases.
+ * Logical coordinates here are for horizontal left-to-right flow. */
+struct css_alias {
+	const char *name;
+	css_prop_handler sides[4];
+	int count;
+};
+
+static const struct css_alias aliases[] = {
+	{ "-webkit-mask-image", { css__parse_mask_image }, 1 },
+	{ "place-items", { css__parse_align_items, css__parse_justify_items }, 2 },
+	{ "place-self", { css__parse_align_self, css__parse_justify_self }, 2 },
+	{ "place-content", { css__parse_align_content, css__parse_justify_content }, 2 },
+	{ "text-decoration-line", { css__parse_text_decoration }, 1 },
+	{ "grid-gap", { css__parse_gap }, 1 },
+	{ "grid-column-gap", { css__parse_column_gap }, 1 },
+	{ "grid-row-gap", { css__parse_row_gap }, 1 },
+	{ "word-wrap", { css__parse_overflow_wrap }, 1 },
+	{ "-webkit-box-sizing", { css__parse_box_sizing }, 1 },
+	{ "-webkit-border-radius", { css__parse_border_radius }, 1 },
+	{ "border-start-start-radius", { css__parse_border_top_left_radius }, 1 },
+	{ "border-start-end-radius", { css__parse_border_top_right_radius }, 1 },
+	{ "border-end-start-radius", { css__parse_border_bottom_left_radius }, 1 },
+	{ "border-end-end-radius", { css__parse_border_bottom_right_radius }, 1 },
+	{ "-webkit-transform", { css__parse_transform }, 1 },
+	{ "-webkit-transform-origin", { css__parse_transform_origin }, 1 },
+	{ "-webkit-box-shadow", { css__parse_box_shadow }, 1 },
+	{ "-webkit-text-shadow", { css__parse_text_shadow }, 1 },
+	{ "-webkit-transition", { css__parse_transition }, 1 },
+	{ "-webkit-transition-property", { css__parse_transition_property }, 1 },
+	{ "-webkit-transition-duration", { css__parse_transition_duration }, 1 },
+	{ "-webkit-transition-delay", { css__parse_transition_delay }, 1 },
+	{ "-webkit-transition-timing-function", { css__parse_transition_timing_function }, 1 },
+	{ "-webkit-pointer-events", { css__parse_pointer_events }, 1 },
+	{ "-webkit-user-select", { css__parse_user_select }, 1 },
+	{ "-webkit-background-clip", { css__parse_background_clip }, 1 },
+	{ "-webkit-object-fit", { css__parse_object_fit }, 1 },
+	{ "-webkit-object-position", { css__parse_object_position }, 1 },
+	{ "line-clamp", { css__parse_single_line_clamp }, 1 },
+	{ "-webkit-line-clamp", { css__parse_single_line_clamp }, 1 },
+	{ "-webkit-text-overflow", { css__parse_text_overflow }, 1 },
+	{ "-webkit-word-break", { css__parse_word_break }, 1 },
+	{ "-webkit-overflow-wrap", { css__parse_overflow_wrap }, 1 },
+	{ "-webkit-aspect-ratio", { css__parse_aspect_ratio }, 1 },
+	{ "-webkit-filter", { css__parse_filter }, 1 },
+	{ "-webkit-grid-template-columns", { css__parse_grid_template_columns }, 1 },
+	{ "-webkit-grid-template-rows", { css__parse_grid_template_rows }, 1 },
+	{ "-webkit-grid-column", { css__parse_grid_column }, 1 },
+	{ "-webkit-grid-row", { css__parse_grid_row }, 1 },
+	{ "-webkit-grid-auto-flow", { css__parse_grid_auto_flow }, 1 },
+	{ "-webkit-grid-auto-rows", { css__parse_grid_auto_rows }, 1 },
+	{ "-webkit-animation", { css__parse_animation }, 1 },
+	{ "-webkit-animation-name", { css__parse_animation_name }, 1 },
+	{ "-webkit-animation-duration", { css__parse_animation_duration }, 1 },
+	{ "-webkit-animation-delay", { css__parse_animation_delay }, 1 },
+	{ "-webkit-animation-timing-function", { css__parse_animation_timing_function }, 1 },
+	{ "-webkit-animation-iteration-count", { css__parse_animation_iteration_count }, 1 },
+	{ "-webkit-animation-direction", { css__parse_animation_direction }, 1 },
+	{ "-webkit-animation-fill-mode", { css__parse_animation_fill_mode }, 1 },
+	{ "-webkit-animation-play-state", { css__parse_animation_play_state }, 1 },
+	{ "-webkit-touch-action", { css__parse_touch_action }, 1 },
+	{ "-webkit-appearance", { css__parse_appearance }, 1 },
+	{ "-webkit-will-change", { css__parse_will_change }, 1 },
+	{ "-webkit-clip-path", { css__parse_clip_path }, 1 },
+	{ "-webkit-fill", { css__parse_fill }, 1 },
+	{ "-webkit-stroke", { css__parse_stroke }, 1 },
+	{ "-webkit-stroke-width", { css__parse_stroke_width }, 1 },
+	{ "-webkit-align-items", { css__parse_align_items }, 1 },
+	{ "-webkit-align-self", { css__parse_align_self }, 1 },
+	{ "-webkit-align-content", { css__parse_align_content }, 1 },
+	{ "-webkit-flex", { css__parse_flex }, 1 },
+	{ "-webkit-flex-direction", { css__parse_flex_direction }, 1 },
+	{ "-webkit-flex-grow", { css__parse_flex_grow }, 1 },
+	{ "-webkit-flex-wrap", { css__parse_flex_wrap }, 1 },
+	{ "-webkit-flex-shrink", { css__parse_flex_shrink }, 1 },
+	{ "-webkit-flex-basis", { css__parse_flex_basis }, 1 },
+	{ "-webkit-justify-content", { css__parse_justify_content }, 1 },
+	{ "inline-size", { css__parse_width }, 1 },
+	{ "min-inline-size", { css__parse_min_width }, 1 },
+	{ "max-inline-size", { css__parse_max_width }, 1 },
+	{ "margin-inline-start", { css__parse_margin_left }, 1 },
+	{ "margin-inline-end", { css__parse_margin_right }, 1 },
+	{ "padding-inline-start", { css__parse_padding_left }, 1 },
+	{ "padding-inline-end", { css__parse_padding_right }, 1 },
+	{ "inset-inline-start", { css__parse_left }, 1 },
+	{ "inset-inline-end", { css__parse_right }, 1 },
+	{ "border-inline-start", { css__parse_border_left }, 1 },
+	{ "border-inline-end", { css__parse_border_right }, 1 },
+	{ "border-inline-start-color", { css__parse_border_left_color }, 1 },
+	{ "border-inline-end-color", { css__parse_border_right_color }, 1 },
+	{ "border-inline-start-width", { css__parse_border_left_width }, 1 },
+	{ "border-inline-end-width", { css__parse_border_right_width }, 1 },
+	{ "border-inline-start-style", { css__parse_border_left_style }, 1 },
+	{ "border-inline-end-style", { css__parse_border_right_style }, 1 },
+	{ "block-size", { css__parse_height }, 1 },
+	{ "min-block-size", { css__parse_min_height }, 1 },
+	{ "max-block-size", { css__parse_max_height }, 1 },
+	{ "margin-block-start", { css__parse_margin_top }, 1 },
+	{ "margin-block-end", { css__parse_margin_bottom }, 1 },
+	{ "padding-block-start", { css__parse_padding_top }, 1 },
+	{ "padding-block-end", { css__parse_padding_bottom }, 1 },
+	{ "inset-block-start", { css__parse_top }, 1 },
+	{ "inset-block-end", { css__parse_bottom }, 1 },
+	{ "border-block-start", { css__parse_border_top }, 1 },
+	{ "border-block-end", { css__parse_border_bottom }, 1 },
+	{ "border-block-start-color", { css__parse_border_top_color }, 1 },
+	{ "border-block-end-color", { css__parse_border_bottom_color }, 1 },
+	{ "border-block-start-width", { css__parse_border_top_width }, 1 },
+	{ "border-block-end-width", { css__parse_border_bottom_width }, 1 },
+	{ "border-block-start-style", { css__parse_border_top_style }, 1 },
+	{ "border-block-end-style", { css__parse_border_bottom_style }, 1 },
+	{ "margin-inline", { css__parse_margin_left, css__parse_margin_right }, 2 },
+	{ "padding-inline", { css__parse_padding_left, css__parse_padding_right }, 2 },
+	{ "inset-inline", { css__parse_left, css__parse_right }, 2 },
+	{ "border-inline-color", { css__parse_border_left_color, css__parse_border_right_color }, 2 },
+	{ "border-inline-width", { css__parse_border_left_width, css__parse_border_right_width }, 2 },
+	{ "border-inline-style", { css__parse_border_left_style, css__parse_border_right_style }, 2 },
+	{ "margin-block", { css__parse_margin_top, css__parse_margin_bottom }, 2 },
+	{ "padding-block", { css__parse_padding_top, css__parse_padding_bottom }, 2 },
+	{ "inset-block", { css__parse_top, css__parse_bottom }, 2 },
+	{ "border-block-color", { css__parse_border_top_color, css__parse_border_bottom_color }, 2 },
+	{ "border-block-width", { css__parse_border_top_width, css__parse_border_bottom_width }, 2 },
+	{ "border-block-style", { css__parse_border_top_style, css__parse_border_bottom_style }, 2 },
+	{ "inset", { css__parse_top, css__parse_right, css__parse_bottom, css__parse_left }, 4 },
+};
+
+static css_error parse_alias(const struct css_alias *alias, css_language *c,
+		const parserutils_vector *v, int32_t *ctx, css_style *out)
+{
+	int32_t starts[4];
+	int n = 0;
+	while (n < alias->count) {
+		const css_token *t = parserutils_vector_peek(v, *ctx);
+		if (!t || (t->type == CSS_TOKEN_CHAR && t->idata &&
+				lwc_string_data(t->idata)[0] == '!')) break;
+		starts[n] = *ctx;
+		css_error e = alias->sides[n](c, v, ctx, out);
+		if (e != CSS_OK) return e;
+		n++;
+		consumeWhitespace(v, ctx);
+	}
+	if (!n) return CSS_INVALID;
+	for (int side = n; side < alias->count; side++) {
+		int32_t pos = starts[n == 1 ? 0 : side % 2];
+		css_error e = alias->sides[side](c, v, &pos, out);
+		if (e != CSS_OK) return e;
+	}
+	return CSS_OK;
+}
+
 static css_error parseProperty(css_language *c,
 		const css_token *property, const parserutils_vector *vector,
 		int32_t *ctx, css_rule *rule);
@@ -1859,12 +2010,20 @@ css_error parseProperty(css_language *c, const css_token *property,
 				&match) == lwc_error_ok && match)
 			break;
 	}
-	if (i == LAST_PROP + 1)
-		return CSS_INVALID;
-
-	/* Get handler */
-	handler = property_handlers[i - FIRST_PROP];
-	assert(handler != NULL);
+	const struct css_alias *alias = NULL;
+	if (i <= LAST_PROP) {
+		handler = property_handlers[i - FIRST_PROP];
+	} else {
+		const char *key = lwc_string_data(property->idata);
+		size_t len = lwc_string_length(property->idata);
+		for (size_t j = 0; j < sizeof(aliases) / sizeof(*aliases); j++) {
+			if (strlen(aliases[j].name) == len && !strncasecmp(key, aliases[j].name, len)) {
+				alias = &aliases[j];
+				break;
+			}
+		}
+		if (!alias) return CSS_INVALID;
+	}
 
 	/* allocate style */
 	error = css__stylesheet_style_create(c->sheet, &style);
@@ -1873,8 +2032,43 @@ css_error parseProperty(css_language *c, const css_token *property,
 
 	assert (style != NULL);
 
+	/* A transparent gradient is a no-op above a single URL. Keep the
+	 * native URL parser for resolution, ownership and !important. */
+	if (i == BACKGROUND_IMAGE) {
+		int32_t at = *ctx;
+		consumeWhitespace(vector, &at);
+		const css_token *fn = parserutils_vector_iterate(vector, &at);
+		if (fn && fn->type == CSS_TOKEN_FUNCTION &&
+		    lwc_string_length(fn->idata) == 15 &&
+		    !strncasecmp(lwc_string_data(fn->idata), "linear-gradient", 15)) {
+			int stops = 0;
+			while (true) {
+				consumeWhitespace(vector, &at);
+				token = parserutils_vector_iterate(vector, &at);
+				if (!token || token->type != CSS_TOKEN_IDENT ||
+				    lwc_string_length(token->idata) != 11 ||
+				    strncasecmp(lwc_string_data(token->idata), "transparent", 11))
+					break;
+				stops++;
+				consumeWhitespace(vector, &at);
+				token = parserutils_vector_iterate(vector, &at);
+				if (!token) break;
+				if (tokenIsChar(token, ',')) continue;
+				if (stops < 2 || !tokenIsChar(token, ')')) break;
+				consumeWhitespace(vector, &at);
+				token = parserutils_vector_iterate(vector, &at);
+				if (!token || !tokenIsChar(token, ',')) break;
+				consumeWhitespace(vector, &at);
+				token = parserutils_vector_peek(vector, at);
+				if (token && token->type == CSS_TOKEN_URI) *ctx = at;
+				break;
+			}
+		}
+	}
+
 	/* Call the handler */
-	error = handler(c, vector, ctx, style);
+	error = alias ? parse_alias(alias, c, vector, ctx, style) :
+		handler(c, vector, ctx, style);
 	if (error != CSS_OK) {
 		css__stylesheet_style_destroy(style);
 		return error;
