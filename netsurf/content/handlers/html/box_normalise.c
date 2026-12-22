@@ -815,6 +815,34 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
 	return true;
 }
 
+/* Keep the DOM and its inherited styles intact, but expose the children
+ * of boxless wrappers to grid/flex placement and block layout. */
+static void promote_contents(struct box *parent)
+{
+	for (struct box *b = parent->children, *next; b; b = next) {
+		next = b->next;
+		if ((b->type != BOX_BLOCK && b->type != BOX_FLEX) ||
+		    !b->style || b->object || b->gadget ||
+		    css_computed_display_static(b->style) != CSS_DISPLAY_CONTENTS)
+			continue;
+
+		/* Insert in reverse so nested wrappers are visited next. */
+		for (struct box *item = b->last; item; item = b->last) {
+			b->last = item->prev;
+			box_insert_sibling(b, item);
+		}
+		b->children = NULL;
+		next = b->next;
+		/* Inline text may borrow this style until the tree is freed.
+		 * Leave the wrapper owned by the document box context. */
+		if (b->prev) b->prev->next = next;
+		else parent->children = next;
+		if (next) next->prev = b->prev;
+		else parent->last = b->prev;
+		b->parent = b->prev = b->next = NULL;
+	}
+}
+
 static bool box_normalise_flex(
 		struct box *flex_container,
 		const struct box *root,
@@ -839,6 +867,7 @@ static bool box_normalise_flex(
 	assert(flex_container->type == BOX_FLEX ||
 	       flex_container->type == BOX_INLINE_FLEX);
 
+	promote_contents(flex_container);
 	for (child = flex_container->children; child != NULL; child = next_child) {
 #ifdef BOX_NORMALISE_DEBUG
 		NSLOG(netsurf, INFO, "child %p, child->type = %d",
@@ -1105,6 +1134,7 @@ box_normalise_block(struct box *block, const struct box *root, html_content *c)
 	assert(block->type == BOX_BLOCK || block->type == BOX_INLINE_BLOCK ||
 			block->type == BOX_TABLE_CELL);
 
+	promote_contents(block);
 	for (child = block->children; child != NULL; child = next_child) {
 #ifdef BOX_NORMALISE_DEBUG
 		NSLOG(netsurf, INFO, "child %p, child->type = %d", child,

@@ -26,6 +26,37 @@ typedef struct css__propstrings_ctx {
 
 static css__propstrings_ctx css__propstrings;
 
+/* Build once with the intern table, including for inline declarations.
+ * Chains use LAST_PROP + 1 as their end marker (also the alias fallback). */
+static unsigned short buckets[256];
+static unsigned short next_prop[LAST_PROP - FIRST_PROP + 1];
+
+static unsigned property_bucket(lwc_string *name)
+{
+	const char *s = lwc_string_data(name);
+	unsigned h = 0;
+	for (size_t i = 0; i < lwc_string_length(name); i++) {
+		unsigned char c = s[i];
+		if (c >= 'A' && c <= 'Z')
+			c += 'a' - 'A';
+		h = h * 33 + c;
+	}
+	return h & 255;
+}
+
+int css__property_index(lwc_string *name)
+{
+	int i = buckets[property_bucket(name)];
+	while (i <= LAST_PROP) {
+		bool match = false;
+		if (lwc_string_caseless_isequal(name, css__propstrings.strings[i],
+				&match) == lwc_error_ok && match)
+			break;
+		i = next_prop[i - FIRST_PROP];
+	}
+	return i;
+}
+
 /* Must be synchronised with enum in propstrings.h */
 const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("*"),
@@ -572,6 +603,7 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
 	SMAP("infinite"),
 	SMAP("grid"),
 	SMAP("inline-grid"),
+	SMAP("contents"),
 	SMAP("sticky"),
 	SMAP("calc"),
 
@@ -802,6 +834,13 @@ css_error css__propstrings_get(lwc_string ***strings)
 
 			if (lerror != lwc_error_ok)
 				return CSS_NOMEM;
+		}
+		for (i = 0; i < 256; i++)
+			buckets[i] = LAST_PROP + 1;
+		for (i = LAST_PROP; i >= (int)FIRST_PROP; i--) {
+			unsigned h = property_bucket(css__propstrings.strings[i]);
+			next_prop[i - FIRST_PROP] = buckets[h];
+			buckets[h] = i;
 		}
 		css__propstrings.count++;
 	}

@@ -848,6 +848,7 @@ static void nscss_fini(void)
 		css_stylesheet_destroy(blank_import);
 		blank_import = NULL;
 	}
+	nscss_clear_attribute_names();
 	css_hint_fini();
 }
 

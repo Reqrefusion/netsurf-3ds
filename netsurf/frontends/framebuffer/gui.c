@@ -239,10 +239,12 @@ static int fb_bookmark_count;
 
 #define FB_UI_SOUND_CHANNEL 23
 #define FB_UI_SOUND_RATE 22050
-#define FB_UI_SOUND_SAMPLES 880
+enum fb_cue { CUE_TAP, CUE_KEY, CUE_OPEN, CUE_BACK, CUE_ERROR, CUE_COUNT };
+#define FB_UI_SOUND_SAMPLES 4096
+static const unsigned cue_length[CUE_COUNT] = {880, 530, 1900, 1600, 3960};
 
 static int16_t *fb_ui_sound_pcm;
-static ndspWaveBuf fb_ui_sound_buffer;
+static ndspWaveBuf fb_ui_sound_buffer[CUE_COUNT];
 static bool fb_ui_sound_attempted;
 static bool fb_ui_csnd;
 static struct {
@@ -839,6 +841,31 @@ fb_stylus_drag_target(struct gui_window *gw, int x, int y, bool *form)
 }
 #endif
 
+#ifdef __3DS__
+/* One circular buffer for the foreground tab only. Index by document
+ * row so a scroll never requires moving data within the cache. */
+static struct {
+	struct gui_window *owner;
+	uint8_t *data;
+	int y, bottom, pitch;
+	bool moving;
+} page_rows;
+
+static void page_rows_copy(uint8_t *pixels, int first, int end,
+		int scroll, int pitch, bool save)
+{
+	for (int y = first; y < end; y++) {
+		int row = ((unsigned)y + (unsigned)scroll) % FB_3DS_PAGE_HEIGHT;
+		uint8_t *cache = page_rows.data + row * pitch;
+		uint8_t *screen = pixels + y * pitch;
+		if (save)
+			memcpy(cache, screen, pitch);
+		else
+			memcpy(screen, cache, pitch);
+	}
+}
+#endif
+
 static void
 fb_pan(fbtk_widget_t *widget,
        struct browser_widget_s *bwidget,
@@ -846,92 +873,10 @@ fb_pan(fbtk_widget_t *widget,
        struct gui_window *gw)
 {
 #ifdef __3DS__
-	/* Bottom-first pages only move vertically inside the rendered page
-	 * column. Blit that column and repaint just the newly exposed strip
-	 * instead of rerendering the whole page. The grey top-screen chrome
-	 * is outside the column, so it stays perfectly still. */
-	if (!bwidget->redraw_required && !fb_3ds_overlay_visible(gw) &&
-	    bwidget->origin_y == 0 && bwidget->panx == 0 &&
-	    gw->page_top != NULL && gw->page_top->mapped) {
-		nsfb_t *nsfb = fbtk_get_nsfb(widget);
-		int x = fbtk_get_absx(widget);
-		int y = fbtk_get_absy(widget);
-		int height = fbtk_get_height(widget);
-		int content_w;
-		int x0, x1;
-		int y_top = max(y, FB_3DS_STATUS_HEIGHT);
-		int y_bot = min(y + height, fb_3ds_visible_page_bottom(gw));
-		int page_y = y + bwidget->origin_y - bwidget->scrolly;
-		int src_top = max(y_top, page_y);
-		int dst_top;
-		int copy_h;
-		nsfb_bbox_t srcbox, dstbox;
-		bool blitted = false;
-
-		content_w = fb_3ds_page_paint_width(gw);
-		x0 = x + fb_3ds_page_offset_x(gw) - bwidget->scrollx;
-		x1 = x0 + content_w;
-		if (x0 < x)
-			x0 = x;
-		if (x1 > x + fbtk_get_width(widget))
-			x1 = x + fbtk_get_width(widget);
-		if (x0 >= x1)
-			goto pan_fallback;
-
-		if (bwidget->pany > 0) {
-			dst_top = src_top - bwidget->pany;
-			if (dst_top < y_top) {
-				src_top += y_top - dst_top;
-				dst_top = y_top;
-			}
-			copy_h = y_bot - src_top;
-			if (copy_h > 0) {
-				srcbox = (nsfb_bbox_t) { x0, src_top,
-						x1, y_bot };
-				dstbox = (nsfb_bbox_t) { x0, dst_top,
-						x1, dst_top + copy_h };
-				nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
-				nsfb_update(nsfb, &dstbox);
-				fb_queue_redraw(widget, x0 - x,
-						dst_top + copy_h - y,
-						x1 - x, y_bot - y);
-				blitted = true;
-			}
-		} else if (bwidget->pany < 0) {
-			dst_top = src_top - bwidget->pany;
-			copy_h = y_bot + bwidget->pany - src_top;
-			if (copy_h > 0) {
-				srcbox = (nsfb_bbox_t) { x0, src_top,
-						x1, src_top + copy_h };
-				dstbox = (nsfb_bbox_t) { x0, dst_top,
-						x1, dst_top + copy_h };
-				nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
-				nsfb_update(nsfb, &dstbox);
-				if (page_y <= y_top) {
-					/* The page reaches the status bar; the
-					 * exposed top strip is page content. */
-					fb_queue_redraw(widget, x0 - x,
-							y_top - y, x1 - x,
-							dst_top - y);
-				} else {
-					/* Newly uncovered area is chrome. */
-					fbtk_request_redraw(gw->page_top);
-				}
-				blitted = true;
-			}
-		}
-
-		if (blitted) {
-			bwidget->scrolly += bwidget->pany;
-			bwidget->panx = 0;
-			bwidget->pany = 0;
-			bwidget->pan_required = false;
-			return;
-		}
-	}
-
-pan_fallback:
-	/* Fallback: full page redraw. */
+	/* Reuse clean document rows in fb_redraw. The visible framebuffer
+	 * here already contains the arrows, minimap and other overlays. */
+	if (bwidget->redraw_required || bwidget->panx)
+		page_rows.owner = NULL;
 	bwidget->scrollx += bwidget->panx;
 	bwidget->scrolly += bwidget->pany;
 	bwidget->panx = 0;
@@ -1123,7 +1068,7 @@ fb_redraw(fbtk_widget_t *widget,
 			}
 			for (int i = 0; i < 2; i++) {
 				int w = 0;
-				plot_font_style_t font = fb_config_font(14, 0xff484848);
+				plot_font_style_t font = fb_config_font(14, 0xff363636);
 				struct redraw_context text_ctx = { .interactive = true, .plot = &fb_plotters };
 				fb_font_width(&font, lines[i], strlen(lines[i]), &w);
 				text_ctx.plot->clip(&text_ctx, &r);
@@ -1148,10 +1093,55 @@ fb_redraw(fbtk_widget_t *widget,
 		goto done;
 	}
 #endif
+#ifdef __3DS__
+	uint8_t *pixels = NULL;
+	int pitch = 0;
+	int bottom = fb_3ds_visible_page_bottom(gw);
+	bool reuse = page_rows.moving && page_rows.owner == gw &&
+			(page_rows.bottom >= bottom || bwidget->scrolly > page_rows.y);
+	page_rows.owner = NULL;
+	if (gw == fb_active_window &&
+			bwidget->scrolly >= 0 && !gw->start_page_shown &&
+			!gw->pending_page && !fb_video_active() &&
+			!fb_3ds_overlay_visible(gw) && !fbtk_osk_visible() &&
+			clip.x0 == 0 && clip.x1 == FB_3DS_TOP_WIDTH &&
+			clip.y0 == FB_3DS_STATUS_HEIGHT && clip.y1 == bottom &&
+			browser_window_get_content(gw->bw) != NULL) {
+		nsfb_get_buffer(nsfb, &pixels, &pitch);
+		if (pitch <= 0 || pitch > FB_3DS_TOP_WIDTH * 4)
+			pixels = NULL;
+		if (pixels && !page_rows.data)
+			page_rows.data = linearAlloc(FB_3DS_PAGE_HEIGHT * FB_3DS_TOP_WIDTH * 4);
+		if (!page_rows.data)
+			pixels = NULL;
+	}
+	if (pixels && reuse && page_rows.pitch == pitch) {
+		int dy = bwidget->scrolly - page_rows.y;
+		int h = clip.y1 - clip.y0;
+		if (dy > 0 && dy < h && page_rows.bottom - dy > clip.y0) {
+			/* Hiding the toolbar exposes additional rows at the bottom. */
+			int end = min(clip.y1, page_rows.bottom - dy);
+			page_rows_copy(pixels, clip.y0, end, bwidget->scrolly, pitch, false);
+			clip.y0 = end;
+		} else if (dy < 0 && dy > -h) {
+			page_rows_copy(pixels, clip.y0 - dy, clip.y1, bwidget->scrolly, pitch, false);
+			clip.y1 = clip.y0 - dy;
+		}
+	}
+#endif
 	browser_window_redraw(gw->bw,
 			content_x,
 			y - bwidget->scrolly + bwidget->origin_y,
 			&clip, &ctx);
+#ifdef __3DS__
+	if (pixels) {
+		page_rows_copy(pixels, clip.y0, clip.y1, bwidget->scrolly, pitch, true);
+		page_rows.owner = gw;
+		page_rows.y = bwidget->scrolly;
+		page_rows.bottom = bottom;
+		page_rows.pitch = pitch;
+	}
+#endif
 
 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
 		/* This widget has caret, so render it */
@@ -1315,6 +1305,11 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 
 
+#ifdef __3DS__
+	page_rows.moving = bwidget->pan_required && bwidget->pany != 0;
+	if (!page_rows.moving)
+		page_rows.owner = NULL;
+#endif
 	if (bwidget->pan_required) {
 		fb_pan(widget, bwidget, gw->bw, gw);
 	}
@@ -1744,14 +1739,14 @@ static void framebuffer_run(void)
 
 #ifdef __3DS__
 static void
-fb_ui_tone(float rate)
+fb_ui_cue(enum fb_cue cue, float rate)
 {
 	if (!fb_ui_sound_attempted) {
 		float mix[12] = { 0.65f, 0.65f };
 		unsigned int i;
 
 		fb_ui_sound_attempted = true;
-		fb_ui_sound_pcm = linearAlloc(FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
+		fb_ui_sound_pcm = linearAlloc(CUE_COUNT * FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
 		if (fb_ui_sound_pcm == NULL)
 			return;
 		/* Systems without a DSP firmware dump may still offer CSND. */
@@ -1762,43 +1757,61 @@ fb_ui_tone(float rate)
 			return;
 		}
 
-		for (i = 0; i < FB_UI_SOUND_SAMPLES; i++) {
-			float t = (float)i / FB_UI_SOUND_SAMPLES;
-			float envelope = min(t * 10.0f, 1.0f) * (1.0f - t) * (1.0f - t);
-
-			fb_ui_sound_pcm[i] = (int16_t)(3400.0f * envelope *
-					sinf(150.0f * t + 44.0f * t * t));
+		/* Two softly attacked partials, with a second note for panel
+		 * transitions and errors. Keep the samples immutable for CSND. */
+		static const float notes[CUE_COUNT][2] = {
+			{830, 0}, {1250, 0}, {740, 1109}, {932, 622}, {523, 392}
+		};
+		for (int n = 0; n < CUE_COUNT; n++) {
+			int16_t *pcm = fb_ui_sound_pcm + n * FB_UI_SOUND_SAMPLES;
+			for (i = 0; i < cue_length[n]; i++) {
+				unsigned split = cue_length[n] * 2 / 5;
+				bool second = notes[n][1] && i >= split;
+				unsigned pos = second ? i - split : i;
+				unsigned len = !notes[n][1] ? cue_length[n] :
+						(second ? cue_length[n] - split : split);
+				float t = (float)pos / len;
+				float env = min(t * 14.0f, 1.0f) * (1.0f - t) * (1.0f - t);
+				float phase = 6.2831853f * notes[n][second] * pos / FB_UI_SOUND_RATE;
+				pcm[i] = (int16_t)(4300 * env * (sinf(phase) + 0.19f * sinf(phase * 2)));
+			}
+			fb_ui_sound_buffer[n].data_pcm16 = pcm;
+			fb_ui_sound_buffer[n].nsamples = cue_length[n];
 		}
-		DSP_FlushDataCache(fb_ui_sound_pcm, FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
+		DSP_FlushDataCache(fb_ui_sound_pcm,
+				CUE_COUNT * FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
 		if (!fb_ui_csnd) {
-		ndspChnReset(FB_UI_SOUND_CHANNEL);
-		ndspChnSetInterp(FB_UI_SOUND_CHANNEL, NDSP_INTERP_LINEAR);
-		ndspChnSetRate(FB_UI_SOUND_CHANNEL, FB_UI_SOUND_RATE);
-		ndspChnSetFormat(FB_UI_SOUND_CHANNEL, NDSP_FORMAT_MONO_PCM16);
-		ndspChnSetMix(FB_UI_SOUND_CHANNEL, mix);
-		fb_ui_sound_buffer.data_pcm16 = fb_ui_sound_pcm;
-		fb_ui_sound_buffer.nsamples = FB_UI_SOUND_SAMPLES;
+			ndspChnReset(FB_UI_SOUND_CHANNEL);
+			ndspChnSetInterp(FB_UI_SOUND_CHANNEL, NDSP_INTERP_LINEAR);
+			ndspChnSetFormat(FB_UI_SOUND_CHANNEL, NDSP_FORMAT_MONO_PCM16);
+			ndspChnSetMix(FB_UI_SOUND_CHANNEL, mix);
 		}
 	}
-
-	if (fb_ui_csnd && fb_ui_sound_pcm) {
-		csndPlaySound(8, SOUND_FORMAT_16BIT | SOUND_ONE_SHOT,
-				(u32)(FB_UI_SOUND_RATE * rate), 0.65f, 0.0f,
-				fb_ui_sound_pcm, fb_ui_sound_pcm, FB_UI_SOUND_SAMPLES * sizeof(*fb_ui_sound_pcm));
+	if (!fb_ui_sound_pcm)
 		return;
-	}
-
-	if (fb_ui_sound_pcm != NULL &&
-	    (fb_ui_sound_buffer.status == NDSP_WBUF_FREE ||
-	     fb_ui_sound_buffer.status == NDSP_WBUF_DONE)) {
+	if (fb_ui_csnd) {
+		int16_t *pcm = fb_ui_sound_pcm + cue * FB_UI_SOUND_SAMPLES;
+		Result played = csndPlaySound(8, SOUND_FORMAT_16BIT | SOUND_ONE_SHOT,
+				(u32)(FB_UI_SOUND_RATE * rate), 0.65f, 0.0f,
+				pcm, pcm, cue_length[cue] * sizeof(*pcm));
+		if (R_FAILED(played))
+			NSLOG(netsurf, WARNING, "CSND playback failed: %08lx", (unsigned long)played);
+	} else {
+		ndspChnWaveBufClear(FB_UI_SOUND_CHANNEL);
 		ndspChnSetRate(FB_UI_SOUND_CHANNEL, FB_UI_SOUND_RATE * rate);
-		ndspChnWaveBufAdd(FB_UI_SOUND_CHANNEL, &fb_ui_sound_buffer);
+		ndspChnWaveBufAdd(FB_UI_SOUND_CHANNEL, &fb_ui_sound_buffer[cue]);
 	}
+	NSLOG(netsurf, DEBUG, "UI sound %d", cue);
+}
+
+static void fb_ui_tone(float rate)
+{
+	fb_ui_cue(CUE_TAP, rate);
 }
 
 void gui_3ds_key_sound(bool cancel)
 {
-	fb_ui_tone(cancel ? 0.72f : 1.6f);
+	fb_ui_cue(cancel ? CUE_BACK : CUE_KEY, 1.0f);
 }
 
 static void fb_ui_sound_play(void)
@@ -1974,6 +1987,7 @@ fb_browser_window_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 				struct browser_window_features hit;
 				bool link = browser_window_get_features(gw->bw, x, y, &hit) ==
 						NSERROR_OK && hit.link != NULL;
+				if (link) fb_ui_cue(CUE_TAP, 1.1f);
 				fb_tap_start(gw, link);
 			}
 			if (gui_drag.state == GUI_DRAG_PRESSED &&
@@ -2966,12 +2980,18 @@ fb_open_url(struct gui_window *gw, const char *address)
 		return fb_video_open(gw, address);
 
 	err = nsurl_create(address, &url);
-	if (err != NSERROR_OK)
-		return false;
-
-	err = browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY,
-			NULL, NULL, NULL);
-	nsurl_unref(url);
+	if (err == NSERROR_OK) {
+		err = browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY,
+				NULL, NULL, NULL);
+		nsurl_unref(url);
+	}
+	if (err != NSERROR_OK && err != NSERROR_STOPPED) {
+		const char *detail = err == NSERROR_BAD_URL ? "Please check the address." :
+				err == NSERROR_NO_FETCH_HANDLER ? "This address type is not supported." :
+				err == NSERROR_NOMEM ? "Please close other tabs and try again." :
+				messages_get_errorcode(err);
+		fb_warn_user("Unable to display page.", detail);
+	}
 	return err == NSERROR_OK;
 }
 
@@ -4141,7 +4161,7 @@ fb_menu_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	if (cbi->event->type != NSFB_EVENT_KEY_UP) {
 		return 0;
 	}
-	fb_ui_tone(gw->menu_visible ? 0.78f : 1.15f);
+	fb_ui_cue(gw->menu_visible ? CUE_BACK : CUE_OPEN, 1.0f);
 	if (gw->menu_visible)
 		fb_popup_motion(gw, false, false);
 	fb_menu_show(gw, !gw->menu_visible);
@@ -5493,6 +5513,7 @@ fb_bookmarks_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		fb_bookmarks_refresh(gw);
 	} else if (!gw->bookmark_moved && index >= 0 &&
 		   index < fb_saved_page_count(gw)) {
+		fb_ui_cue(CUE_OPEN, 1.1f);
 		if (gw->bookmark_history) {
 			if (fb_open_url(gw, nsurl_access(fb_recent_history[index].url)))
 				fb_bookmarks_show(gw, false);
@@ -5881,6 +5902,7 @@ fb_settings_wrap_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 	if (gw->menu_visible && fb_bookmarkable_url(gw) == NULL)
 		return 1;
+	fb_ui_cue(CUE_KEY, 0.9f);
 	gw->text_wrap = !gw->text_wrap;
 	if (gw->settings_wrap != NULL)
 		fbtk_set_text(gw->settings_wrap, gw->text_wrap ?
@@ -5906,6 +5928,7 @@ fb_settings_mobile_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		return 0;
 	if (gw->menu_visible && fb_bookmarkable_url(gw) == NULL)
 		return 1;
+	fb_ui_cue(CUE_KEY, 0.9f);
 	user_agent_set_mobile(!user_agent_is_mobile());
 	for (struct gui_window *tab = window_list; tab != NULL; tab = tab->next) {
 		if (tab->menu_mobile_toggle != NULL)
@@ -6010,7 +6033,8 @@ fb_menu_bookmarks_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	}
 	if (gw->tabs_panel->mapped)
 		fb_tabs_show(gw, false);
-	fb_ui_sound_play();
+	if (widget->parent != gw->toolbar)
+		fb_ui_sound_play();
 	fb_saved_pages_select(gw, false);
 	fb_bookmarks_show(gw, true);
 	return 1;
@@ -6878,7 +6902,23 @@ fb_minimap_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 		struct redraw_context ctx = {
 			.interactive = true, .background_images = true, .plot = &fb_plotters
 		};
-		browser_window_redraw(gw->bw, -x, page_top, &clip, &ctx);
+		uint8_t *pixels;
+		int pitch;
+		nsfb_get_buffer(surface, &pixels, &pitch);
+		if (page_rows.owner == gw && page_rows.y == browser->scrolly &&
+				pixels && page_rows.pitch == pitch &&
+				pitch % FB_3DS_TOP_WIDTH == 0 &&
+				clip.y0 >= FB_3DS_STATUS_HEIGHT && clip.y1 <= page_rows.bottom) {
+			int stride = pitch / FB_3DS_TOP_WIDTH;
+			for (int line = clip.y0; line < clip.y1; line++) {
+				int row = (line + page_rows.y) % FB_3DS_PAGE_HEIGHT;
+				memcpy(pixels + line * pitch + clip.x0 * stride,
+						page_rows.data + row * pitch + clip.x0 * stride,
+						(clip.x1 - clip.x0) * stride);
+			}
+		} else {
+			browser_window_redraw(gw->bw, -x, page_top, &clip, &ctx);
+		}
 	}
 	nsfb_plot_set_clip(surface, &bounds);
 	nsfb_plot_bitmap(surface, &map, &shade, 1, 1, 1, true);
@@ -7502,7 +7542,7 @@ fb_tabs_toggle_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	fb_ui_tone(gw->tabs_panel->mapped ? 0.78f : 1.15f);
+	fb_ui_cue(gw->tabs_panel->mapped ? CUE_BACK : CUE_OPEN, 1.0f);
 	if (gw->tabs_panel->mapped)
 		fb_popup_motion(gw, true, false);
 	fb_tabs_show(gw, !gw->tabs_panel->mapped);
@@ -7896,7 +7936,7 @@ create_3ds_menu(struct gui_window *gw)
  * around a #F6F6F6 panel, 16 px #141414 text and a single OK button. */
 static fbtk_widget_t *fb_error_panel;
 static fbtk_widget_t *fb_error_title;
-static fbtk_widget_t *fb_error_detail;
+static fbtk_widget_t *fb_error_detail[6];
 static struct gui_window *fb_error_owner;
 
 static int
@@ -7905,8 +7945,16 @@ fb_error_close_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	(void)widget;
 	if (cbi->event->type != NSFB_EVENT_KEY_UP)
 		return 0;
-	if (fb_error_panel != NULL)
+	if (cbi->event->value.keycode != NSFB_KEY_MOUSE_1 &&
+			cbi->event->value.keycode != NSFB_KEY_PAD_A &&
+			cbi->event->value.keycode != NSFB_KEY_DISMISS &&
+			cbi->event->value.keycode != NSFB_KEY_BROWSER_BACK)
+		return 1;
+	if (fb_error_panel != NULL && fb_error_panel->mapped) {
+		fb_ui_cue(CUE_BACK, 1.0f);
 		fbtk_set_mapping(fb_error_panel, false);
+		fbtk_set_focus(fb_error_owner->browser);
+	}
 	return 1;
 }
 
@@ -7921,7 +7969,7 @@ fb_3ds_error_dialog(const char *warning, const char *detail)
 	if (fb_error_owner != fb_active_window) {
 		fb_error_panel = NULL;
 		fb_error_title = NULL;
-		fb_error_detail = NULL;
+		memset(fb_error_detail, 0, sizeof(fb_error_detail));
 		fb_error_owner = fb_active_window;
 	}
 	if (fb_error_panel == NULL) {
@@ -7939,9 +7987,10 @@ fb_3ds_error_dialog(const char *warning, const char *detail)
 				FB_3DS_DIALOG_BG, FB_3DS_DIALOG_TEXT, false);
 		fbtk_create_fill(panel, 8, 30, FB_3DS_TOUCH_WIDTH - 32, 1,
 				FB_3DS_PANEL_RULE);
-		fb_error_detail = fbtk_create_text(panel, 8, 36,
-				FB_3DS_TOUCH_WIDTH - 32, 22,
-				FB_3DS_DIALOG_BG, FB_3DS_DIALOG_TEXT, false);
+		for (int i = 0; i < 6; i++)
+			fb_error_detail[i] = fbtk_create_text(panel, 8, 36 + i * 22,
+					FB_3DS_TOUCH_WIDTH - 32, 22,
+					FB_3DS_DIALOG_BG, FB_3DS_DIALOG_TEXT, false);
 		fb_3ds_key_face(panel, 90, 180, 140, 30,
 				FB_3DS_BUTTON_BG, FB_3DS_DIALOG_ACCENT,
 				FB_COLOUR_WHITE, fb_error_close_click, NULL);
@@ -7952,8 +8001,39 @@ fb_3ds_error_dialog(const char *warning, const char *detail)
 				fb_error_close_click, NULL);
 	}
 	fbtk_set_text(fb_error_title, warning != NULL ? warning : "");
-	fbtk_set_text(fb_error_detail, detail != NULL ? detail : "");
+	/* Keep long messages within the touch screen and split only at
+	 * UTF-8 boundaries. Clear unused lines when reusing the panel. */
+	const char *text = detail ? detail : "";
+	plot_font_style_t font = fb_config_font(16, FB_3DS_DIALOG_TEXT);
+	for (int i = 0; i < 6; i++) {
+		size_t len = strlen(text), end = 0, space = 0;
+		char line[160];
+		while (end < len && text[end] != '\n') {
+			size_t next = utf8_next(text, len, end);
+			int width = 0;
+			if (next <= end || next >= sizeof(line) - 3 ||
+					fb_font_width(&font, text, next, &width) != NSERROR_OK ||
+					width > FB_3DS_TOUCH_WIDTH - 54) {
+				if (space) end = space;
+				break;
+			}
+			if (text[end] == ' ') space = end;
+			end = next;
+		}
+		memcpy(line, text, end);
+		line[end] = 0;
+		if (i == 5 && end < len)
+			memcpy(line + end, "...", 4);
+		fbtk_set_text(fb_error_detail[i], line);
+		text += end;
+		if (*text == '\n') text++;
+		while (*text == ' ') text++;
+	}
+	fbtk_set_zorder(fb_error_panel, INT_MAX);
+	fb_ui_cue(CUE_ERROR, 1.0f);
 	fbtk_set_mapping(fb_error_panel, true);
+	fbtk_set_handler(fb_error_panel, FBTK_CBT_INPUT, fb_error_close_click, NULL);
+	fbtk_set_focus(fb_error_panel);
 }
 
 static void
@@ -8632,7 +8712,7 @@ fb_page_top_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 			title = gw->throbber_index >= 0 ? "Loading page" : "New page";
 		if (gw->network_error)
 			fb_spaced_label(surface, &top, top.x0 + 12, cy + 11, top.x1 - 12,
-					cy + 35, 13, 0xff141414, title, true);
+					cy + 35, 15, 0xff141414, title, true);
 		else
 			fb_controls_title(&clip, cx, cy + 29, title);
 	}
@@ -11563,6 +11643,17 @@ gui_window_destroy(struct gui_window *gw)
 {
 #ifdef __3DS__
 	bool was_active = fb_active_window == gw;
+	if (fb_error_owner == gw) {
+		fb_error_owner = NULL;
+		fb_error_panel = fb_error_title = NULL;
+		memset(fb_error_detail, 0, sizeof(fb_error_detail));
+	}
+	if (page_rows.owner == gw)
+		page_rows.owner = NULL;
+	if (was_active && page_rows.data) {
+		linearFree(page_rows.data);
+		page_rows.data = NULL;
+	}
 	struct gui_window *replacement = gw->next != NULL ? gw->next : gw->prev;
 
 	if (was_active)
@@ -11627,6 +11718,10 @@ static nserror
 fb_window_invalidate_area(struct gui_window *g, const struct rect *rect)
 {
 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+#ifdef __3DS__
+	if (page_rows.owner == g)
+		page_rows.owner = NULL;
+#endif
 
 	if (rect != NULL) {
 		fb_queue_redraw(g->browser,
@@ -12037,7 +12132,7 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
 			gw->network_error = nsurl_compare(page, corestring_nsurl_about_query_timeout, NSURL_COMPLETE) ||
 					nsurl_compare(page, corestring_nsurl_about_query_fetcherror, NSURL_COMPLETE);
 			if (gw->network_error) {
-				fb_ui_tone(0.52f);
+				if (gw == fb_active_window) fb_ui_cue(CUE_ERROR, 1.0f);
 				gw->toolbar_hidden = false;
 				fb_minimap_show(gw);
 				fb_3ds_url_display(gw, fbtk_get_text(gw->url));
@@ -12174,6 +12269,11 @@ main(int argc, char** argv)
 	}
 
 #ifdef __3DS__
+	/* Parsing, selector matching and reflow run on the application CPU. */
+	bool new3ds = false;
+	if (R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds)
+		osSetSpeedupEnable(true);
+
 	/* The 3DS environment has no HOME variable, so every "~/.netsurf"
 	 * path used by the core (cookies, history, options, ...) would fail
 	 * to expand. Point HOME at the SD card root. */

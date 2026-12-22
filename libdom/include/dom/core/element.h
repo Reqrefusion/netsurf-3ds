@@ -346,6 +346,9 @@ static inline dom_exception dom_element_has_class(
 		(lwc_string *) (n), (bool *) (m))
 
 
+/* Fast negative check before enumerating inline event handlers. */
+bool dom_element_has_event_attribute(dom_element *element);
+
 /* Functions for implementing some libcss selection callbacks.
  * Note that they don't take a reference to the returned element, as such they
  * are UNSAFE if you require the returned element to live beyond the next time

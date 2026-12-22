@@ -792,7 +792,19 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 			/* Advance over */
 			parserutils_inputstream_advance(tokeniser->input, 1);
 		} else {
-			/* Just collect into buffer */
+			/* Consume ordinary text in the current decoded buffer.
+			 * Stop before every state transition and before non-ASCII
+			 * characters so peek still handles UTF-8 boundaries. */
+			const parserutils_inputstream *in = tokeniser->input;
+			size_t available = in->utf8->length - in->cursor -
+					tokeniser->context.pending;
+			while (len < available) {
+				uint8_t next = cptr[len];
+				if (next >= 0x80 || next == '<' || next == '&' ||
+				    next == '\r' || next == 0 || next == '-' || next == '>')
+					break;
+				len++;
+			}
 			tokeniser->context.pending += len;
 		}
 	}
@@ -1489,8 +1501,20 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_dq(
 		/* Consume '\r' */
 		tokeniser->context.pending += 1;
 	} else {
+		/* Copy ordinary ASCII in one append. Stay inside the decoded
+		 * buffer and leave entities, CR and UTF-8 to the normal path. */
+		const parserutils_inputstream *in = tokeniser->input;
+		size_t available = in->utf8->length - in->cursor -
+				tokeniser->context.pending;
+		while (len < available) {
+			uint8_t next = cptr[len];
+			if (next < 0x20 || next >= 0x80 ||
+					next == '&' || next == '"')
+				break;
+			len++;
+		}
 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
-				cptr, len);
+				cptr, (len));
 		tokeniser->context.pending += len;
 	}
 
@@ -1551,8 +1575,20 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_sq(
 		/* Consume \r */
 		tokeniser->context.pending += 1;
 	} else {
+		/* Copy ordinary ASCII in one append. Stay inside the decoded
+		 * buffer and leave entities, CR and UTF-8 to the normal path. */
+		const parserutils_inputstream *in = tokeniser->input;
+		size_t available = in->utf8->length - in->cursor -
+				tokeniser->context.pending;
+		while (len < available) {
+			uint8_t next = cptr[len];
+			if (next < 0x20 || next >= 0x80 ||
+					next == '&' || next == '\'')
+				break;
+			len++;
+		}
 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
-				cptr, len);
+				cptr, (len));
 		tokeniser->context.pending += len;
 	}
 

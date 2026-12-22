@@ -468,7 +468,7 @@ static dom_attr_list *_dom_element_attr_list_clone(dom_attr_list *list,
 static dom_exception _dom_element_get_attr(struct dom_element *element,
 		dom_string *namespace, dom_string *name, dom_string **value);
 static dom_exception _dom_element_set_attr(struct dom_element *element,
-		dom_string *namespace, dom_string *name, dom_string *value);
+		dom_string *namespace, dom_string *name, dom_string *value, bool initial);
 static dom_exception _dom_element_remove_attr(struct dom_element *element,
 		dom_string *namespace, dom_string *name);
 
@@ -689,6 +689,26 @@ dom_exception _dom_element_get_attribute(struct dom_element *element,
 	return _dom_element_get_attr(element, NULL, name, value);
 }
 
+bool dom_element_has_event_attribute(dom_element *element)
+{
+	dom_attr_list *a = element->attributes;
+	if (!a) return false;
+	do {
+		const char *key = dom_string_data(a->name);
+		if (dom_string_byte_length(a->name) > 2 &&
+		    key[0] == 'o' && key[1] == 'n')
+			return true;
+		a = _dom_element_attr_list_next(a);
+	} while (a != element->attributes);
+	return false;
+}
+
+dom_exception _dom_element_init_attribute(struct dom_element *element,
+		dom_string *name, dom_string *value)
+{
+	return _dom_element_set_attr(element, NULL, name, value, true);
+}
+
 /**
  * Set an attribute on an element by name
  *
@@ -702,7 +722,7 @@ dom_exception _dom_element_get_attribute(struct dom_element *element,
 dom_exception _dom_element_set_attribute(struct dom_element *element,
 		dom_string *name, dom_string *value)
 {
-	return _dom_element_set_attr(element, NULL, name, value);
+	return _dom_element_set_attr(element, NULL, name, value, false);
 }
 
 /**
@@ -889,7 +909,7 @@ dom_exception _dom_element_set_attribute_ns(struct dom_element *element,
 		return DOM_NAMESPACE_ERR;
 	}
 
-	err = _dom_element_set_attr(element, namespace, localname, value);
+	err = _dom_element_set_attr(element, namespace, localname, value, false);
 
 	dom_string_unref(prefix);
 	dom_string_unref(localname);
@@ -1636,7 +1656,7 @@ dom_exception _dom_element_get_attr(struct dom_element *element,
  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
  */
 dom_exception _dom_element_set_attr(struct dom_element *element,
-		dom_string *namespace, dom_string *name, dom_string *value)
+		dom_string *namespace, dom_string *name, dom_string *value, bool initial)
 {
 	dom_attr_list *match;
 	dom_node_internal *e = (dom_node_internal *) element;
@@ -1704,23 +1724,27 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 			return err;
 		}
 
-		/* Dispatch a DOMAttrModified event */
+		/* Newly parsed attributes belong to a detached, unpublished
+		 * element. No script can observe it until insertion. */
 		doc = dom_node_get_owner(element);
-		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
-				(dom_event_target *) attr, name, 
-				DOM_MUTATION_ADDITION, &success);
-		if (err != DOM_NO_ERR) {
-			dom_node_set_parent(attr, NULL);
-			dom_node_unref(attr);
-			return err;
-		}
+		if (!initial) {
+			/* Dispatch a DOMAttrModified event */
+			err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
+					(dom_event_target *) attr, name,
+					DOM_MUTATION_ADDITION, &success);
+			if (err != DOM_NO_ERR) {
+				dom_node_set_parent(attr, NULL);
+				dom_node_unref(attr);
+				return err;
+			}
 
-		err = dom_node_dispatch_node_change_event(doc,
-				attr, element, DOM_MUTATION_ADDITION, &success);
-		if (err != DOM_NO_ERR) {
-			dom_node_set_parent(attr, NULL);
-			dom_node_unref(attr);
-			return err;
+			err = dom_node_dispatch_node_change_event(doc,
+					attr, element, DOM_MUTATION_ADDITION, &success);
+			if (err != DOM_NO_ERR) {
+				dom_node_set_parent(attr, NULL);
+				dom_node_unref(attr);
+				return err;
+			}
 		}
 
 		/* Create attribute list node */
@@ -1745,6 +1769,7 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
 		dom_node_unref(attr);
 		dom_node_remove_pending(attr);
 
+		if (initial) return DOM_NO_ERR;
 		success = true;
 		err = _dom_dispatch_subtree_modified_event(doc,
 				(dom_event_target *) element, &success);

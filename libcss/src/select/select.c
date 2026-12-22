@@ -36,26 +36,38 @@
 /* Define this to enable verbose messages when attempting to share styles */
 #undef DEBUG_STYLE_SHARING
 
-/**
- * Container for stylesheet selection info
- */
+/* Use the same low bits as the selector hash table. */
+static inline uint64_t selector_key(lwc_string *name)
+{
+	lwc_hash hash;
+	if (lwc_string_caseless_hash_value(name, &hash) != lwc_error_ok)
+		return UINT64_MAX;
+	return UINT64_C(1) << (hash & 63);
+}
+
 typedef struct css_select_sheet {
+	struct css_key_mask keys;
 	const css_stylesheet *sheet;	/**< Stylesheet */
 	css_origin origin;		/**< Stylesheet origin */
 	css_mq_query *media;		/**< Applicable media */
 } css_select_sheet;
 
-/**
- * CSS selection context
- */
+/* One cached combination of interned styles. */
+struct composition {
+	css_computed_style *parent, *child, *result;
+};
+
+#define COMPOSITION_SLOTS 256u
 struct css_select_ctx {
+	struct composition *cache;
+	css_computed_style *root;
+	css_fixed width, height, default_size, minimum, dpi;
 	uint32_t n_sheets;		/**< Number of sheets */
 
 	css_select_sheet *sheets;	/**< Array of sheets */
 
 	void *pw;	/**< Client's private selection context */
 
-	bool uses_revert;  /**< A sheet used revert property value */
 
 	css_select_strings str;
 
@@ -268,17 +280,74 @@ css_error css_select_ctx_create(css_select_ctx **result)
 	return CSS_OK;
 }
 
-/**
- * Destroy a selection context
- *
- * \param ctx  The context to destroy
- * \return CSS_OK on success, appropriate error otherwise
- */
+static void clear_compositions(css_select_ctx *ctx)
+{
+	if (ctx->cache == NULL) return;
+	for (unsigned i = 0; i < COMPOSITION_SLOTS; i++) {
+		struct composition *slot = &ctx->cache[i];
+		if (!slot->result) continue;
+		css_computed_style_destroy(slot->parent);
+		css_computed_style_destroy(slot->child);
+		css_computed_style_destroy(slot->result);
+		slot->result = NULL;
+	}
+	if (ctx->root) css_computed_style_destroy(ctx->root);
+	ctx->root = NULL;
+}
+
+/* The cascade still runs for every node. Only memoize composition of
+ * immutable styles. Keep references so pointer keys cannot be reused. */
+css_error css_select_compose(css_select_ctx *ctx,
+		const css_computed_style *parent, css_computed_style *child,
+		const css_unit_ctx *units, css_computed_style **result)
+{
+	if (!ctx || !parent || !child || !units || !result) return CSS_BADPARM;
+	if (units->measure != NULL)
+		return css_computed_style_compose(parent, child, units, result);
+	if (!ctx->cache) {
+		ctx->cache = calloc(COMPOSITION_SLOTS, sizeof(*ctx->cache));
+		if (!ctx->cache)
+			return css_computed_style_compose(parent, child, units, result);
+	}
+	if (ctx->root != units->root_style || ctx->width != units->viewport_width ||
+	    ctx->height != units->viewport_height || ctx->dpi != units->device_dpi ||
+	    ctx->default_size != units->font_size_default ||
+	    ctx->minimum != units->font_size_minimum) {
+		clear_compositions(ctx);
+		ctx->root = css__computed_style_ref((css_computed_style *)units->root_style);
+		ctx->width = units->viewport_width;
+		ctx->height = units->viewport_height;
+		ctx->dpi = units->device_dpi;
+		ctx->default_size = units->font_size_default;
+		ctx->minimum = units->font_size_minimum;
+	}
+	uintptr_t hash = ((uintptr_t)parent >> 3) * 31u + ((uintptr_t)child >> 3);
+	struct composition *slot = &ctx->cache[(hash ^ (hash >> 9)) % COMPOSITION_SLOTS];
+	if (slot->result && slot->parent == parent && slot->child == child) {
+		*result = css__computed_style_ref(slot->result);
+		return CSS_OK;
+	}
+	css_error err = css_computed_style_compose(parent, child, units, result);
+	if (err != CSS_OK) return err;
+	if (slot->result) {
+		css_computed_style_destroy(slot->parent);
+		css_computed_style_destroy(slot->child);
+		css_computed_style_destroy(slot->result);
+	}
+	slot->parent = css__computed_style_ref((css_computed_style *)parent);
+	slot->child = css__computed_style_ref(child);
+	slot->result = css__computed_style_ref(*result);
+	return CSS_OK;
+}
+
+/** Release all styles retained by this selection context. */
 css_error css_select_ctx_destroy(css_select_ctx *ctx)
 {
 	if (ctx == NULL)
 		return CSS_BADPARM;
 
+	clear_compositions(ctx);
+	free(ctx->cache);
 	css_select_strings_unref(&ctx->str);
 
 	if (ctx->default_style != NULL)
@@ -378,7 +447,15 @@ css_error css_select_ctx_insert_sheet(css_select_ctx *ctx,
 	ctx->sheets[index].origin = origin;
 	ctx->sheets[index].media = mq;
 
-	ctx->uses_revert |= sheet->uses_revert;
+	/* An import can contribute keys outside the local selector hash.
+	 * Keep imports and still-mutable sheets on the full path. */
+	const css_rule *first = sheet->rule_list;
+	while (first && first->type == CSS_RULE_CHARSET)
+		first = first->next;
+	if (sheet->parser || (first && first->type == CSS_RULE_IMPORT))
+		ctx->sheets[index].keys = (struct css_key_mask){UINT64_MAX, 0, 0};
+	else
+		css__selector_hash_keys(sheet->selectors, &ctx->sheets[index].keys);
 
 	ctx->n_sheets++;
 
@@ -962,7 +1039,9 @@ printf("      \t%s\tno share: inline style\n");
 		return CSS_OK;
 	}
 
-	while (true) {
+	/* Sharing is optional. Bound unsuccessful probes on long lists,
+	 * then fall back to normal selector matching. */
+	for (unsigned probe = 0; probe < 2; probe++) {
 		void *share_candidate_node;
 
 		/* Get previous sibling with same element name */
@@ -1266,11 +1345,19 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	css_hint *hints = NULL;
 	void *parent = NULL;
 	struct css_node_data *share;
+	bool save_origins = false;
 
 	if (ctx == NULL || node == NULL || result == NULL || handler == NULL ||
 	    handler->handler_version != CSS_SELECT_HANDLER_VERSION_1)
 		return CSS_BADPARM;
 
+	/* A stylesheet containing revert does not imply that it wins on
+	 * every element. Only repeat the cascade with origin snapshots
+	 * when an actual winning declaration needs them. */
+retry_selection:
+	hints = NULL;
+	parent = NULL;
+	origin = CSS_ORIGIN_UA;
 	error = handler->parent_node(pw, node, &parent);
 	if (error != CSS_OK)
 		return error;
@@ -1313,8 +1400,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 #endif
 
 	/* Not sharing; need to select. */
-	if (ctx->uses_revert ||
-			(inline_style != NULL && inline_style->uses_revert)) {
+	if (save_origins) {
 		/* Need to track UA and USER origin styles for revert. */
 		state.revert = calloc(CSS_ORIGIN_AUTHOR, sizeof(*state.revert));
 		if (state.revert == NULL) {
@@ -1345,6 +1431,13 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		}
 	}
 
+	struct css_key_mask keys = {
+		.elements = selector_key(state.element.name),
+		.ids = state.id ? selector_key(state.id) : 0
+	};
+	for (i = 0; i < state.n_classes; i++)
+		keys.classes |= selector_key(state.classes[i]);
+
 	/* Iterate through the top-level stylesheets, selecting styles
 	 * from those which apply to our current media requirements and
 	 * are not disabled */
@@ -1352,9 +1445,9 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		origin = ctx->sheets[0].origin;
 	}
 	for (i = 0; i < ctx->n_sheets; i++) {
-		const css_select_sheet s = ctx->sheets[i];
+		const css_select_sheet *s = &ctx->sheets[i];
 
-		if (state.revert != NULL && s.origin != origin) {
+		if (state.revert != NULL && s->origin != origin) {
 			for (j = 0; j < CSS_PSEUDO_ELEMENT_COUNT; j++) {
 				if (state.results->styles[j] == NULL) {
 					continue;
@@ -1368,13 +1461,19 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 				memcpy(state.revert[origin].props,
 				       state.props, sizeof(state.props));
 			}
-			origin = s.origin;
+			origin = s->origin;
 		}
 
-		if (mq__list_match(s.media, unit_ctx, media, &ctx->str) &&
-				s.sheet->disabled == false) {
-			error = select_from_sheet(ctx, s.sheet,
-					s.origin, &state);
+		/* Preserve origin transitions above even for an empty sheet. */
+		if (!(keys.elements & s->keys.elements) &&
+				!(keys.ids & s->keys.ids) &&
+				!(keys.classes & s->keys.classes))
+			continue;
+
+		if (mq__list_match(s->media, unit_ctx, media, &ctx->str) &&
+				s->sheet->disabled == false) {
+			error = select_from_sheet(ctx, s->sheet,
+					s->origin, &state);
 			if (error != CSS_OK)
 				goto cleanup;
 		}
@@ -1420,6 +1519,8 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 		prop_state *prop = &state.props[i][CSS_PSEUDO_ELEMENT_NONE];
 
 		if (prop->explicit_default == FLAG_VALUE_REVERT) {
+			if (!save_origins)
+				goto retry_with_origins;
 			error = css__select_revert_property(&state, prop,
 					CSS_PSEUDO_ELEMENT_NONE, i);
 			if (error != CSS_OK) {
@@ -1462,6 +1563,8 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 			prop_state *prop = &state.props[i][j];
 
 			if (prop->explicit_default == FLAG_VALUE_REVERT) {
+				if (!save_origins)
+					goto retry_with_origins;
 				error = css__select_revert_property(&state,
 						prop, j, i);
 				if (error != CSS_OK) {
@@ -1525,6 +1628,14 @@ complete:
 	state.results = NULL;
 
 	error = CSS_OK;
+	goto cleanup;
+
+retry_with_origins:
+	/* Until css__set_node_data, this filter belongs to the parent. */
+	state.node_data->bloom = NULL;
+	css_select__finalise_selection_state(&state);
+	save_origins = true;
+	goto retry_selection;
 
 cleanup:
 	css_select__finalise_selection_state(&state);
@@ -2016,6 +2127,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	css_selector_hash_iterator node_iterator;
 	const css_selector **id_selectors = &empty_selector;
 	css_selector_hash_iterator id_iterator;
+	const css_selector **local_classes[8];
 	const css_selector ***class_selectors = NULL;
 	css_selector_hash_iterator class_iterator;
 	const css_selector **univ_selectors = &empty_selector;
@@ -2040,7 +2152,8 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 
 	if (state->classes != NULL && n_classes > 0) {
 		/* Find hash chains for node classes */
-		class_selectors = malloc(n_classes * sizeof(css_selector **));
+		class_selectors = n_classes <= 8 ? local_classes :
+				malloc(n_classes * sizeof(*class_selectors));
 		if (class_selectors == NULL) {
 			error = CSS_NOMEM;
 			goto cleanup;
@@ -2125,7 +2238,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 
 	error = CSS_OK;
 cleanup:
-	if (class_selectors != NULL)
+	if (class_selectors != NULL && class_selectors != local_classes)
 		free(class_selectors);
 
 	return error;
@@ -2523,18 +2636,31 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 				detail->qname.name, match);
 		break;
 	case CSS_SELECTOR_PSEUDO_CLASS:
-		error = state->handler->node_is_root(state->pw, node, &is_root);
-		if (error != CSS_OK)
-			return error;
+		/* Only structural pseudo-classes depend on root status. */
+		if (detail->qname.name == ctx->str.root ||
+		    detail->qname.name == ctx->str.first_child ||
+		    detail->qname.name == ctx->str.last_child ||
+		    detail->qname.name == ctx->str.only_child ||
+		    detail->qname.name == ctx->str.first_of_type ||
+		    detail->qname.name == ctx->str.last_of_type ||
+		    detail->qname.name == ctx->str.only_of_type ||
+		    detail->qname.name == ctx->str.nth_child ||
+		    detail->qname.name == ctx->str.nth_last_child ||
+		    detail->qname.name == ctx->str.nth_of_type ||
+		    detail->qname.name == ctx->str.nth_last_of_type) {
+			error = state->handler->node_is_root(state->pw, node, &is_root);
+			if (error != CSS_OK)
+				return error;
+		}
 
 		if (is_root == false &&
 				detail->qname.name == ctx->str.first_child) {
-			int32_t num_before = 0;
-
-			error = state->handler->node_count_siblings(state->pw,
-					node, false, false, &num_before);
+			/* A single preceding element rules out :first-child. */
+			void *previous = NULL;
+			error = state->handler->sibling_node(state->pw, node,
+					&previous);
 			if (error == CSS_OK)
-				*match = (num_before == 0);
+				*match = (previous == NULL);
 		} else if (is_root == false &&
 				detail->qname.name == ctx->str.nth_child) {
 			int32_t num_before = 0;
@@ -2641,24 +2767,44 @@ css_error match_detail(css_select_ctx *ctx, void *node,
 			error = state->handler->node_is_empty(state->pw,
 					node, match);
 		} else if (detail->qname.name == ctx->str.link) {
-			error = state->handler->node_is_link(state->pw,
-					node, match);
+			if (node == state->node)
+				*match = (state->node_data->flags &
+						CSS_NODE_FLAGS_PSEUDO_CLASS_LINK) != 0;
+			else
+				error = state->handler->node_is_link(state->pw,
+						node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.visited) {
-			error = state->handler->node_is_visited(state->pw,
-					node, match);
+			if (node == state->node)
+				*match = (state->node_data->flags &
+						CSS_NODE_FLAGS_PSEUDO_CLASS_VISITED) != 0;
+			else
+				error = state->handler->node_is_visited(state->pw,
+						node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.hover) {
-			error = state->handler->node_is_hover(state->pw,
-					node, match);
+			if (node == state->node)
+				*match = (state->node_data->flags &
+						CSS_NODE_FLAGS_PSEUDO_CLASS_HOVER) != 0;
+			else
+				error = state->handler->node_is_hover(state->pw,
+						node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.active) {
-			error = state->handler->node_is_active(state->pw,
-					node, match);
+			if (node == state->node)
+				*match = (state->node_data->flags &
+						CSS_NODE_FLAGS_PSEUDO_CLASS_ACTIVE) != 0;
+			else
+				error = state->handler->node_is_active(state->pw,
+						node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.focus) {
-			error = state->handler->node_is_focus(state->pw,
-					node, match);
+			if (node == state->node)
+				*match = (state->node_data->flags &
+						CSS_NODE_FLAGS_PSEUDO_CLASS_FOCUS) != 0;
+			else
+				error = state->handler->node_is_focus(state->pw,
+						node, match);
 			flags = CSS_NODE_FLAGS_NONE;
 		} else if (detail->qname.name == ctx->str.target) {
 			error = state->handler->node_is_target(state->pw,

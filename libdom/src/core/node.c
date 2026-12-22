@@ -748,7 +748,8 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
 		return DOM_NOT_FOUND_ERR;
 	
 	/* Ensure that new_child is not an ancestor of node, nor node itself */
-	for (n = node; n != NULL; n = n->parent) {
+	/* New parser leaves cannot have ancestors below them. */
+	for (n = node; n != NULL; n = new_child->first_child ? n->parent : NULL) {
 		if (n == new_child)
 			return DOM_HIERARCHY_REQUEST_ERR;
 	}
@@ -2510,7 +2511,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
 	}
 
 	/* Increment semaphore if mutation event (c.f. _dom_node_readonly) */
-	if (_event_is_mutation(doc, evt)) {
+	bool mutation = _event_is_mutation(doc, evt);
+	if (mutation) {
 		doc->dispatching_mutation++;
 	}
 
@@ -2638,7 +2640,7 @@ default_action:
 	}
 
 cleanup:
-	if (_event_is_mutation(doc, evt)) {
+	if (mutation) {
 		doc->dispatching_mutation--;
 	}
 

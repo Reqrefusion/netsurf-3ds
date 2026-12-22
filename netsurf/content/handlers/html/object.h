@@ -29,6 +29,9 @@ struct browser_window;
 struct box;
 struct dom_node;
 struct nsurl;
+#ifdef __3DS__
+void html_flush_images(struct html_content *html, bool start);
+#endif
 
 /**
  * Start a fetch for an object required by a page.

@@ -96,7 +96,8 @@ typedef enum {
 	IFRAME      = 1 << 10,	/* box contains an iframe */
 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
-	PAINT_STYLE_OVERRIDE = 1 << 13
+	PAINT_STYLE_OVERRIDE = 1 << 13,
+	HAS_TRANSFORMED_DESCENDANT = 1 << 14
 } box_flags;
 
 

@@ -5416,6 +5416,14 @@ layout_update_descendant_bbox(
 		overflow_y = css_computed_overflow_y(child->style);
 	}
 
+	/* Paint-time transforms can extend beyond the layout rectangle. */
+	if ((child->flags & HAS_TRANSFORMED_DESCENDANT) ||
+			(child->style &&
+			 (css_computed_tokens(child->style, CSS_PROP_TRANSFORM) ||
+			  css_computed_tokens(child->style, CSS_PROP_ROTATE) ||
+			  css_computed_tokens(child->style, CSS_PROP_SCALE))))
+		box->flags |= HAS_TRANSFORMED_DESCENDANT;
+
 	/* Get child's border edge */
 	layout_get_box_bbox(unit_len_ctx, child,
 			&child_desc_x0, &child_desc_y0,
@@ -5468,6 +5476,7 @@ static void layout_calculate_descendant_bboxes(
 	assert(box->height != AUTO);
 	/* assert((box->width >= 0) && (box->height >= 0)); */
 
+	box->flags &= ~HAS_TRANSFORMED_DESCENDANT;
 	/* Initialise box's descendant box to border edge box */
 	layout_get_box_bbox(unit_len_ctx, box,
 			&box->descendant_x0, &box->descendant_y0,

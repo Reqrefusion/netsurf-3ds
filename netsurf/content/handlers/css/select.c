@@ -33,6 +33,35 @@
 #include "css/hints.h"
 #include "css/select.h"
 
+/* CSS and DOM use different string wrappers. Cache only immutable
+ * attribute names, never DOM values or matching results. */
+static dom_string *attribute_names[64];
+
+void nscss_clear_attribute_names(void)
+{
+	for (size_t i = 0; i < 64; i++) {
+		dom_string_unref(attribute_names[i]);
+		attribute_names[i] = NULL;
+	}
+}
+
+static dom_exception attribute_name(lwc_string *key, dom_string **out)
+{
+	dom_string **slot = &attribute_names[lwc_string_hash_value(key) & 63];
+	if (*slot && dom_string_lwc_isequal(*slot, key)) {
+		*out = dom_string_ref(*slot);
+		return DOM_NO_ERR;
+	}
+	dom_exception err = dom_string_create_interned(
+			(const uint8_t *)lwc_string_data(key),
+			lwc_string_length(key), out);
+	if (err == DOM_NO_ERR && lwc_string_length(key) <= 128) {
+		dom_string_unref(*slot);
+		*slot = dom_string_ref(*out);
+	}
+	return err;
+}
+
 static css_error node_name(void *pw, void *node, css_qname *qname);
 static css_error node_classes(void *pw, void *node,
 		lwc_string ***classes, uint32_t *n_classes);
@@ -307,7 +336,7 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
 	if (ctx->parent_style != NULL) {
 		/* Complete the computed style, by composing with the parent
 		 * element's style */
-		error = css_computed_style_compose(ctx->parent_style,
+		error = css_select_compose(ctx->ctx, ctx->parent_style,
 				styles->styles[CSS_PSEUDO_ELEMENT_NONE],
 				unit_len_ctx, &composed);
 		if (error != CSS_OK) {
@@ -851,9 +880,7 @@ css_error node_has_attribute(void *pw, void *node,
 	dom_string *name;
 	dom_exception err;
 
-	err = dom_string_create_interned(
-			(const uint8_t *) lwc_string_data(qname->name),
-			lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -897,9 +924,7 @@ css_error node_has_attribute_equal(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -949,9 +974,7 @@ css_error node_has_attribute_dashmatch(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1017,9 +1040,7 @@ css_error node_has_attribute_includes(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1085,9 +1106,7 @@ css_error node_has_attribute_prefix(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1149,9 +1168,7 @@ css_error node_has_attribute_suffix(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 
@@ -1217,9 +1234,7 @@ css_error node_has_attribute_substring(void *pw, void *node,
 		return CSS_OK;
 	}
 
-	err = dom_string_create_interned(
-		(const uint8_t *) lwc_string_data(qname->name),
-		lwc_string_length(qname->name), &name);
+	err = attribute_name(qname->name, &name);
 	if (err != DOM_NO_ERR)
 		return CSS_NOMEM;
 

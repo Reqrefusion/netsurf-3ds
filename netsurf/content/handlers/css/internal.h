@@ -32,4 +32,6 @@
  */
 css_error nscss_resolve_url(void *pw, const char *base, lwc_string *rel, lwc_string **abs);
 
+void nscss_clear_attribute_names(void);
+
 #endif

@@ -53,6 +53,15 @@ static FTC_ImageCache ft_image_cache;
 
 int ft_load_type;
 
+/* Metrics only. Never retain a glyph owned by FreeType's evictable cache. */
+struct fb_metrics {
+	FTC_ScalerRec scaler;
+	FT_Int32 mode;
+	unsigned int known[4];
+	int advance[128];
+};
+static struct fb_metrics metrics[16];
+
 /* cache manager faceID data to create freetype faceid on demand */
 typedef struct fb_faceid_s {
         char *fontfile; /* path to font */
@@ -370,6 +379,7 @@ bool fb_font_init(void)
 /* exported interface documented in framebuffer/font.h */
 bool fb_font_finalise(void)
 {
+	memset(metrics, 0, sizeof(metrics));
 	int i, j;
 
         FTC_Manager_Done(ft_cmanager);
@@ -467,15 +477,8 @@ static void fb_fill_scalar(const plot_font_style_t *fstyle, FTC_Scaler srec)
 	srec->x_res = srec->y_res = browser_get_dpi();
 }
 
-/* exported interface documented in framebuffer/freetype_font.h */
-FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+static FT_Int32 fb_load_mode(const plot_font_style_t *fstyle)
 {
-        FT_UInt glyph_index;
-        FTC_ScalerRec srec;
-        FT_Glyph glyph;
-        FT_Error error;
-        fb_faceid_t *fb_face; 
-        FTC_ImageTypeRec trec; 
         FT_Int32 mode = ft_load_type;
 	if ((fstyle->flags & FONTF_WEB_TEXT) && (fstyle->flags & FONTF_WEB_PRECISE))
 		mode = FT_LOAD_NO_HINTING;
@@ -484,6 +487,36 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 	else if (fstyle->flags & FB_FONT_FLAG_ANTIALIAS)
 		mode = FT_LOAD_TARGET_NORMAL;
 
+	return mode;
+}
+
+static struct fb_metrics *fb_metrics_for(const plot_font_style_t *style)
+{
+	FTC_ScalerRec s;
+	FT_Int32 mode = fb_load_mode(style);
+	fb_fill_scalar(style, &s);
+	unsigned slot = ((uintptr_t)s.face_id >> 3) ^ (s.height >> 6) ^
+			(s.width >> 4) ^ mode;
+	struct fb_metrics *row = &metrics[slot % 16];
+	if (row->scaler.face_id != s.face_id || row->mode != mode ||
+			row->scaler.width != s.width || row->scaler.height != s.height ||
+			row->scaler.x_res != s.x_res || row->scaler.y_res != s.y_res) {
+		row->scaler = s;
+		row->mode = mode;
+		memset(row->known, 0, sizeof(row->known));
+	}
+	return row;
+}
+
+/* exported interface documented in framebuffer/freetype_font.h */
+FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+{
+        FT_UInt glyph_index;
+        FTC_ScalerRec srec;
+        FT_Glyph glyph;
+        FT_Error error;
+        fb_faceid_t *fb_face;
+        FT_Int32 mode = fb_load_mode(fstyle);
         fb_fill_scalar(fstyle, &srec);
 
         fb_face = (fb_faceid_t *)srec.face_id;
@@ -543,6 +576,24 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 
 
 /* exported interface documented in framebuffer/freetype_font.h */
+static inline int fb_advance(const plot_font_style_t *style,
+		struct fb_metrics *row, uint32_t cp)
+{
+	unsigned mask = 1u << (cp & 31);
+	if (cp < 128 && (row->known[cp >> 5] & mask))
+		return row->advance[cp];
+
+	FT_Glyph glyph = fb_getglyph(style, cp);
+	if (!glyph)
+		return 0;
+	int advance = glyph->advance.x >> 16;
+	if (cp < 128) {
+		row->advance[cp] = advance;
+		row->known[cp >> 5] |= mask;
+	}
+	return advance;
+}
+
 nserror
 fb_font_width(const plot_font_style_t *fstyle,
                          const char *string, size_t length,
@@ -550,18 +601,17 @@ fb_font_width(const plot_font_style_t *fstyle,
 {
         uint32_t ucs4;
         size_t nxtchr = 0;
-        FT_Glyph glyph;
+        struct fb_metrics *row = fb_metrics_for(fstyle);
 
         *width = 0;
         while (nxtchr < length) {
-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
-                nxtchr = utf8_next(string, length, nxtchr);
+                ucs4 = (uint8_t)string[nxtchr] < 128 ? (uint8_t)string[nxtchr] :
+                        utf8_to_ucs4(string + nxtchr, length - nxtchr);
+                nxtchr = (uint8_t)string[nxtchr] < 128 ? nxtchr + 1 :
+                        utf8_next(string, length, nxtchr);
 
-                glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
-                        continue;
 
-                *width += glyph->advance.x >> 16;
+                *width += fb_advance(fstyle, row, ucs4);
         }
 	return NSERROR_OK;
 }
@@ -575,25 +625,22 @@ fb_font_position(const plot_font_style_t *fstyle,
 {
         uint32_t ucs4;
         size_t nxtchr = 0;
-        FT_Glyph glyph;
+        struct fb_metrics *row = fb_metrics_for(fstyle);
         int prev_x = 0;
 
         *actual_x = 0;
         while (nxtchr < length) {
-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+                ucs4 = (uint8_t)string[nxtchr] < 128 ? (uint8_t)string[nxtchr] :
+                        utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
-                glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL) {
-                        nxtchr = utf8_next(string, length, nxtchr);
-                        continue;
-                }
 
-                *actual_x += glyph->advance.x >> 16;
+                *actual_x += fb_advance(fstyle, row, ucs4);
                 if (*actual_x > x)
                         break;
 
                 prev_x = *actual_x;
-                nxtchr = utf8_next(string, length, nxtchr);
+                nxtchr = (uint8_t)string[nxtchr] < 128 ? nxtchr + 1 :
+                        utf8_next(string, length, nxtchr);
         }
 
         /* choose nearest of previous and last x */
@@ -636,22 +683,20 @@ fb_font_split(const plot_font_style_t *fstyle,
         size_t nxtchr = 0;
         int last_space_x = 0;
         int last_space_idx = 0;
-        FT_Glyph glyph;
+        struct fb_metrics *row = fb_metrics_for(fstyle);
 
         *actual_x = 0;
         while (nxtchr < length) {
-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+                ucs4 = (uint8_t)string[nxtchr] < 128 ? (uint8_t)string[nxtchr] :
+                        utf8_to_ucs4(string + nxtchr, length - nxtchr);
 
-                glyph = fb_getglyph(fstyle, ucs4);
-                if (glyph == NULL)
-                        continue;
 
                 if (ucs4 == 0x20) {
                         last_space_x = *actual_x;
                         last_space_idx = nxtchr;
                 }
 
-                *actual_x += glyph->advance.x >> 16;
+                *actual_x += fb_advance(fstyle, row, ucs4);
                 if (*actual_x > x && last_space_idx != 0) {
                         /* string has exceeded available width and we've
                          * found a space; return previous space */
@@ -660,7 +705,8 @@ fb_font_split(const plot_font_style_t *fstyle,
                         return NSERROR_OK;
                 }
 
-                nxtchr = utf8_next(string, length, nxtchr);
+                nxtchr = (uint8_t)string[nxtchr] < 128 ? nxtchr + 1 :
+                        utf8_next(string, length, nxtchr);
         }
 
         *char_offset = nxtchr;

@@ -22,6 +22,14 @@ struct css_selector;
 
 typedef struct css_selector_hash css_selector_hash;
 
+/* A zero intersection proves none of the rightmost keys can match. */
+struct css_key_mask {
+	uint64_t elements, ids, classes;
+};
+
+void css__selector_hash_keys(const css_selector_hash *hash,
+		struct css_key_mask *keys);
+
 struct css_hash_selection_requirments {
 	css_qname qname;		/* Element name, or universal "*" */
 	lwc_string *class;		/* Name of class, or NULL */

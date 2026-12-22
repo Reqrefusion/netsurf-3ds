@@ -1539,25 +1539,34 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 		const struct redraw_context *ctx)
 {
 	struct box *c;
+	const int child_x = x_parent + box->x - scrollbar_get_offset(box->scroll_x);
+	const int child_y = y_parent + box->y - scrollbar_get_offset(box->scroll_y);
 
 	for (c = box->children; c; c = c->next) {
 
+		/* Reject only when both the border box and the descendant
+		 * bounds miss the clip, regardless of overflow mode. */
+		if (scale == 1.0f) {
+			int64_t y = (int64_t)child_y + c->y;
+			if ((y + c->descendant_y0 > clip->y1 &&
+					y - c->border[TOP].width > clip->y1) ||
+					(y + c->descendant_y1 + 1 < clip->y0 &&
+					y + c->padding[TOP] + c->height +
+					c->padding[BOTTOM] + c->border[BOTTOM].width < clip->y0))
+				continue;
+		}
 		if (c->type != BOX_FLOAT_LEFT && c->type != BOX_FLOAT_RIGHT)
 			if (!html_redraw_box(html, c,
-					x_parent + box->x -
-					scrollbar_get_offset(box->scroll_x),
-					y_parent + box->y -
-					scrollbar_get_offset(box->scroll_y),
+					child_x,
+					child_y,
 					clip, scale, current_background_color,
 					ctx))
 				return false;
 	}
 	for (c = box->float_children; c; c = c->next_float)
 		if (!html_redraw_box(html, c,
-				x_parent + box->x -
-				scrollbar_get_offset(box->scroll_x),
-				y_parent + box->y -
-				scrollbar_get_offset(box->scroll_y),
+				child_x,
+				child_y,
 				clip, scale, current_background_color,
 				ctx))
 			return false;

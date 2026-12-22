@@ -1386,98 +1386,106 @@ static bool layout_grid_tracks(struct flex_ctx *ctx, struct box *grid, int width
 	for (int i = 0; i < capacity; i++)
 		layout[i].size = i < nr ? rows[i].size : implicit.size;
 	int cursor = 0, used = nr;
-	for (int i = 0; i < count; i++) {
-		struct flex_item_data *item = &ctx->item.data[i];
-		struct box *b = item->box;
-		if (lh__box_is_absolute(b)) continue;
-		const char *column = css_computed_tokens(b->style, CSS_PROP_GRID_COLUMN);
-		const char *row = css_computed_tokens(b->style, CSS_PROP_GRID_ROW);
-		const char *area = css_computed_tokens(b->style, CSS_PROP_GRID_AREA);
-		const char *second = next_line_number(area);
-		const char *third = next_line_number(second);
-		const char *fourth = next_line_number(third);
-		struct grid_axis cx = grid_axis_value(column ? column : second,
-				column ? next_line_number(column) : fourth, n);
-		struct grid_axis cy = grid_axis_value(row ? row : area,
-				row ? next_line_number(row) : third, max(nr, 1 + count));
-		if (area && !second) {
-			for (int k = 0; k < regions; k++) {
-				const struct grid_region *a = &areas[k];
-				if (strlen(area) != a->len || memcmp(area, a->name, a->len)) continue;
-				if (!column) cx = (struct grid_axis){a->x, a->last_x - a->x + 1};
-				if (!row) cy = (struct grid_axis){a->y, a->last_y - a->y + 1};
-				break;
+	/* Reserve definite grid areas before auto-placement. Otherwise
+	 * an earlier auto item can occupy a later explicit item's cells.
+	 * Keep the original item order for painting. */
+	for (int pass = 0; pass < 3; pass++) {
+		for (int i = 0; i < count; i++) {
+			struct flex_item_data *item = &ctx->item.data[i];
+			struct box *b = item->box;
+			if (lh__box_is_absolute(b)) continue;
+			const char *column = css_computed_tokens(b->style, CSS_PROP_GRID_COLUMN);
+			const char *row = css_computed_tokens(b->style, CSS_PROP_GRID_ROW);
+			const char *area = css_computed_tokens(b->style, CSS_PROP_GRID_AREA);
+			const char *second = next_line_number(area);
+			const char *third = next_line_number(second);
+			const char *fourth = next_line_number(third);
+			struct grid_axis cx = grid_axis_value(column ? column : second,
+					column ? next_line_number(column) : fourth, n);
+			struct grid_axis cy = grid_axis_value(row ? row : area,
+					row ? next_line_number(row) : third, max(nr, 1 + count));
+			if (area && !second) {
+				for (int k = 0; k < regions; k++) {
+					const struct grid_region *a = &areas[k];
+					if (strlen(area) != a->len || memcmp(area, a->name, a->len)) continue;
+					if (!column) cx = (struct grid_axis){a->x, a->last_x - a->x + 1};
+					if (!row) cy = (struct grid_axis){a->y, a->last_y - a->y + 1};
+					break;
+				}
 			}
-		}
-		if (cy.span > GRID_TRACKS) cy.span = GRID_TRACKS;
-		int pos = dense || cy.start >= 0 ? 0 : cursor;
-		int col, line;
-		uint32_t mask;
-		for (;;) {
-			bool vertical = down && pos < n * nr;
-			col = cx.start >= 0 ? cx.start : (vertical ? pos / nr : pos % n);
-			line = cy.start >= 0 ? cy.start : (vertical ? pos % nr : pos / n);
-			if (line > capacity - cy.span) {
-				/* Grow for unusually tall automatic spans. */
-				if (capacity > INT_MAX / 2 || (size_t)capacity > SIZE_MAX / sizeof(*layout) / 2)
-					goto fail;
-				struct grid_row *larger = realloc(layout, sizeof(*layout) * capacity * 2);
-				if (!larger) goto fail;
-				layout = larger;
-				for (int r = capacity; r < capacity * 2; r++)
-					layout[r] = (struct grid_row){ .size = implicit.size };
-				capacity *= 2;
+			int phase = cy.start >= 0 && cx.start >= 0 ? 0 :
+					((down ? cx.start : cy.start) >= 0 ? 1 : 2);
+			if (phase != pass) continue;
+			if (cy.span > GRID_TRACKS) cy.span = GRID_TRACKS;
+			int pos = dense || cy.start >= 0 ? 0 : cursor;
+			int col, line;
+			uint32_t mask;
+			for (;;) {
+				bool vertical = down && pos < n * nr;
+				col = cx.start >= 0 ? cx.start : (vertical ? pos / nr : pos % n);
+				line = cy.start >= 0 ? cy.start : (vertical ? pos % nr : pos / n);
+				if (line > capacity - cy.span) {
+					/* Grow for unusually tall automatic spans. */
+					if (capacity > INT_MAX / 2 || (size_t)capacity > SIZE_MAX / sizeof(*layout) / 2)
+						goto fail;
+					struct grid_row *larger = realloc(layout, sizeof(*layout) * capacity * 2);
+					if (!larger) goto fail;
+					layout = larger;
+					for (int r = capacity; r < capacity * 2; r++)
+						layout[r] = (struct grid_row){ .size = implicit.size };
+					capacity *= 2;
+				}
+				bool fits = col + cx.span <= n;
+				mask = fits ? (uint32_t)(((UINT64_C(1) << cx.span) - 1) << col) : 0;
+				if (cx.start >= 0 && cy.start >= 0) break;
+				for (int r = line; fits && r < line + cy.span; r++)
+					if (layout[r].used & mask) fits = false;
+				if (fits) break;
+				if (cy.start >= 0 && pos >= n * max(nr, 1)) {
+					/* Explicit row with no remaining free tracks. */
+					col = 0;
+					mask = (uint32_t)((UINT64_C(1) << cx.span) - 1);
+					break;
+				}
+				pos++;
 			}
-			bool fits = col + cx.span <= n;
-			mask = fits ? (uint32_t)(((UINT64_C(1) << cx.span) - 1) << col) : 0;
-			if (cx.start >= 0 && cy.start >= 0) break;
-			for (int r = line; fits && r < line + cy.span; r++)
-				if (layout[r].used & mask) fits = false;
-			if (fits) break;
-			if (cy.start >= 0 && pos >= n * max(nr, 1)) {
-				/* Explicit row with no remaining free tracks. */
-				col = 0;
-				mask = (uint32_t)((UINT64_C(1) << cx.span) - 1);
-				break;
+			for (int r = line; r < line + cy.span; r++) layout[r].used |= mask;
+			used = max(used, line + cy.span);
+			item->line = line;
+			item->grid_span = cy.span;
+			if (pass == 2) cursor = pos + 1;
+			int span = cx.span;
+			int cell = offsets[col + span] - offsets[col] - gx;
+			int w, h, lo, hi, hmin, hmax;
+			b->float_container = grid;
+			layout_find_dimensions(ctx->unit_len_ctx, cell, -1, b, b->style,
+					&w, &h, &hi, &lo, &hmax, &hmin, b->margin, b->padding, b->border);
+			b->float_container = NULL;
+			const char *justify = css_computed_tokens(b->style, CSS_PROP_JUSTIFY_SELF);
+			if (!justify || !strcmp(justify, "auto"))
+				justify = css_computed_tokens(grid->style, CSS_PROP_JUSTIFY_ITEMS);
+			if (w == AUTO && justify && (!strcmp(justify, "center") ||
+			    !strcmp(justify, "start") || !strcmp(justify, "end")) &&
+			    b->max_width != UNKNOWN_MAX_WIDTH)
+				w = max(0, min(cell, b->max_width) - lh__delta_outer_width(b));
+			if (w == AUTO) w = max(0, cell - lh__delta_outer_width(b));
+			if (hi >= 0 && w > hi) w = hi;
+			if (lo > w && lo != AUTO) w = lo;
+			b->width = w;
+			b->height = h;
+			if (!layout_flex_item(ctx, item, w)) goto fail;
+			b->x = grid->padding[LEFT] + offsets[col] + lh__non_auto_margin(b, LEFT) +
+					b->border[LEFT].width;
+			if (justify) {
+				int spare = cell - b->width - lh__delta_outer_width(b);
+				if (!strcmp(justify, "center")) b->x += spare / 2;
+				else if (!strcmp(justify, "end")) b->x += spare;
 			}
-			pos++;
+			int need = b->height + lh__delta_outer_height(b);
+			for (int r = line; r < line + cy.span - 1; r++) need -= layout[r].size + gy;
+			int last = line + cy.span - 1;
+			layout[last].size = max(layout[last].size, need);
 		}
-		for (int r = line; r < line + cy.span; r++) layout[r].used |= mask;
-		used = max(used, line + cy.span);
-		item->line = line;
-		item->grid_span = cy.span;
-		if (cy.start < 0) cursor = pos + 1;
-		int span = cx.span;
-		int cell = offsets[col + span] - offsets[col] - gx;
-		int w, h, lo, hi, hmin, hmax;
-		b->float_container = grid;
-		layout_find_dimensions(ctx->unit_len_ctx, cell, -1, b, b->style,
-				&w, &h, &hi, &lo, &hmax, &hmin, b->margin, b->padding, b->border);
-		b->float_container = NULL;
-		const char *justify = css_computed_tokens(b->style, CSS_PROP_JUSTIFY_SELF);
-		if (!justify || !strcmp(justify, "auto"))
-			justify = css_computed_tokens(grid->style, CSS_PROP_JUSTIFY_ITEMS);
-		if (w == AUTO && justify && (!strcmp(justify, "center") ||
-		    !strcmp(justify, "start") || !strcmp(justify, "end")) &&
-		    b->max_width != UNKNOWN_MAX_WIDTH)
-			w = max(0, min(cell, b->max_width) - lh__delta_outer_width(b));
-		if (w == AUTO) w = max(0, cell - lh__delta_outer_width(b));
-		if (hi >= 0 && w > hi) w = hi;
-		if (lo > w && lo != AUTO) w = lo;
-		b->width = w;
-		b->height = h;
-		if (!layout_flex_item(ctx, item, w)) goto fail;
-		b->x = grid->padding[LEFT] + offsets[col] + lh__non_auto_margin(b, LEFT) +
-				b->border[LEFT].width;
-		if (justify) {
-			int spare = cell - b->width - lh__delta_outer_width(b);
-			if (!strcmp(justify, "center")) b->x += spare / 2;
-			else if (!strcmp(justify, "end")) b->x += spare;
-		}
-		int need = b->height + lh__delta_outer_height(b);
-		for (int r = line; r < line + cy.span - 1; r++) need -= layout[r].size + gy;
-		int last = line + cy.span - 1;
-		layout[last].size = max(layout[last].size, need);
 	}
 	int y = 0;
 	for (int i = 0; i < used; i++) {

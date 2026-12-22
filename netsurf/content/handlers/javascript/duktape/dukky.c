@@ -1629,6 +1629,10 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 	dom_string *nodename;
 	duk_bool_t is_body = false;
 
+	/* Avoid constructing a NamedNodeMap for ordinary markup. */
+	if (!dom_element_has_event_attribute(node))
+		return;
+
 	exc = dom_node_get_node_name(node, &nodename);
 	if (exc != DOM_NO_ERR) return;
 

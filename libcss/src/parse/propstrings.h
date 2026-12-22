@@ -185,7 +185,7 @@ enum {
 	VERTICAL_RL, VERTICAL_LR, CONTENT_BOX, BORDER_BOX, STRETCH, INLINE_FLEX,
 	FLEX_START, FLEX_END, SPACE_BETWEEN, SPACE_AROUND, SPACE_EVENLY, ROW,
 	ROW_REVERSE, COLUMN_REVERSE, WRAP_STRING, WRAP_REVERSE, AND, OR, ONLY,
-	INFINITE, GRID, INLINE_GRID, STICKY, CALC,
+	INFINITE, GRID, INLINE_GRID, CONTENTS, STICKY, CALC,
 
 	/* Named colours */
 	FIRST_COLOUR,
@@ -244,6 +244,7 @@ enum {
 };
 
 css_error css__propstrings_get(lwc_string ***strings);
+int css__property_index(lwc_string *name);
 void css__propstrings_unref(void);
 
 #endif

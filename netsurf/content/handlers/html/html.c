@@ -279,6 +279,9 @@ static void html_box_convert_done(html_content *c, bool success)
 	dom_hubbub_parser_destroy(c->parser);
 	c->parser = NULL;
 
+#ifdef __3DS__
+	html_flush_images(c, true);
+#endif
 	content_set_ready(&c->base);
 
 	html_proceed_to_done(c);
@@ -551,6 +554,10 @@ html_create_html_data(html_content *c, const http_parameter *params)
 	c->universal = NULL;
 	c->num_objects = 0;
 	c->object_list = NULL;
+#ifdef __3DS__
+	c->box_conversion_context = NULL;
+	c->images_head = c->images_tail = NULL;
+#endif
 	c->forms = NULL;
 	c->imagemaps = NULL;
 	c->bw = NULL;

@@ -32,6 +32,7 @@
 #include <malloc.h>
 #include "utils/log.h"
 extern unsigned int __ctru_heap_size;
+extern unsigned long long svcGetSystemTick(void);
 #endif
 #include <ctype.h>
 #include "netsurf/content.h"
@@ -130,6 +131,7 @@ static const box_type box_map[] = {
 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
 	BOX_BLOCK,           /* CSS_DISPLAY_GRID */
 	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_GRID */
+	BOX_BLOCK,           /* CSS_DISPLAY_CONTENTS: removed during normalisation */
 };
 
 
@@ -1116,6 +1118,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
 
 		if (props.containing_block->type == BOX_FLEX ||
 		    props.containing_block->type == BOX_INLINE_FLEX) {
+			/* Propagate item blockification through boxless ancestors.
+			 * Their children will become direct items at normalisation. */
+			if (css_display == CSS_DISPLAY_CONTENTS)
+				box->type = BOX_FLEX;
 			/* Blockification */
 			switch (box->type) {
 			case BOX_INLINE_FLEX:
@@ -1769,7 +1775,14 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 	dom_node *next;
 	bool convert_children;
 	uint32_t num_processed = 0;
-	const uint32_t max_processed_before_yield = 10;
+#ifdef __3DS__
+	/* Bound each slice by CPU time instead of yielding after every
+	 * 32 elements, even for cheap runs of text and inline elements. */
+	const uint64_t start_tick = svcGetSystemTick();
+	const uint32_t max_processed_before_yield = 256;
+#else
+	const uint32_t max_processed_before_yield = 32;
+#endif
 
 	do {
 		convert_children = true;
@@ -1853,6 +1866,11 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 			free(ctx);
 			return;
 		}
+#ifdef __3DS__
+		if (!ctx->synchronous && (num_processed & 7u) == 7u &&
+				svcGetSystemTick() - start_tick >= 268123480ULL / 14)
+			break;
+#endif
 	} while (ctx->synchronous || ++num_processed < max_processed_before_yield);
 
 	/* More work to do: schedule a continuation */

@@ -2476,8 +2476,19 @@ nserror fetch_curl_register(void)
 	}
 
 		SETOPT(CURLMOPT_MAXCONNECTS, (long)maxconnects);
-		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)maxconnects);
-		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, (long)nsoption_int(max_fetchers_per_host));
+		long total = maxconnects;
+		long per_host = nsoption_int(max_fetchers_per_host);
+#ifdef __3DS__
+		/* Handshakes run on the UI thread. Bound simultaneous transfers
+		 * but retain the idle connection pool for subsequent resources.
+		 * Local data and resource fetchers do not use this multi handle. */
+		if (total > 4)
+			total = 4;
+		if (per_host > 2)
+			per_host = 2;
+#endif
+		SETOPT(CURLMOPT_MAX_TOTAL_CONNECTIONS, total);
+		SETOPT(CURLMOPT_MAX_HOST_CONNECTIONS, per_host);
 	}
 #endif
 

@@ -59,6 +59,8 @@ dom_exception _dom_element_get_tag_name(struct dom_element *element,
 		dom_string **name);
 dom_exception _dom_element_get_attribute(struct dom_element *element,
 		dom_string *name, dom_string **value);
+dom_exception _dom_element_init_attribute(struct dom_element *element,
+		dom_string *name, dom_string *value);
 dom_exception _dom_element_set_attribute(struct dom_element *element,
 		dom_string *name, dom_string *value);
 dom_exception _dom_element_remove_attribute(struct dom_element *element, 

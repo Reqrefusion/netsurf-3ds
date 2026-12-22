@@ -175,21 +175,18 @@ box_contains_point(const css_unit_ctx *unit_len_ctx,
 		*physically = true;
 		return true;
 	}
-	if ((box->style && css_computed_overflow_x(box->style) ==
-	     CSS_OVERFLOW_VISIBLE) || !box->style) {
-		if (box->descendant_x0 <= x &&
-		    x < box->descendant_x1) {
-			*physically = false;
-			return true;
-		}
-	}
-	if ((box->style && css_computed_overflow_y(box->style) ==
-	     CSS_OVERFLOW_VISIBLE) || !box->style) {
-		if (box->descendant_y0 <= y &&
-		    y < box->descendant_y1) {
-			*physically = false;
-			return true;
-		}
+	/* A single matching axis used to visit every paragraph sharing
+	 * the touch's x coordinate, even far below the viewport. */
+	bool in_x = box->descendant_x0 <= x && x < box->descendant_x1;
+	bool in_y = box->descendant_y0 <= y && y < box->descendant_y1;
+	if (!(box->flags & HAS_TRANSFORMED_DESCENDANT) && !(in_x && in_y))
+		return false;
+	if ((in_x && (!box->style ||
+			css_computed_overflow_x(box->style) == CSS_OVERFLOW_VISIBLE)) ||
+			(in_y && (!box->style ||
+			css_computed_overflow_y(box->style) == CSS_OVERFLOW_VISIBLE))) {
+		*physically = false;
+		return true;
 	}
 	return false;
 }

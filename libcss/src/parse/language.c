@@ -2001,15 +2001,7 @@ css_error parseProperty(css_language *c, const css_token *property,
 	css_style *style = NULL;
 	const css_token *token;
 
-	/* Find property index */
-	/** \todo improve on this linear search */
-	for (i = FIRST_PROP; i <= LAST_PROP; i++) {
-		bool match = false;
-
-		if (lwc_string_caseless_isequal(property->idata, c->strings[i],
-				&match) == lwc_error_ok && match)
-			break;
-	}
+	i = css__property_index(property->idata);
 	const struct css_alias *alias = NULL;
 	if (i <= LAST_PROP) {
 		handler = property_handlers[i - FIRST_PROP];

@@ -128,6 +128,14 @@ static bool html_process_inserted_img(html_content *htmlc, dom_node *node)
 	dom_exception exc;
 	bool success;
 
+#ifdef __3DS__
+	/* During initial parsing, leave the limited transfer slots to
+	 * stylesheets and scripts. The box builder requests the selected
+	 * source once the tree is ready, including responsive images. */
+	if (!htmlc->had_initial_layout)
+		return true;
+#endif
+
 	/* Do nothing if foreground images are disabled */
 	if (nsoption_bool(foreground_images) == false) {
 		return true;

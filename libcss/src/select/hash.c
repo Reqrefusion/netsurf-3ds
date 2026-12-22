@@ -44,6 +44,26 @@ struct css_selector_hash {
 
 static hash_entry empty_slot;
 
+static uint64_t occupied_slots(const hash_t *table)
+{
+	uint64_t bits = 0;
+	if (table->n_slots != 64)
+		return UINT64_MAX;
+	for (unsigned i = 0; i < 64; i++)
+		if (table->slots[i].sel != NULL)
+			bits |= UINT64_C(1) << i;
+	return bits;
+}
+
+void css__selector_hash_keys(const css_selector_hash *hash,
+		struct css_key_mask *keys)
+{
+	keys->elements = hash->universal.sel ? UINT64_MAX :
+			occupied_slots(&hash->elements);
+	keys->ids = occupied_slots(&hash->ids);
+	keys->classes = occupied_slots(&hash->classes);
+}
+
 static inline lwc_string *_class_name(const css_selector *selector);
 static inline lwc_string *_id_name(const css_selector *selector);
 static css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,

@@ -20,11 +20,40 @@
 #include "input/filter.h"
 #include "utils/utils.h"
 
+/* Find a complete, well-formed UTF-8 prefix. Leave truncated sequences,
+ * invalid input and any output boundary to the existing codec path. */
+static size_t utf8_prefix(const uint8_t *s, size_t n)
+{
+	size_t i = 0;
+	while (i < n) {
+		uint8_t c = s[i];
+		if (c < 0x80) {
+			i++;
+			continue;
+		}
+		if (c < 0xc2 || c > 0xf4)
+			break;
+		size_t bytes = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+		if (n - i < bytes)
+			break;
+		uint8_t b = s[i + 1];
+		if ((b & 0xc0) != 0x80 ||
+		    (c == 0xe0 && b < 0xa0) || (c == 0xed && b >= 0xa0) ||
+		    (c == 0xf0 && b < 0x90) || (c == 0xf4 && b >= 0x90) ||
+		    (bytes >= 3 && (s[i + 2] & 0xc0) != 0x80) ||
+		    (bytes == 4 && (s[i + 3] & 0xc0) != 0x80))
+			break;
+		i += bytes;
+	}
+	return i;
+}
+
 /** Input filter */
 struct parserutils_filter {
+	uint16_t int_enc;		/**< The internal encoding */
+	bool codec_used;		/**< May hold a partial input character */
 #ifndef WITHOUT_ICONV_FILTER
 	iconv_t cd;			/**< Iconv conversion descriptor */
-	uint16_t int_enc;		/**< The internal encoding */
 #else
 	parserutils_charset_codec *read_codec;	/**< Read codec */
 	parserutils_charset_codec *write_codec;	/**< Write codec */
@@ -68,14 +97,15 @@ parserutils_error parserutils__filter_create(const char *int_enc,
 	if (f == NULL)
 		return PARSERUTILS_NOMEM;
 
-#ifndef WITHOUT_ICONV_FILTER
-	f->cd = (iconv_t) -1;
+	f->codec_used = false;
 	f->int_enc = parserutils_charset_mibenum_from_name(
 			int_enc, strlen(int_enc));
 	if (f->int_enc == 0) {
 		free(f);
 		return PARSERUTILS_BADENCODING;
 	}
+#ifndef WITHOUT_ICONV_FILTER
+	f->cd = (iconv_t) -1;
 #else
 	f->leftover = false;
 	f->pivot_left = NULL;
@@ -184,8 +214,27 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 			output == NULL || *output == NULL || outlen == NULL)
 		return PARSERUTILS_BADPARM;
 
+	/* IANA MIBenum 106 is UTF-8. No transcoding is needed. */
+	if (!input->codec_used && input->int_enc == 106 &&
+			input->settings.encoding == 106 && *len != 0) {
+		size_t count = utf8_prefix(*data, *len < *outlen ? *len : *outlen);
+		memcpy(*output, *data, count);
+		*data += count;
+		*len -= count;
+		*output += count;
+		*outlen -= count;
+		if (*len == 0)
+			return PARSERUTILS_OK;
+		/* The next character may straddle the output boundary.
+		 * Retry with a fresh buffer without starting a stateful decode. */
+		if (*outlen == 0 || (count && *outlen < 4 && *len > *outlen))
+			return PARSERUTILS_NOMEM;
+	}
+	/* Once a decoder has buffered state, it must see every byte
+	 * until reset. Never bypass a partial sequence across chunks. */
+	input->codec_used = true;
 #ifndef WITHOUT_ICONV_FILTER
-	if (iconv(input->cd, (void *) data, len, 
+	if (iconv(input->cd, (void *) data, len,
 			(char **) output, outlen) == (size_t) -1) {
 		switch (errno) {
 		case E2BIG:
@@ -323,6 +372,7 @@ parserutils_error parserutils__filter_reset(parserutils_filter *input)
 	if (error != PARSERUTILS_OK)
 		return error;
 #endif
+	input->codec_used = false;
 
 	return error;
 }

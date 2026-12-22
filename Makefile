@@ -154,6 +154,8 @@ build: $(TMP_PREFIX)/build-stamp
 
 $(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcss/select.h \
 		netsurf/content/handlers/javascript/duktape/dukky.c \
+		netsurf/content/handlers/html/dom_event.c libparserutils/src/input/filter.c \
+		libhubbub/src/tokeniser/tokeniser.c \
 		$(wildcard netsurf/content/handlers/javascript/duktape/*.js) \
 		$(wildcard netsurf/content/handlers/javascript/duktape/vendor/*.js) \
 		netsurf/content/handlers/html/box_construct.c netsurf/content/handlers/html/layout_flex.c \
@@ -162,6 +164,7 @@ $(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcs
 		netsurf/content/handlers/image/svg.c netsurf/content/handlers/css/cssvar.c \
 		libcss/src/parse/properties/properties.gen libcss/src/select/properties/height.c \
 		libcss/include/libcss/computed.h libcss/include/libcss/properties.h libdom/src/core/node.c \
+		libdom/src/core/element.c libdom/bindings/hubbub/parser.c libcss/src/select/select.c \
 		libcss/src/parse/properties/modern.c libcss/src/select/properties/modern.c \
 		libsvgtiny/include/svgtiny.h libsvgtiny/src/svgtiny.c libsvgtiny/src/svgtiny_parse.c
 	mkdir -p $(TMP_PREFIX)/include

@@ -181,6 +181,10 @@ typedef struct html_content {
 	unsigned int num_objects;
 	/** List of objects. */
 	struct content_html_object *object_list;
+#ifdef __3DS__
+	/** Images queued in document order during initial tree construction. */
+	struct pending_image *images_head, *images_tail;
+#endif
 	/** Forms, in reverse order to document. */
 	struct form *forms;
 	/** Hash table of imagemaps. */

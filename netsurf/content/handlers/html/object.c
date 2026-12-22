@@ -184,6 +184,14 @@ html_object_callback(hlcache_handle *object,
 					box->max_width != UNKNOWN_MAX_WIDTH ?
 							box->height : 0);
 
+			/* Scalable images send DONE immediately after READY. Use
+			 * the normal image path below for invalidation, incremental
+			 * reflow and the final layout, instead of laying out the
+			 * entire ready document once per image. */
+			if (content_get_type(object) == CONTENT_IMAGE &&
+					c->base.status == CONTENT_STATUS_READY)
+				break;
+
 			/* Adjust parent content for new object size */
 			html_object_done(box, object, o->background);
 			if (c->base.status == CONTENT_STATUS_READY ||
@@ -725,9 +733,37 @@ nserror html_object_close_objects(html_content *html)
 }
 
 
+#ifdef __3DS__
+struct pending_image {
+	struct pending_image *next;
+	nsurl *url;
+	struct box *box;
+	bool background;
+};
+
+/* Start requests only after the asynchronous builder has relinquished
+ * the tree. Discard the queue on cancellation or a failed conversion. */
+void html_flush_images(html_content *html, bool start)
+{
+	while (html->images_head) {
+		struct pending_image *image = html->images_head;
+		html->images_head = image->next;
+		if (start && !html_fetch_object(html, image->url, image->box,
+				CONTENT_IMAGE, image->background))
+			start = false;
+		nsurl_unref(image->url);
+		free(image);
+	}
+	html->images_tail = NULL;
+}
+#endif
+
 /* exported interface documented in html/object.h */
 nserror html_object_free_objects(html_content *html)
 {
+#ifdef __3DS__
+	html_flush_images(html, false);
+#endif
 	while (html->object_list != NULL) {
 		struct content_html_object *victim = html->object_list;
 
@@ -763,6 +799,23 @@ html_fetch_object(html_content *c,
 	/* If we've already been aborted, don't bother attempting the fetch */
 	if (c->aborted)
 		return true;
+
+#ifdef __3DS__
+	/* TLS, image decoding and cache maintenance share the event loop
+	 * with layout. Keep them out of the initial box builder's slices. */
+	if (box && permitted_types == CONTENT_IMAGE && c->box_conversion_context) {
+		struct pending_image *image = malloc(sizeof(*image));
+		if (!image)
+			return false;
+		*image = (struct pending_image){NULL, nsurl_ref(url), box, background};
+		if (c->images_tail)
+			c->images_tail->next = image;
+		else
+			c->images_head = image;
+		c->images_tail = image;
+		return true;
+	}
+#endif
 
 	child.charset = c->encoding;
 	child.quirks = c->base.quirks;

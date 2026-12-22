@@ -54,6 +54,24 @@ int main(int argc, char **argv)
 			SLEN("hell\xc2\xa0o!")) == 0);
 
 
+	/* A four-byte character crosses each possible output boundary.
+	 * Refill without losing or duplicating any part of the sequence. */
+	for (size_t room = 1; room < 5; room++) {
+		static const uint8_t sample[] = "a\xf0\x9f\x8c\x8d" "z";
+		in = sample;
+		inlen = sizeof(sample) - 1;
+		out = outbuf;
+		outlen = room;
+		assert(parserutils__filter_process_chunk(input, &in, &inlen,
+				&out, &outlen) == PARSERUTILS_NOMEM);
+		outlen = sizeof(outbuf) - (out - outbuf);
+		assert(parserutils__filter_process_chunk(input, &in, &inlen,
+				&out, &outlen) == PARSERUTILS_OK);
+		assert(inlen == 0 && out == outbuf + sizeof(sample) - 1);
+		assert(memcmp(outbuf, sample, sizeof(sample) - 1) == 0);
+		assert(parserutils__filter_reset(input) == PARSERUTILS_OK);
+	}
+
 	/* Too small an output buffer; no encoding edge cases */
 	in = inbuf;
 	out = outbuf;

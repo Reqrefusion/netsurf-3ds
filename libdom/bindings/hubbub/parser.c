@@ -22,6 +22,7 @@
 #include "core/document.h"
 #include "core/string.h"
 #include "core/node.h"
+#include "core/element.h"
 
 #include "html/html_document.h"
 #include "html/html_button_element.h"
@@ -55,8 +56,8 @@ struct dom_hubbub_parser {
 };
 
 /* Forward declaration to break reference loop */
-static hubbub_error add_attributes(void *parser, void *node,
-		const hubbub_attribute *attributes, uint32_t n_attributes);
+static hubbub_error set_attributes(void *parser, void *node,
+		const hubbub_attribute *attributes, uint32_t n_attributes, bool initial);
 
 
 
@@ -223,8 +224,8 @@ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
 	assert(element != NULL);
 
 	if (tag->n_attributes > 0) {
-		herr = add_attributes(parser, element, tag->attributes,
-				tag->n_attributes);
+		herr = set_attributes(parser, element, tag->attributes,
+				tag->n_attributes, tag->ns == HUBBUB_NS_HTML || tag->ns == HUBBUB_NS_NULL);
 		if (herr != HUBBUB_OK)
 			goto clean1;
 	}
@@ -561,6 +562,12 @@ static hubbub_error form_associate(void *parser, void *form, void *node)
 static hubbub_error add_attributes(void *parser, void *node,
 		const hubbub_attribute *attributes, uint32_t n_attributes)
 {
+	return set_attributes(parser, node, attributes, n_attributes, false);
+}
+
+static hubbub_error set_attributes(void *parser, void *node,
+		const hubbub_attribute *attributes, uint32_t n_attributes, bool initial)
+{
 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
 	dom_exception err;
 	uint32_t i;
@@ -586,9 +593,12 @@ static hubbub_error add_attributes(void *parser, void *node,
 		}
 
 		if (attributes[i].ns == HUBBUB_NS_NULL) {
-			err = dom_element_set_attribute(
-					(struct dom_element *) node, name,
-					value);
+			/* Hubbub has already lowercased HTML attribute names. */
+			if (initial)
+				err = _dom_element_init_attribute(node, name, value);
+			else
+				err = dom_element_set_attribute((struct dom_element *)node,
+						name, value);
 			dom_string_unref(name);
 			dom_string_unref(value);
 			if (err != DOM_NO_ERR) {
