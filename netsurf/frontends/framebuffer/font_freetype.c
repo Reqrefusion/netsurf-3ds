@@ -59,14 +59,20 @@ struct fb_metrics {
 	FT_Int32 mode;
 	unsigned int known[4];
 	int advance[128];
+	/* Direct-mapped non-ASCII entries carry the full code point. */
+	struct { uint32_t code; int width; } extra[128];
+	unsigned used;
 };
-static struct fb_metrics metrics[16];
+static struct fb_metrics metrics[32];
 
 /* cache manager faceID data to create freetype faceid on demand */
 typedef struct fb_faceid_s {
         char *fontfile; /* path to font */
         int index; /* index of font */
         int cidx; /* character map index for unicode */
+#ifdef __3DS__
+	FT_StreamRec stream;
+#endif
 } fb_faceid_t;
 
 
@@ -92,6 +98,98 @@ static fb_faceid_t *fb_faces[FB_FACE_COUNT];
  * (Japanese/Chinese in the Nintendo NTLG face). */
 static fb_faceid_t *fb_fallback_faces[2];
 
+#ifdef __3DS__
+/* FreeType seeks between the cmap, loca, metrics and glyph tables.
+ * Share a bounded read cache across faces instead of issuing small
+ * filesystem requests for each glyph. */
+#define FONT_PAGE_BYTES 4096u
+struct font_page {
+	FT_Stream owner;
+	unsigned long offset;
+	unsigned used;
+	unsigned char bytes[FONT_PAGE_BYTES];
+};
+static struct font_page font_pages[32][4];
+
+static unsigned long font_read(FT_Stream stream, unsigned long offset,
+		unsigned char *buffer, unsigned long count)
+{
+	static unsigned tick;
+	if (count == 0)
+		return offset > stream->size;
+	if (offset >= stream->size)
+		return 0;
+	if (count > stream->size - offset)
+		count = stream->size - offset;
+
+	unsigned long copied = 0;
+	while (copied < count) {
+		unsigned long base = offset & ~(FONT_PAGE_BYTES - 1UL);
+		unsigned set = ((base / FONT_PAGE_BYTES) ^
+				((uintptr_t)stream >> 5)) % 32;
+		struct font_page *page = &font_pages[set][0];
+		for (unsigned i = 0; i < 4; i++) {
+			struct font_page *entry = &font_pages[set][i];
+			if (entry->owner == stream && entry->offset == base) {
+				page = entry;
+				break;
+			}
+			if (!entry->owner || entry->used < page->used)
+				page = entry;
+		}
+		unsigned long size = stream->size - base;
+		if (size > FONT_PAGE_BYTES)
+			size = FONT_PAGE_BYTES;
+		if (page->owner != stream || page->offset != base) {
+			FILE *fp = stream->descriptor.pointer;
+			page->owner = NULL;
+			if (fseek(fp, base, SEEK_SET) ||
+			    fread(page->bytes, 1, size, fp) != size)
+				break;
+			page->owner = stream;
+			page->offset = base;
+		}
+		page->used = ++tick;
+		unsigned long part = size - (offset - base);
+		if (part > count - copied)
+			part = count - copied;
+		memcpy(buffer + copied, page->bytes + (offset - base), part);
+		copied += part;
+		offset += part;
+	}
+	return copied;
+}
+
+static void font_close(FT_Stream stream)
+{
+	for (unsigned i = 0; i < 32; i++)
+		for (unsigned j = 0; j < 4; j++)
+			if (font_pages[i][j].owner == stream)
+				font_pages[i][j].owner = NULL;
+	if (stream->descriptor.pointer) {
+		fclose(stream->descriptor.pointer);
+		stream->descriptor.pointer = NULL;
+	}
+}
+
+static FT_Error font_open(FT_Library library, fb_faceid_t *id, FT_Face *face)
+{
+	FILE *file = fopen(id->fontfile, "rb");
+	if (!file)
+		return FT_Err_Cannot_Open_Resource;
+	long length = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+	if (length <= 0) {
+		fclose(file);
+		return FT_Err_Cannot_Open_Resource;
+	}
+	id->stream = (FT_StreamRec){ .size = (unsigned long)length,
+			.read = font_read, .close = font_close };
+	id->stream.descriptor.pointer = file;
+	FT_Open_Args args = { .flags = FT_OPEN_STREAM, .stream = &id->stream };
+	return FT_Open_Face(library, &args, id->index, face);
+}
+#endif
+
 /**
  * map cache manager handle to face id
  */
@@ -110,7 +208,11 @@ ft_face_requester(FTC_FaceID face_id,
                 return 1;
         }
 
-        error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face); 
+#ifdef __3DS__
+        error = font_open(library, fb_face, face);
+#else
+        error = FT_New_Face(library, fb_face->fontfile, fb_face->index, face);
+#endif
         if (error) {
                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
         } else {
@@ -119,6 +221,8 @@ ft_face_requester(FTC_FaceID face_id,
                 if (error) {
                         NSLOG(netsurf, INFO,
                               "Could not select charmap (code %d)", error);
+                        FT_Done_Face(*face);
+                        *face = NULL;
                 } else {
                         for (cidx = 0; cidx < (*face)->num_charmaps; cidx++) {
                                 if ((*face)->charmap == (*face)->charmaps[cidx]) {
@@ -495,33 +599,40 @@ static struct fb_metrics *fb_metrics_for(const plot_font_style_t *style)
 	FTC_ScalerRec s;
 	FT_Int32 mode = fb_load_mode(style);
 	fb_fill_scalar(style, &s);
-	unsigned slot = ((uintptr_t)s.face_id >> 3) ^ (s.height >> 6) ^
-			(s.width >> 4) ^ mode;
-	struct fb_metrics *row = &metrics[slot % 16];
-	if (row->scaler.face_id != s.face_id || row->mode != mode ||
-			row->scaler.width != s.width || row->scaler.height != s.height ||
-			row->scaler.x_res != s.x_res || row->scaler.y_res != s.y_res) {
-		row->scaler = s;
-		row->mode = mode;
-		memset(row->known, 0, sizeof(row->known));
+	/* Keep sizes and weights that alternate on a line from evicting
+	 * each other. Typically the previous scaler matches immediately. */
+	static unsigned tick, last;
+	struct fb_metrics *oldest = &metrics[0];
+	unsigned victim = 0;
+	for (unsigned i = 0; i < 32; i++) {
+		unsigned index = (last + i) % 32;
+		struct fb_metrics *row = &metrics[index];
+		if (row->scaler.face_id == s.face_id && row->mode == mode &&
+		    row->scaler.width == s.width && row->scaler.height == s.height &&
+		    row->scaler.x_res == s.x_res && row->scaler.y_res == s.y_res) {
+			last = index;
+			row->used = ++tick;
+			return row;
+		}
+		if (row->used < oldest->used) {
+			oldest = row;
+			victim = index;
+		}
 	}
-	return row;
+	memset(oldest, 0, sizeof(*oldest));
+	last = victim;
+	oldest->used = ++tick;
+	oldest->scaler = s;
+	oldest->mode = mode;
+	return oldest;
 }
 
-/* exported interface documented in framebuffer/freetype_font.h */
-FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+/* Resolve fallback identically for measuring and drawing. */
+static FT_UInt fb_glyph_index(FTC_Scaler scaler, uint32_t ucs4)
 {
-        FT_UInt glyph_index;
-        FTC_ScalerRec srec;
-        FT_Glyph glyph;
-        FT_Error error;
-        fb_faceid_t *fb_face;
-        FT_Int32 mode = fb_load_mode(fstyle);
-        fb_fill_scalar(fstyle, &srec);
-
-        fb_face = (fb_faceid_t *)srec.face_id;
-
-        glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, srec.face_id,
+	fb_faceid_t *fb_face = (fb_faceid_t *)scaler->face_id;
+	FT_UInt glyph_index;
+	glyph_index = FTC_CMapCache_Lookup(ft_cmap_cache, scaler->face_id,
 			fb_face->cidx, ucs4);
 
 	for (size_t k = 0; glyph_index == 0 &&
@@ -536,11 +647,24 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 				fb_fallback_face->cidx, ucs4);
 		if (fallback_index != 0) {
 			glyph_index = fallback_index;
-			srec.face_id = (FTC_FaceID)fb_fallback_face;
-			fb_face = fb_fallback_face;
+			scaler->face_id = (FTC_FaceID)fb_fallback_face;
 		}
 	}
 
+	return glyph_index;
+}
+
+/* exported interface documented in framebuffer/freetype_font.h */
+FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+{
+        FT_UInt glyph_index;
+        FTC_ScalerRec srec;
+        FT_Glyph glyph;
+        FT_Error error;
+        FT_Int32 mode = fb_load_mode(fstyle);
+        fb_fill_scalar(fstyle, &srec);
+
+        glyph_index = fb_glyph_index(&srec, ucs4);
         // 3DS has problem here...
         error = FTC_ImageCache_LookupScaler(ft_image_cache, 
                                             &srec, 
@@ -575,7 +699,6 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
 }
 
 
-/* exported interface documented in framebuffer/freetype_font.h */
 static inline int fb_advance(const plot_font_style_t *style,
 		struct fb_metrics *row, uint32_t cp)
 {
@@ -583,13 +706,32 @@ static inline int fb_advance(const plot_font_style_t *style,
 	if (cp < 128 && (row->known[cp >> 5] & mask))
 		return row->advance[cp];
 
-	FT_Glyph glyph = fb_getglyph(style, cp);
-	if (!glyph)
-		return 0;
-	int advance = glyph->advance.x >> 16;
+	unsigned slot = cp % 128;
+	if (cp >= 128 && row->extra[slot].code == cp)
+		return row->extra[slot].width;
+
+	/* Keep the same size and hinting flags as drawing. Advance is
+	 * in 26.6 units on the slot, versus 16.16 on an FT_Glyph. */
+	FTC_ScalerRec scaler = row->scaler;
+	FT_UInt index = fb_glyph_index(&scaler, cp);
+	FT_Size size;
+	int advance;
+	if (FTC_Manager_LookupSize(ft_cmanager, &scaler, &size) == 0 &&
+	    FT_Load_Glyph(size->face, index,
+			FT_LOAD_FORCE_AUTOHINT | row->mode) == 0) {
+		advance = size->face->glyph->advance.x >> 6;
+	} else {
+		FT_Glyph glyph = fb_getglyph(style, cp);
+		if (!glyph)
+			return 0;
+		advance = glyph->advance.x >> 16;
+	}
 	if (cp < 128) {
 		row->advance[cp] = advance;
 		row->known[cp >> 5] |= mask;
+	} else {
+		row->extra[slot].code = cp;
+		row->extra[slot].width = advance;
 	}
 	return advance;
 }
