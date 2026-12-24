@@ -638,6 +638,114 @@ static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *ou
 	return true;
 }
 
+static bool has_at_layer(const char *s, size_t len)
+{
+	for (size_t i = 0; i + 6 <= len; i++) {
+		if (s[i] == '@' && strncasecmp(s + i, "@layer", 6) == 0 &&
+		    (i + 6 == len || !is_ident_char(s[i + 6]))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Unwrap CSS Cascade Layers (@layer) before variable collection and libcss
+ * parsing. libcss does not support @layer and drops the entire block, which
+ * discards all rules and :root tokens on sites using Primer/Tailwind v4.
+ * - "@layer a, b;" statement -> dropped
+ * - "@layer [name] { ... }" block -> wrapper braces removed, inner rules kept
+ */
+static bool unwrap_css_layers(const char *s, size_t len, struct cssvar_buf *out)
+{
+	char quote = 0;
+	bool is_layer_brace[64];
+	int depth = 0;
+	size_t i = 0;
+
+	memset(is_layer_brace, 0, sizeof(is_layer_brace));
+
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (!buf_append(out, &ch, 1)) return false;
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) return false;
+			} else if (ch == quote) {
+				quote = 0;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			size_t cstart = i;
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i += (i + 1 < len) ? 2 : (len - i);
+			if (!buf_append(out, s + cstart, i - cstart)) return false;
+			continue;
+		}
+		if (ch == '@' && i + 6 <= len &&
+		    strncasecmp(s + i, "@layer", 6) == 0 &&
+		    (i + 6 == len || !is_ident_char(s[i + 6]))) {
+			size_t j = i + 6;
+			while (j < len && s[j] != '{' && s[j] != ';') {
+				if (s[j] == '/' && j + 1 < len && s[j + 1] == '*') {
+					j += 2;
+					while (j + 1 < len && !(s[j] == '*' && s[j + 1] == '/')) j++;
+					j += (j + 1 < len) ? 2 : (len - j);
+					continue;
+				}
+				j++;
+			}
+			if (j < len && s[j] == ';') {
+				i = j + 1;
+				continue;
+			}
+			if (j < len && s[j] == '{') {
+				if (depth < 64) {
+					is_layer_brace[depth] = true;
+				}
+				depth++;
+				i = j + 1;
+				continue;
+			}
+		}
+		if (ch == '{') {
+			if (depth < 64) {
+				is_layer_brace[depth] = false;
+			}
+			depth++;
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (ch == '}') {
+			if (depth > 0) {
+				depth--;
+				if (depth < 64 && is_layer_brace[depth]) {
+					is_layer_brace[depth] = false;
+					i++;
+					continue;
+				}
+			}
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (!buf_append(out, &ch, 1)) return false;
+		i++;
+	}
+	return true;
+}
+
 bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		char **out_buf, size_t *out_len)
 {
@@ -648,23 +756,41 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		return true;
 	}
 
-	collect_root_vars(input, len);
+	const char *cur = input;
+	size_t cur_len = len;
+	struct cssvar_buf layer_out = { NULL, 0, 0 };
 
-	bool need_var = has_var_call(input, len);
-	bool need_mask = needs_compat_rewrite(input, len);
+	if (has_at_layer(cur, cur_len)) {
+		if (!unwrap_css_layers(cur, cur_len, &layer_out)) {
+			free(layer_out.data);
+			return false;
+		}
+		cur = layer_out.data;
+		cur_len = layer_out.len;
+	}
+
+	collect_root_vars(cur, cur_len);
+
+	bool need_var = has_var_call(cur, cur_len);
+	bool need_mask = needs_compat_rewrite(cur, cur_len);
 	if (!need_var && !need_mask) {
+		if (layer_out.data != NULL) {
+			*out_buf = layer_out.data;
+			*out_len = layer_out.len;
+		}
 		return true;
 	}
 
-	const char *cur = input;
-	size_t cur_len = len;
 	struct cssvar_buf var_out = { NULL, 0, 0 };
 
 	if (need_var) {
-		if (!expand_vars_rec(input, len, &var_out, 0)) {
+		if (!expand_vars_rec(cur, cur_len, &var_out, 0)) {
+			free(layer_out.data);
 			free(var_out.data);
 			return false;
 		}
+		free(layer_out.data);
+		layer_out.data = NULL;
 		cur = var_out.data;
 		cur_len = var_out.len;
 	}
@@ -672,16 +798,19 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 	if (need_mask) {
 		struct cssvar_buf mask_out = { NULL, 0, 0 };
 		if (!rewrite_mask_images(cur, cur_len, &mask_out)) {
+			free(layer_out.data);
 			free(var_out.data);
 			free(mask_out.data);
 			return false;
 		}
+		free(layer_out.data);
 		free(var_out.data);
 		*out_buf = mask_out.data;
 		*out_len = mask_out.len;
 		return true;
 	}
 
+	free(layer_out.data);
 	*out_buf = var_out.data;
 	*out_len = var_out.len;
 	return true;

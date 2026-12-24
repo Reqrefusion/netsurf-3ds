@@ -1360,17 +1360,80 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 	return NULL;
 }
 
+static bool cstr_contains_ci(const char *hay, const char *needle)
+{
+	size_t nlen = strlen(needle);
+	if (hay == NULL || nlen == 0) {
+		return false;
+	}
+	for (const char *p = hay; *p != '\0'; p++) {
+		if (strncasecmp(p, needle, nlen) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_placeholder_img_src(const char *s)
+{
+	if (s == NULL || s[0] == '\0') {
+		return true;
+	}
+	if (strncasecmp(s, "data:", 5) == 0) {
+		return true;
+	}
+	return cstr_contains_ci(s, "placeholder") ||
+	       cstr_contains_ci(s, "lazyload") ||
+	       cstr_contains_ci(s, "blank.gif") ||
+	       cstr_contains_ci(s, "spacer.gif") ||
+	       cstr_contains_ci(s, "1x1.");
+}
+
+static dom_string *pick_lazy_src_attr(dom_node *n)
+{
+	static const char *const attrs[] = { "data-src", "data-original", "data-lazy-src" };
+	for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
+		dom_string *attr = NULL;
+		dom_string *val = NULL;
+		if (dom_string_create((const uint8_t *)attrs[i], strlen(attrs[i]), &attr) == DOM_NO_ERR && attr != NULL) {
+			if (dom_element_get_attribute(n, attr, &val) == DOM_NO_ERR && val != NULL) {
+				if (dom_string_byte_length(val) > 0) {
+					dom_string_unref(attr);
+					return val;
+				}
+				dom_string_unref(val);
+			}
+			dom_string_unref(attr);
+		}
+	}
+	return NULL;
+}
+
 static dom_string *pick_image_source_url(dom_node *n)
 {
 	dom_string *s = NULL;
 	dom_exception err;
 
-	/* 1. Prefer img src when non-empty and not a data: placeholder */
+	/* 1. Prefer img src when non-empty and not a placeholder; if it looks
+	 * like a lazy-load placeholder (e.g. data:, lazyload-placeholder, blank.gif),
+	 * prefer data-src / data-original / data-lazy-src when present. */
 	err = dom_element_get_attribute(n, corestring_dom_src, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
-		size_t slen = dom_string_byte_length(s);
-		const char *sdata = dom_string_data(s);
-		if (slen > 0 && !(slen >= 5 && strncasecmp(sdata, "data:", 5) == 0)) {
+		char *scstr = dup_dom_string_cstr(s);
+		bool is_ph = (scstr == NULL) || is_placeholder_img_src(scstr);
+		free(scstr);
+		if (!is_ph) {
+			return s;
+		}
+		dom_string *lazy = pick_lazy_src_attr(n);
+		if (lazy != NULL) {
+			dom_string_unref(s);
+			return lazy;
+		}
+		/* Keep non-data: placeholder if no lazy alternative exists */
+		if (dom_string_byte_length(s) > 0 &&
+		    !(dom_string_byte_length(s) >= 5 &&
+		      strncasecmp(dom_string_data(s), "data:", 5) == 0)) {
 			return s;
 		}
 		dom_string_unref(s);
@@ -1383,7 +1446,7 @@ static dom_string *pick_image_source_url(dom_node *n)
 		return s;
 	}
 
-	/* 4. Check img srcset attribute */
+	/* 3. Check img srcset attribute */
 	dom_string *attr_ss = NULL;
 	if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
 		dom_string *ss = NULL;
@@ -1406,16 +1469,8 @@ static dom_string *pick_image_source_url(dom_node *n)
 		dom_string_unref(attr_ss);
 	}
 
-	/* 5. Fallback to data-src */
-	dom_string *attr_ds = NULL;
-	if (dom_string_create((const uint8_t *)"data-src", 8, &attr_ds) == DOM_NO_ERR && attr_ds != NULL) {
-		if (dom_element_get_attribute(n, attr_ds, &s) == DOM_NO_ERR && s != NULL) {
-			dom_string_unref(attr_ds);
-			return s;
-		}
-		dom_string_unref(attr_ds);
-	}
-	return NULL;
+	/* 4. Fallback to lazy data-* attributes */
+	return pick_lazy_src_attr(n);
 }
 
 /**
