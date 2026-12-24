@@ -3,93 +3,127 @@ import asyncio
 import json
 import os
 import shutil
-import subprocess
-import time
 from pathlib import Path
 
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
 ROOT = Path(r"C:\Users\furka\Documents\Codex\2026-11-28\bloom-par-lt-s-azahar-resminde\outputs\netsurf-3ds-windows")
-AZAHAR_PS1 = str(ROOT / "tools" / "azahar.ps1")
+AZAHAR_MCP_DIR = Path(r"C:\Users\furka\.gemini\antigravity\scratch\azahar-mcp")
+AZAHAR_EXE = r"C:\Program Files\Azahar\azahar.exe"
 ROM_PATH = str(ROOT / "netsurf" / "nsfb.3dsx")
 SCRATCH_ROOT = Path(r"C:\Users\furka\.gemini\antigravity\brain\d377a391-3936-4f1b-8888-f8e9d85551e9\scratch")
-REAL_SDMC = Path(os.environ["APPDATA"]) / "Azahar" / "sdmc"
 
 
-def ps_cmd(*args: str) -> str:
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", AZAHAR_PS1, *args],
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    return (res.stdout + res.stderr).strip()
+def make_sd_fixture(case_id: str, url: str, js: int) -> Path:
+    sd = SCRATCH_ROOT / f"sd_{case_id}"
+    ns = sd / ".netsurf"
+    ns.mkdir(parents=True, exist_ok=True)
+    (ns / "Choices").write_text(f"homepage_url:{url}\n", encoding="utf-8", newline="\n")
+    (ns / "javascript").write_text("1" if js else "0", encoding="utf-8", newline="\n")
+    return sd
 
 
-def run_ps1_case(args):
+def extract_json(result) -> dict:
+    for item in getattr(result, "content", []) or []:
+        txt = getattr(item, "text", None)
+        if txt:
+            try:
+                return json.loads(txt)
+            except Exception:
+                return {"raw": txt}
+    return {}
+
+
+async def run_mcp_case(args):
     out_dir = SCRATCH_ROOT / "runs" / f"{args.case}_{args.tag}"
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    ns_dir = REAL_SDMC / ".netsurf"
-    ns_dir.mkdir(parents=True, exist_ok=True)
-    choices_path = ns_dir / "Choices"
-    js_path = ns_dir / "javascript"
-    log_path = REAL_SDMC / "nsfb.log"
+    sd_dir = make_sd_fixture(args.case, args.url, args.js)
 
-    choices_bak = choices_path.read_bytes() if choices_path.exists() else None
-    js_bak = js_path.read_bytes() if js_path.exists() else None
+    env = os.environ.copy()
+    env["AZAHAR_PATH"] = AZAHAR_EXE
 
-    try:
-        choices_path.write_text(f"homepage_url:{args.url}\n", encoding="utf-8", newline="\n")
-        js_path.write_text("1" if args.js else "0", encoding="utf-8", newline="\n")
-        if log_path.exists():
-            log_path.unlink()
+    params = StdioServerParameters(
+        command="uv",
+        args=["--directory", str(AZAHAR_MCP_DIR), "run", "--locked", "azahar-mcp"],
+        env=env,
+    )
 
-        print("START:", ps_cmd("start", "-File", ROM_PATH))
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            launched = False
+            try:
+                res = await session.call_tool(
+                    "azahar_launch",
+                    {
+                        "rom_path": ROM_PATH,
+                        "is_new_3ds": True,
+                        "sdmc_mode": "copy",
+                        "source_sdmc": str(sd_dir),
+                        "app_logs": ["nsfb.log"],
+                        "log_archive_dir": str(out_dir),
+                    },
+                )
+                launch_info = extract_json(res)
+                print("LAUNCH:", json.dumps(launch_info, ensure_ascii=False))
+                if getattr(res, "isError", False):
+                    raise RuntimeError(f"azahar_launch failed: {launch_info}")
+                launched = True
 
-        # Wait for page load or timeout
-        deadline = time.time() + args.wait
-        time.sleep(min(8.0, args.wait))
-        while time.time() < deadline:
-            time.sleep(2.0)
+                await asyncio.sleep(args.wait)
 
-        for i in range(args.scrolls + 1):
-            cap_path = out_dir / f"shot_{i}.png"
-            print(f"CAP_{i}:", ps_cmd("capture", "-Out", str(cap_path)))
-            if i < args.scrolls:
-                print(f"DRAG_{i}:", ps_cmd("drag", "-Screen", "bottom", "-X", "160", "-Y", "200", "-X2", "160", "-Y2", "40"))
-                time.sleep(1.5)
+                for i in range(args.scrolls + 1):
+                    shot_res = await session.call_tool(
+                        "azahar_screenshot",
+                        {"split": True, "backend": args.backend, "inline": False},
+                    )
+                    shot_info = extract_json(shot_res)
+                    print(f"SHOT_{i}:", json.dumps(shot_info, ensure_ascii=False))
+                    for key in ("full", "top", "bottom"):
+                        p = shot_info.get(key)
+                        if p and Path(p).exists():
+                            shutil.copy2(p, out_dir / f"shot_{i}_{key}.png")
 
-        if args.tap:
-            tx, ty = map(int, args.tap.split(","))
-            print("TAP:", ps_cmd("tap", "-Screen", "bottom", "-X", str(tx), "-Y", str(ty)))
-            time.sleep(8.0)
-            print("CAP_TAP:", ps_cmd("capture", "-Out", str(out_dir / "shot_tap.png")))
+                    if i < args.scrolls:
+                        drag_res = await session.call_tool(
+                            "azahar_touch_drag",
+                            {"x1": 160, "y1": 200, "x2": 160, "y2": 40, "duration_ms": 300},
+                        )
+                        print(f"DRAG_{i}:", json.dumps(extract_json(drag_res), ensure_ascii=False))
+                        await asyncio.sleep(1.5)
 
-    finally:
-        # Try graceful close first so emulator flushes SD card buffers
-        subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "$p = Get-Process azahar -ErrorAction SilentlyContinue; if ($p) { $p | ForEach-Object { [void]$_.CloseMainWindow() }; Wait-Process -Name azahar -Timeout 5 -ErrorAction SilentlyContinue }",
-            ],
-            capture_output=True,
-            timeout=15,
-        )
-        print("STOP:", ps_cmd("stop"))
-        time.sleep(0.5)
-        if log_path.exists():
-            shutil.copy2(log_path, out_dir / "nsfb.log")
-        if choices_bak is not None:
-            choices_path.write_bytes(choices_bak)
-        elif choices_path.exists():
-            choices_path.unlink()
-        if js_bak is not None:
-            js_path.write_bytes(js_bak)
-        elif js_path.exists():
-            js_path.unlink()
+                if args.tap:
+                    tx, ty = map(int, args.tap.split(","))
+                    tap_res = await session.call_tool("azahar_touch_tap", {"x": tx, "y": ty})
+                    print("TAP:", json.dumps(extract_json(tap_res), ensure_ascii=False))
+                    await asyncio.sleep(6.0)
+                    shot_res = await session.call_tool(
+                        "azahar_screenshot",
+                        {"split": True, "backend": args.backend, "inline": False},
+                    )
+                    shot_info = extract_json(shot_res)
+                    print("SHOT_TAP:", json.dumps(shot_info, ensure_ascii=False))
+                    for key in ("full", "top", "bottom"):
+                        p = shot_info.get(key)
+                        if p and Path(p).exists():
+                            shutil.copy2(p, out_dir / f"shot_tap_{key}.png")
+
+                logs_res = await session.call_tool(
+                    "azahar_read_logs",
+                    {"from_start": True, "max_lines": 400},
+                )
+                (out_dir / "mcp_logs.json").write_text(
+                    json.dumps(extract_json(logs_res), indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            finally:
+                if launched:
+                    stop_res = await session.call_tool("azahar_stop", {"label": args.case})
+                    print("STOP:", json.dumps(extract_json(stop_res), ensure_ascii=False))
 
 
 def main():
@@ -97,12 +131,13 @@ def main():
     p.add_argument("--case", required=True)
     p.add_argument("--url", required=True)
     p.add_argument("--js", type=int, default=1)
-    p.add_argument("--tag", default="before")
+    p.add_argument("--tag", default="mcp")
     p.add_argument("--wait", type=float, default=25.0)
     p.add_argument("--scrolls", type=int, default=2)
     p.add_argument("--tap", default="")
+    p.add_argument("--backend", default="rpc")
     args = p.parse_args()
-    run_ps1_case(args)
+    asyncio.run(run_mcp_case(args))
 
 
 if __name__ == "__main__":

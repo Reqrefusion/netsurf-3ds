@@ -69,6 +69,7 @@ body.skin-minerva {
 /* 3DS: hide empty ad placeholders and off-screen transform drawers */
 [data-component="ad-slot"],
 [data-testid="ad-unit"],
+[data-e2e="advertisement"],
 .dotcom-ad,
 nav#main-navigation-container {
 	display: none !important;

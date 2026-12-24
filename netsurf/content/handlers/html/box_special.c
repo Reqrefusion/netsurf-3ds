@@ -1262,13 +1262,87 @@ static char *pick_srcset_candidate(const char *srcset)
 	return res;
 }
 
-static dom_string *pick_image_source_url(dom_node *n)
+static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 {
 	dom_node *parent = NULL;
+
+	if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR || parent == NULL) {
+		return NULL;
+	}
+	dom_string *pname = NULL;
+	if (dom_node_get_node_name(parent, &pname) == DOM_NO_ERR && pname != NULL) {
+		if (strcasecmp(dom_string_data(pname), "picture") == 0) {
+			dom_node *child = NULL;
+			dom_node_get_first_child(parent, &child);
+			while (child != NULL) {
+				dom_node *next = NULL;
+				dom_string *cname = NULL;
+				dom_node_get_next_sibling(child, &next);
+				if (dom_node_get_node_name(child, &cname) == DOM_NO_ERR && cname != NULL) {
+					if (strcasecmp(dom_string_data(cname), "source") == 0) {
+						dom_string *type_str = NULL;
+						dom_string *srcset_str = NULL;
+						bool ok_type = true;
+						if (dom_element_get_attribute(child, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
+							ok_type = is_supported_picture_type(dom_string_data(type_str));
+							dom_string_unref(type_str);
+						}
+						if (ok_type) {
+							dom_string *attr_ss = NULL;
+							if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
+								if (dom_element_get_attribute(child, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
+									const char *ssdata = dom_string_data(srcset_str);
+									bool has_w = strstr(ssdata, "w,") != NULL || strstr(ssdata, "w ") != NULL ||
+										     (dom_string_byte_length(srcset_str) > 1 &&
+										      (ssdata[dom_string_byte_length(srcset_str) - 1] == 'w' ||
+										       ssdata[dom_string_byte_length(srcset_str) - 1] == 'W'));
+									if (!require_width_desc || has_w) {
+										char *picked = pick_srcset_candidate(ssdata);
+										if (picked != NULL) {
+											dom_string *out = NULL;
+											dom_string_create((const uint8_t *)picked, strlen(picked), &out);
+											free(picked);
+											if (out != NULL) {
+												dom_string_unref(srcset_str);
+												dom_string_unref(attr_ss);
+												dom_string_unref(cname);
+												dom_node_unref(child);
+												dom_string_unref(pname);
+												dom_node_unref(parent);
+												return out;
+											}
+										}
+									}
+									dom_string_unref(srcset_str);
+								}
+								dom_string_unref(attr_ss);
+							}
+						}
+					}
+					dom_string_unref(cname);
+				}
+				dom_node_unref(child);
+				child = next;
+			}
+		}
+		dom_string_unref(pname);
+	}
+	dom_node_unref(parent);
+	return NULL;
+}
+
+static dom_string *pick_image_source_url(dom_node *n)
+{
 	dom_string *s = NULL;
 	dom_exception err;
 
-	/* 1. Prefer img src when non-empty and not a data: placeholder */
+	/* 1. If inside <picture> with width-descriptor srcset (e.g. BBC 325w vs 240px src), pick >=320w */
+	s = pick_picture_source_url(n, true);
+	if (s != NULL) {
+		return s;
+	}
+
+	/* 2. Prefer img src when non-empty and not a data: placeholder */
 	err = dom_element_get_attribute(n, corestring_dom_src, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
 		size_t slen = dom_string_byte_length(s);
@@ -1280,62 +1354,13 @@ static dom_string *pick_image_source_url(dom_node *n)
 		s = NULL;
 	}
 
-	/* 2. Check parent <picture> <source> elements */
-	if (dom_node_get_parent_node(n, &parent) == DOM_NO_ERR && parent != NULL) {
-		dom_string *pname = NULL;
-		if (dom_node_get_node_name(parent, &pname) == DOM_NO_ERR && pname != NULL) {
-			if (strcasecmp(dom_string_data(pname), "picture") == 0) {
-				dom_node *child = NULL;
-				dom_node_get_first_child(parent, &child);
-				while (child != NULL) {
-					dom_node *next = NULL;
-					dom_string *cname = NULL;
-					dom_node_get_next_sibling(child, &next);
-					if (dom_node_get_node_name(child, &cname) == DOM_NO_ERR && cname != NULL) {
-						if (strcasecmp(dom_string_data(cname), "source") == 0) {
-							dom_string *type_str = NULL;
-							dom_string *srcset_str = NULL;
-							bool ok_type = true;
-							if (dom_element_get_attribute(child, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
-								ok_type = is_supported_picture_type(dom_string_data(type_str));
-								dom_string_unref(type_str);
-							}
-							if (ok_type) {
-								dom_string *attr_ss = NULL;
-								if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
-									if (dom_element_get_attribute(child, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
-										char *picked = pick_srcset_candidate(dom_string_data(srcset_str));
-										dom_string_unref(srcset_str);
-										if (picked != NULL) {
-											dom_string *out = NULL;
-											dom_string_create((const uint8_t *)picked, strlen(picked), &out);
-											free(picked);
-											if (out != NULL) {
-												dom_string_unref(attr_ss);
-												dom_string_unref(cname);
-												dom_node_unref(child);
-												dom_string_unref(pname);
-												dom_node_unref(parent);
-												return out;
-											}
-										}
-									}
-									dom_string_unref(attr_ss);
-								}
-							}
-						}
-						dom_string_unref(cname);
-					}
-					dom_node_unref(child);
-					child = next;
-				}
-			}
-			dom_string_unref(pname);
-		}
-		dom_node_unref(parent);
+	/* 3. Fallback to any <picture> <source> */
+	s = pick_picture_source_url(n, false);
+	if (s != NULL) {
+		return s;
 	}
 
-	/* 3. Check img srcset attribute */
+	/* 4. Check img srcset attribute */
 	dom_string *attr_ss = NULL;
 	if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
 		dom_string *ss = NULL;
@@ -1354,7 +1379,7 @@ static dom_string *pick_image_source_url(dom_node *n)
 		dom_string_unref(attr_ss);
 	}
 
-	/* 4. Fallback to data-src */
+	/* 5. Fallback to data-src */
 	dom_string *attr_ds = NULL;
 	if (dom_string_create((const uint8_t *)"data-src", 8, &attr_ds) == DOM_NO_ERR && attr_ds != NULL) {
 		if (dom_element_get_attribute(n, attr_ds, &s) == DOM_NO_ERR && s != NULL) {

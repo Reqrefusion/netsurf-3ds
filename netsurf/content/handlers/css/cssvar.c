@@ -551,40 +551,72 @@ static bool rewrite_mask_images(const char *s, size_t len, struct cssvar_buf *ou
 			}
 		} else if (ch == '}') {
 			if (brace_depth > 0 && brace_depth < 32 && rule_had_mask[brace_depth]) {
-				if (!buf_append(out, ";background-color:transparent", 29)) return false;
+				if (!buf_append(out, ";background-color:transparent !important", 40)) return false;
 				rule_had_mask[brace_depth] = false;
 			}
 			if (brace_depth > 0) brace_depth--;
 		} else if (brace_depth > 0 && pdepth == 0 &&
 			   (i == 0 || s[i - 1] == '{' || s[i - 1] == ';' || isspace((unsigned char)s[i - 1]))) {
-			size_t original = i, start = i;
-			if (len - i >= 8 && !strncasecmp(s + i, "-webkit-", 8)) start += 8;
-			if (len - start >= 4 && !strncasecmp(s + start, "mask", 4) &&
-			    brace_depth < 32) {
-				static const struct { const char *name, *replacement; } masks[] = {
-					{ "mask", "background:" },
-					{ "mask-position", "background-position:" },
-					{ "mask-repeat", "background-repeat:" },
-					{ "mask-size", "background-size:" }
-				};
-				for (size_t m = 0; m < sizeof(masks) / sizeof(masks[0]); m++) {
-					size_t n = strlen(masks[m].name);
-					if (len - start < n || strncasecmp(s + start, masks[m].name, n)) continue;
-					size_t j = start + n;
-					while (j < len && isspace((unsigned char)s[j])) j++;
-					if (j == len || s[j] != ':') continue;
-					j++;
-					while (j < len && isspace((unsigned char)s[j])) j++;
-					if (m == 0) {
-						if (len - j < 4 || strncasecmp(s + j, "url(", 4)) break;
-						rule_had_mask[brace_depth] = true;
-					} else if (!rule_had_mask[brace_depth]) break;
-					const char *replacement = masks[m].replacement;
-					if (!buf_append(out, replacement, strlen(replacement))) return false;
+			if (i + 18 <= len && strncasecmp(s + i, "-webkit-mask-image", 18) == 0) {
+				size_t j = i + 18;
+				while (j < len && isspace((unsigned char)s[j])) j++;
+				if (j < len && s[j] == ':') {
+					int pd = 0;
+					char q = 0;
+					while (j < len) {
+						if (q != 0) {
+							if (s[j] == '\\' && j + 1 < len) { j += 2; continue; }
+							if (s[j] == q) q = 0;
+						} else if (s[j] == '"' || s[j] == '\'') {
+							q = s[j];
+						} else if (s[j] == '(') {
+							pd++;
+						} else if (s[j] == ')' && pd > 0) {
+							pd--;
+						} else if ((s[j] == ';' || s[j] == '}') && pd == 0) {
+							break;
+						}
+						j++;
+					}
+					if (j < len && s[j] == ';') j++;
 					i = j;
-					break;
+					continue;
 				}
-				if (i != original) continue;
+			} else if (i + 10 <= len && strncasecmp(s + i, "mask-image", 10) == 0) {
+				size_t j = i + 10;
+				while (j < len && isspace((unsigned char)s[j])) j++;
+				if (j < len && s[j] == ':') {
+					size_t k = j + 1;
+					while (k < len && isspace((unsigned char)s[k])) k++;
+					if (k + 4 <= len && strncasecmp(s + k, "url(", 4) == 0) {
+						size_t vend = k;
+						int pd = 0;
+						char q = 0;
+						while (vend < len) {
+							if (q != 0) {
+								if (s[vend] == '\\' && vend + 1 < len) { vend += 2; continue; }
+								if (s[vend] == q) q = 0;
+							} else if (s[vend] == '"' || s[vend] == '\'') {
+								q = s[vend];
+							} else if (s[vend] == '(') {
+								pd++;
+							} else if (s[vend] == ')' && pd > 0) {
+								pd--;
+							} else if ((s[vend] == ';' || s[vend] == '}') && pd == 0) {
+								break;
+							}
+							vend++;
+						}
+						if (!buf_append(out, "background-image:", 17)) return false;
+						if (!buf_append(out, s + k, vend - k)) return false;
+						if (!buf_append(out, " !important", 11)) return false;
+						if (brace_depth < 32) {
+							rule_had_mask[brace_depth] = true;
+						}
+						i = vend;
+						continue;
+					}
+				}
 			}
 			if (i + 15 <= len && strncasecmp(s + i, "scrollbar-width", 15) == 0) {
 				size_t j = i + 15;

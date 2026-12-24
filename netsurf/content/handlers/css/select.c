@@ -1642,11 +1642,48 @@ css_error node_is_focus(void *pw, void *node, bool *match)
  *
  * \post \a match with contain true if the node is enabled and false otherwise.
  */
+static bool node_supports_disabled(dom_node *n)
+{
+	dom_string *name = NULL;
+	bool ok = false;
+
+	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+		const char *s = dom_string_data(name);
+		ok = strcasecmp(s, "button") == 0 ||
+		     strcasecmp(s, "input") == 0 ||
+		     strcasecmp(s, "select") == 0 ||
+		     strcasecmp(s, "textarea") == 0 ||
+		     strcasecmp(s, "optgroup") == 0 ||
+		     strcasecmp(s, "option") == 0 ||
+		     strcasecmp(s, "fieldset") == 0;
+		dom_string_unref(name);
+	}
+	return ok;
+}
+
+static bool node_has_disabled_attr(dom_node *n)
+{
+	dom_string *attr = NULL;
+	bool has = false;
+
+	if (dom_string_create((const uint8_t *)"disabled", 8, &attr) == DOM_NO_ERR &&
+	    attr != NULL) {
+		dom_element_has_attribute((dom_element *)n, attr, &has);
+		dom_string_unref(attr);
+	}
+	return has;
+}
+
 css_error node_is_enabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support enabled nodes */
+	dom_node *n = node;
+	(void)pw;
 
-	*match = false;
+	if (!node_supports_disabled(n)) {
+		*match = false;
+	} else {
+		*match = !node_has_disabled_attr(n);
+	}
 
 	return CSS_OK;
 }
@@ -1663,9 +1700,14 @@ css_error node_is_enabled(void *pw, void *node, bool *match)
  */
 css_error node_is_disabled(void *pw, void *node, bool *match)
 {
-	/** \todo Support disabled nodes */
+	dom_node *n = node;
+	(void)pw;
 
-	*match = false;
+	if (!node_supports_disabled(n)) {
+		*match = false;
+	} else {
+		*match = node_has_disabled_attr(n);
+	}
 
 	return CSS_OK;
 }
