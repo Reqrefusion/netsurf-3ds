@@ -1151,18 +1151,43 @@ box_iframe(dom_node *n,
 }
 
 
-static bool is_supported_picture_type(const char *type)
+static bool dom_str_ieq_lit(dom_string *ds, const char *lit)
 {
-	if (type == NULL || type[0] == '\0') {
+	size_t n = strlen(lit);
+	return ds != NULL &&
+	       dom_string_byte_length(ds) == n &&
+	       strncasecmp(dom_string_data(ds), lit, n) == 0;
+}
+
+static bool is_supported_picture_type(dom_string *type)
+{
+	if (type == NULL || dom_string_byte_length(type) == 0) {
 		return true;
 	}
-	return strcasecmp(type, "image/png") == 0 ||
-	       strcasecmp(type, "image/jpeg") == 0 ||
-	       strcasecmp(type, "image/jpg") == 0 ||
-	       strcasecmp(type, "image/gif") == 0 ||
-	       strcasecmp(type, "image/bmp") == 0 ||
-	       strcasecmp(type, "image/webp") == 0 ||
-	       strcasecmp(type, "image/svg+xml") == 0;
+	return dom_str_ieq_lit(type, "image/png") ||
+	       dom_str_ieq_lit(type, "image/jpeg") ||
+	       dom_str_ieq_lit(type, "image/jpg") ||
+	       dom_str_ieq_lit(type, "image/gif") ||
+	       dom_str_ieq_lit(type, "image/bmp") ||
+	       dom_str_ieq_lit(type, "image/webp") ||
+	       dom_str_ieq_lit(type, "image/svg+xml");
+}
+
+static char *dup_dom_string_cstr(dom_string *ds)
+{
+	if (ds == NULL) {
+		return NULL;
+	}
+	size_t n = dom_string_byte_length(ds);
+	char *buf = malloc(n + 1);
+	if (buf == NULL) {
+		return NULL;
+	}
+	if (n > 0) {
+		memcpy(buf, dom_string_data(ds), n);
+	}
+	buf[n] = '\0';
+	return buf;
 }
 
 static char *pick_srcset_candidate(const char *srcset)
@@ -1271,7 +1296,7 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 	}
 	dom_string *pname = NULL;
 	if (dom_node_get_node_name(parent, &pname) == DOM_NO_ERR && pname != NULL) {
-		if (strcasecmp(dom_string_data(pname), "picture") == 0) {
+		if (dom_str_ieq_lit(pname, "picture")) {
 			dom_node *child = NULL;
 			dom_node_get_first_child(parent, &child);
 			while (child != NULL) {
@@ -1279,41 +1304,45 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 				dom_string *cname = NULL;
 				dom_node_get_next_sibling(child, &next);
 				if (dom_node_get_node_name(child, &cname) == DOM_NO_ERR && cname != NULL) {
-					if (strcasecmp(dom_string_data(cname), "source") == 0) {
+					if (dom_str_ieq_lit(cname, "source")) {
 						dom_string *type_str = NULL;
 						dom_string *srcset_str = NULL;
 						bool ok_type = true;
 						if (dom_element_get_attribute(child, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
-							ok_type = is_supported_picture_type(dom_string_data(type_str));
+							ok_type = is_supported_picture_type(type_str);
 							dom_string_unref(type_str);
 						}
 						if (ok_type) {
 							dom_string *attr_ss = NULL;
 							if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
 								if (dom_element_get_attribute(child, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
-									const char *ssdata = dom_string_data(srcset_str);
-									bool has_w = strstr(ssdata, "w,") != NULL || strstr(ssdata, "w ") != NULL ||
-										     (dom_string_byte_length(srcset_str) > 1 &&
-										      (ssdata[dom_string_byte_length(srcset_str) - 1] == 'w' ||
-										       ssdata[dom_string_byte_length(srcset_str) - 1] == 'W'));
-									if (!require_width_desc || has_w) {
-										char *picked = pick_srcset_candidate(ssdata);
-										if (picked != NULL) {
-											dom_string *out = NULL;
-											dom_string_create((const uint8_t *)picked, strlen(picked), &out);
-											free(picked);
-											if (out != NULL) {
-												dom_string_unref(srcset_str);
-												dom_string_unref(attr_ss);
-												dom_string_unref(cname);
-												dom_node_unref(child);
-												dom_string_unref(pname);
-												dom_node_unref(parent);
-												return out;
+									char *ssdata = dup_dom_string_cstr(srcset_str);
+									dom_string_unref(srcset_str);
+									if (ssdata != NULL) {
+										size_t sslen = strlen(ssdata);
+										bool has_w = strstr(ssdata, "w,") != NULL || strstr(ssdata, "w ") != NULL ||
+											     (sslen > 1 &&
+											      (ssdata[sslen - 1] == 'w' ||
+											       ssdata[sslen - 1] == 'W'));
+										if (!require_width_desc || has_w) {
+											char *picked = pick_srcset_candidate(ssdata);
+											if (picked != NULL) {
+												dom_string *out = NULL;
+												dom_string_create((const uint8_t *)picked, strlen(picked), &out);
+												free(picked);
+												if (out != NULL) {
+													free(ssdata);
+													dom_string_unref(attr_ss);
+													dom_string_unref(cname);
+													dom_node_unref(child);
+													dom_string_unref(pname);
+													dom_node_unref(parent);
+													return out;
+												}
 											}
 										}
+										free(ssdata);
 									}
-									dom_string_unref(srcset_str);
 								}
 								dom_string_unref(attr_ss);
 							}
@@ -1336,13 +1365,7 @@ static dom_string *pick_image_source_url(dom_node *n)
 	dom_string *s = NULL;
 	dom_exception err;
 
-	/* 1. If inside <picture> with width-descriptor srcset (e.g. BBC 325w vs 240px src), pick >=320w */
-	s = pick_picture_source_url(n, true);
-	if (s != NULL) {
-		return s;
-	}
-
-	/* 2. Prefer img src when non-empty and not a data: placeholder */
+	/* 1. Prefer img src when non-empty and not a data: placeholder */
 	err = dom_element_get_attribute(n, corestring_dom_src, &s);
 	if (err == DOM_NO_ERR && s != NULL) {
 		size_t slen = dom_string_byte_length(s);
@@ -1354,7 +1377,7 @@ static dom_string *pick_image_source_url(dom_node *n)
 		s = NULL;
 	}
 
-	/* 3. Fallback to any <picture> <source> */
+	/* 2. Fallback to <picture> <source> */
 	s = pick_picture_source_url(n, false);
 	if (s != NULL) {
 		return s;
@@ -1365,14 +1388,18 @@ static dom_string *pick_image_source_url(dom_node *n)
 	if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
 		dom_string *ss = NULL;
 		if (dom_element_get_attribute(n, attr_ss, &ss) == DOM_NO_ERR && ss != NULL) {
-			char *picked = pick_srcset_candidate(dom_string_data(ss));
+			char *ssdata = dup_dom_string_cstr(ss);
 			dom_string_unref(ss);
-			if (picked != NULL) {
-				dom_string_create((const uint8_t *)picked, strlen(picked), &s);
-				free(picked);
-				if (s != NULL) {
-					dom_string_unref(attr_ss);
-					return s;
+			if (ssdata != NULL) {
+				char *picked = pick_srcset_candidate(ssdata);
+				free(ssdata);
+				if (picked != NULL) {
+					dom_string_create((const uint8_t *)picked, strlen(picked), &s);
+					free(picked);
+					if (s != NULL) {
+						dom_string_unref(attr_ss);
+						return s;
+					}
 				}
 			}
 		}

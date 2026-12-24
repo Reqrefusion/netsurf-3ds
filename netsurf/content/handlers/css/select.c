@@ -1642,20 +1642,27 @@ css_error node_is_focus(void *pw, void *node, bool *match)
  *
  * \post \a match with contain true if the node is enabled and false otherwise.
  */
+static bool dom_str_ieq(dom_string *ds, const char *lit)
+{
+	size_t n = strlen(lit);
+	return ds != NULL &&
+	       dom_string_byte_length(ds) == n &&
+	       strncasecmp(dom_string_data(ds), lit, n) == 0;
+}
+
 static bool node_supports_disabled(dom_node *n)
 {
 	dom_string *name = NULL;
 	bool ok = false;
 
 	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
-		const char *s = dom_string_data(name);
-		ok = strcasecmp(s, "button") == 0 ||
-		     strcasecmp(s, "input") == 0 ||
-		     strcasecmp(s, "select") == 0 ||
-		     strcasecmp(s, "textarea") == 0 ||
-		     strcasecmp(s, "optgroup") == 0 ||
-		     strcasecmp(s, "option") == 0 ||
-		     strcasecmp(s, "fieldset") == 0;
+		ok = dom_str_ieq(name, "button") ||
+		     dom_str_ieq(name, "input") ||
+		     dom_str_ieq(name, "select") ||
+		     dom_str_ieq(name, "textarea") ||
+		     dom_str_ieq(name, "optgroup") ||
+		     dom_str_ieq(name, "option") ||
+		     dom_str_ieq(name, "fieldset");
 		dom_string_unref(name);
 	}
 	return ok;
