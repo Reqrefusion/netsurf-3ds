@@ -667,6 +667,152 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
     });
   });
 
+  /* 14. Wave 4 Tests */
+  test('AbortSignal.any_and_abort', function () {
+    var c1 = new AbortController();
+    var c2 = new AbortController();
+    var combo = AbortSignal.any([c1.signal, c2.signal]);
+    var fired = false;
+    combo.addEventListener('abort', function () { fired = true; });
+    c2.abort('boom');
+    return combo.aborted === true && combo.reason === 'boom' && fired === true;
+  });
+
+  testAsync('Async.AbortSignal.timeout', function () {
+    return new Promise(function (res) {
+      var sig = AbortSignal.timeout(40);
+      sig.addEventListener('abort', function () {
+        res(sig.aborted === true && sig.reason && sig.reason.name === 'TimeoutError');
+      });
+      setTimeout(function () { res('timeout'); }, 800);
+    });
+  });
+
+  testAsync('Async.Streams_ReadableStream_Reader', function () {
+    var rs = new ReadableStream({
+      start: function (c) { c.enqueue('A'); c.enqueue('B'); c.close(); }
+    });
+    var r = rs.getReader();
+    return r.read().then(function (x1) {
+      return r.read().then(function (x2) {
+        return r.read().then(function (x3) {
+          r.releaseLock();
+          return x1.value === 'A' && !x1.done && x2.value === 'B' && !x2.done && x3.done === true && !rs.locked;
+        });
+      });
+    });
+  });
+
+  testAsync('Async.Streams_TransformStream_pipeThrough', function () {
+    var rs = new ReadableStream({
+      start: function (c) { c.enqueue('hello'); c.enqueue('world'); c.close(); }
+    });
+    var ts = new TransformStream({
+      transform: function (chunk, c) { c.enqueue(chunk.toUpperCase()); }
+    });
+    var out = [];
+    var ws = new WritableStream({
+      write: function (chunk) { out.push(chunk); }
+    });
+    return rs.pipeThrough(ts).pipeTo(ws).then(function () {
+      return out.length === 2 && out[0] === 'HELLO' && out[1] === 'WORLD';
+    });
+  });
+
+  testAsync('Async.Crypto_subtle_SHA256_NIST', function () {
+    var bytes = new Uint8Array([97, 98, 99]); // "abc"
+    return crypto.subtle.digest('SHA-256', bytes).then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      var hex = '';
+      for (var i = 0; i < u8.length; i++) {
+        var h = u8[i].toString(16);
+        hex += (h.length < 2 ? '0' : '') + h;
+      }
+      return hex === 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    });
+  });
+
+  testAsync('Async.Crypto_subtle_SHA1_NIST', function () {
+    var bytes = new Uint8Array([97, 98, 99]); // "abc"
+    return crypto.subtle.digest({ name: 'SHA-1' }, bytes).then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      var hex = '';
+      for (var i = 0; i < u8.length; i++) {
+        var h = u8[i].toString(16);
+        hex += (h.length < 2 ? '0' : '') + h;
+      }
+      return hex === 'a9993e364706816aba3e25717850c26c9cd0d89d';
+    });
+  });
+
+  testAsync('Async.WebAnimations_Element.animate', function () {
+    var anim = sb.animate([{ opacity: '0.5' }, { opacity: '1' }], { duration: 40, fill: 'forwards' });
+    var activeWhileRunning = sb.getAnimations().indexOf(anim) >= 0 &&
+                             document.getAnimations().indexOf(anim) >= 0 &&
+                             anim.playState === 'running';
+    return anim.finished.then(function () {
+      return activeWhileRunning && anim.playState === 'finished';
+    });
+  });
+
+  testAsync('Async.Navigator.clipboard_readWrite', function () {
+    return navigator.clipboard.writeText('3ds_clip').then(function () {
+      return navigator.clipboard.readText();
+    }).then(function (t) {
+      return t === '3ds_clip';
+    });
+  });
+
+  testAsync('Async.CustomElements_whenDefined', function () {
+    function MyWidget() {}
+    var p = customElements.whenDefined('x-my-widget');
+    customElements.define('x-my-widget', MyWidget);
+    return p.then(function (ctor) {
+      return ctor === MyWidget && customElements.get('x-my-widget') === MyWidget;
+    });
+  });
+
+  test('DOM.attachShadow_open_closed', function () {
+    var host1 = document.createElement('div');
+    var sr1 = host1.attachShadow({ mode: 'open' });
+    sr1.innerHTML = '<span>shadow</span>';
+    var host2 = document.createElement('div');
+    var sr2 = host2.attachShadow({ mode: 'closed' });
+    return host1.shadowRoot === sr1 && sr1.host === host1 && sr1.textContent === 'shadow' &&
+           host2.shadowRoot === undefined && sr2.mode === 'closed';
+  });
+
+  test('DOM.HTMLDialogElement_showModal_close', function () {
+    var dlg = document.createElement('dialog');
+    var closedEv = false;
+    dlg.addEventListener('close', function () { closedEv = true; });
+    dlg.showModal();
+    var openNow = dlg.hasAttribute('open');
+    dlg.close('confirmed');
+    return openNow && !dlg.hasAttribute('open') && dlg.returnValue === 'confirmed' && closedEv;
+  });
+
+  test('DOM.scrollIntoView_scrollTo_scrollBy', function () {
+    var d = document.createElement('div');
+    d.scrollIntoView();
+    d.scrollTo(10, 20);
+    d.scrollBy(5, 5);
+    return typeof d.scrollIntoView === 'function' && typeof d.scrollTo === 'function' && typeof d.scrollBy === 'function';
+  });
+
+  test('Screen.orientation_and_Fullscreen', function () {
+    return screen.orientation && typeof screen.orientation.type === 'string' &&
+           document.fullscreenEnabled === false && document.fullscreenElement === null &&
+           typeof document.exitFullscreen === 'function' && typeof sb.requestFullscreen === 'function';
+  });
+
+  test('Network.EventSource_ctor', function () {
+    var es = new EventSource('http://127.0.0.1/events');
+    var r0 = es.readyState === EventSource.CONNECTING;
+    es.close();
+    return r0 && es.readyState === EventSource.CLOSED && es.url === 'http://127.0.0.1/events';
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;

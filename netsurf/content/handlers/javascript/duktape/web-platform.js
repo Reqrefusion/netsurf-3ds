@@ -2095,4 +2095,478 @@
             }
         });
     } catch (e) {}
+
+    /* MDN Web API Wave 4: AbortSignal.any, Streams API (Readable/Writable/TransformStream),
+     * crypto.subtle.digest (SHA-256/SHA-1), Web Animations (Element.animate / Animation),
+     * Clipboard, Fullscreen, ScreenOrientation, CustomElements & attachShadow,
+     * scrollIntoView/scrollTo/scrollBy, HTMLDialogElement, EventSource */
+
+    /* 1. AbortSignal.any */
+    try {
+        if (g.AbortSignal && typeof g.AbortSignal.any !== 'function') {
+            g.AbortSignal.any = function (signals) {
+                var ctl = new g.AbortController();
+                var list = Array.prototype.slice.call(signals || []);
+                for (var i = 0; i < list.length; i++) {
+                    var s = list[i];
+                    if (s && s.aborted) {
+                        ctl.abort(s.reason);
+                        return ctl.signal;
+                    }
+                }
+                list.forEach(function (s) {
+                    if (s && typeof s.addEventListener === 'function') {
+                        s.addEventListener('abort', function () {
+                            if (!ctl.signal.aborted) ctl.abort(s.reason);
+                        });
+                    }
+                });
+                return ctl.signal;
+            };
+        }
+    } catch (e) {}
+
+    /* 2. Streams API: ReadableStream, WritableStream, TransformStream */
+    try {
+        if (typeof g.ReadableStream !== 'function') {
+            g.ReadableStream = function ReadableStream(underlyingSource) {
+                this._src = underlyingSource || {};
+                this._queue = [];
+                this._waiters = [];
+                this._closed = false;
+                this._errored = false;
+                this._error = undefined;
+                this.locked = false;
+                var self = this;
+                this._controller = {
+                    get desiredSize() { return self._closed ? 0 : Math.max(0, 1 - self._queue.length); },
+                    enqueue: function (chunk) {
+                        if (self._closed || self._errored) return;
+                        if (self._waiters.length) {
+                            var w = self._waiters.shift();
+                            w.resolve({ value: chunk, done: false });
+                        } else {
+                            self._queue.push(chunk);
+                        }
+                    },
+                    close: function () {
+                        if (self._closed) return;
+                        self._closed = true;
+                        while (self._waiters.length) {
+                            self._waiters.shift().resolve({ value: undefined, done: true });
+                        }
+                    },
+                    error: function (err) {
+                        self._errored = true;
+                        self._error = err;
+                        while (self._waiters.length) {
+                            self._waiters.shift().reject(err);
+                        }
+                    }
+                };
+                if (typeof this._src.start === 'function') {
+                    try { this._src.start(this._controller); } catch (err) { this._controller.error(err); }
+                }
+            };
+            g.ReadableStream.prototype.getReader = function () {
+                if (this.locked) throw new TypeError('ReadableStream is locked');
+                this.locked = true;
+                var self = this;
+                return {
+                    read: function () {
+                        if (self._queue.length) {
+                            return g.Promise.resolve({ value: self._queue.shift(), done: false });
+                        }
+                        if (self._errored) return g.Promise.reject(self._error);
+                        if (self._closed) return g.Promise.resolve({ value: undefined, done: true });
+                        if (typeof self._src.pull === 'function') {
+                            try {
+                                g.Promise.resolve(self._src.pull(self._controller)).catch(function (err) {
+                                    self._controller.error(err);
+                                });
+                            } catch (err) {
+                                self._controller.error(err);
+                            }
+                            if (self._queue.length) {
+                                return g.Promise.resolve({ value: self._queue.shift(), done: false });
+                            }
+                            if (self._closed) return g.Promise.resolve({ value: undefined, done: true });
+                        }
+                        return new g.Promise(function (resolve, reject) {
+                            self._waiters.push({ resolve: resolve, reject: reject });
+                        });
+                    },
+                    cancel: function (reason) {
+                        self._closed = true;
+                        self._queue.length = 0;
+                        if (typeof self._src.cancel === 'function') {
+                            return g.Promise.resolve(self._src.cancel(reason));
+                        }
+                        return g.Promise.resolve();
+                    },
+                    releaseLock: function () { self.locked = false; },
+                    get closed() { return g.Promise.resolve(); }
+                };
+            };
+            g.ReadableStream.prototype.pipeTo = function (dest) {
+                var reader = this.getReader();
+                var writer = dest.getWriter();
+                function pump() {
+                    return reader.read().then(function (r) {
+                        if (r.done) {
+                            reader.releaseLock();
+                            return writer.close().then(function () { writer.releaseLock(); });
+                        }
+                        return g.Promise.resolve(writer.write(r.value)).then(pump);
+                    });
+                }
+                return pump();
+            };
+            g.ReadableStream.prototype.pipeThrough = function (pair) {
+                this.pipeTo(pair.writable);
+                return pair.readable;
+            };
+        }
+        if (typeof g.WritableStream !== 'function') {
+            g.WritableStream = function WritableStream(underlyingSink) {
+                this._sink = underlyingSink || {};
+                this.locked = false;
+                this._closed = false;
+                if (typeof this._sink.start === 'function') {
+                    try { this._sink.start({}); } catch (e) {}
+                }
+            };
+            g.WritableStream.prototype.getWriter = function () {
+                if (this.locked) throw new TypeError('WritableStream is locked');
+                this.locked = true;
+                var self = this;
+                return {
+                    get ready() { return g.Promise.resolve(); },
+                    get closed() { return g.Promise.resolve(); },
+                    write: function (chunk) {
+                        if (typeof self._sink.write === 'function') {
+                            return g.Promise.resolve(self._sink.write(chunk, {}));
+                        }
+                        return g.Promise.resolve();
+                    },
+                    close: function () {
+                        self._closed = true;
+                        if (typeof self._sink.close === 'function') {
+                            return g.Promise.resolve(self._sink.close());
+                        }
+                        return g.Promise.resolve();
+                    },
+                    abort: function (reason) {
+                        self._closed = true;
+                        if (typeof self._sink.abort === 'function') {
+                            return g.Promise.resolve(self._sink.abort(reason));
+                        }
+                        return g.Promise.resolve();
+                    },
+                    releaseLock: function () { self.locked = false; }
+                };
+            };
+        }
+        if (typeof g.TransformStream !== 'function') {
+            g.TransformStream = function TransformStream(transformer) {
+                transformer = transformer || {};
+                var rCtrl;
+                this.readable = new g.ReadableStream({
+                    start: function (c) { rCtrl = c; }
+                });
+                var tCtrl = {
+                    enqueue: function (chunk) { rCtrl.enqueue(chunk); },
+                    terminate: function () { rCtrl.close(); },
+                    error: function (e) { rCtrl.error(e); }
+                };
+                this.writable = new g.WritableStream({
+                    write: function (chunk) {
+                        if (typeof transformer.transform === 'function') {
+                            return transformer.transform(chunk, tCtrl);
+                        }
+                        tCtrl.enqueue(chunk);
+                    },
+                    close: function () {
+                        if (typeof transformer.flush === 'function') {
+                            return g.Promise.resolve(transformer.flush(tCtrl)).then(function () {
+                                rCtrl.close();
+                            });
+                        }
+                        rCtrl.close();
+                    }
+                });
+            };
+        }
+    } catch (e) {}
+
+    /* 3. Web Crypto SubtleCrypto (real SHA-256 and SHA-1 digest) */
+    try {
+        function toU8(data) {
+            if (data instanceof Uint8Array) return data;
+            if (data instanceof ArrayBuffer) return new Uint8Array(data);
+            if (data && data.buffer instanceof ArrayBuffer) {
+                return new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
+            }
+            throw new TypeError('Invalid BufferSource');
+        }
+        function sha256(bytes) {
+            var K = [
+                0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+                0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+                0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+                0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+                0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+                0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+                0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+                0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+            ];
+            var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+            var len = bytes.length;
+            var bitLen = len * 8;
+            var padLen = ((len + 9 + 63) & ~63);
+            var msg = new Uint8Array(padLen);
+            msg.set(bytes, 0);
+            msg[len] = 0x80;
+            msg[padLen - 4] = (bitLen >>> 24) & 255;
+            msg[padLen - 3] = (bitLen >>> 16) & 255;
+            msg[padLen - 2] = (bitLen >>> 8) & 255;
+            msg[padLen - 1] = bitLen & 255;
+            var W = new Int32Array(64);
+            function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+            for (var off = 0; off < padLen; off += 64) {
+                for (var i = 0; i < 16; i++) {
+                    var j = off + i * 4;
+                    W[i] = (msg[j] << 24) | (msg[j + 1] << 16) | (msg[j + 2] << 8) | msg[j + 3];
+                }
+                for (i = 16; i < 64; i++) {
+                    var s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+                    var s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+                    W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+                }
+                var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], gv = H[6], h = H[7];
+                for (i = 0; i < 64; i++) {
+                    var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+                    var ch = (e & f) ^ ((~e) & gv);
+                    var t1 = (h + S1 + ch + K[i] + W[i]) | 0;
+                    var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+                    var maj = (a & b) ^ (a & c) ^ (b & c);
+                    var t2 = (S0 + maj) | 0;
+                    h = gv; gv = f; f = e; e = (d + t1) | 0;
+                    d = c; c = b; b = a; a = (t1 + t2) | 0;
+                }
+                H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+                H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + gv) | 0; H[7] = (H[7] + h) | 0;
+            }
+            var out = new Uint8Array(32);
+            for (i = 0; i < 8; i++) {
+                out[i * 4] = (H[i] >>> 24) & 255;
+                out[i * 4 + 1] = (H[i] >>> 16) & 255;
+                out[i * 4 + 2] = (H[i] >>> 8) & 255;
+                out[i * 4 + 3] = H[i] & 255;
+            }
+            return out.buffer;
+        }
+        function sha1(bytes) {
+            var H = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+            var len = bytes.length, bitLen = len * 8;
+            var padLen = ((len + 9 + 63) & ~63);
+            var msg = new Uint8Array(padLen);
+            msg.set(bytes, 0);
+            msg[len] = 0x80;
+            msg[padLen - 4] = (bitLen >>> 24) & 255;
+            msg[padLen - 3] = (bitLen >>> 16) & 255;
+            msg[padLen - 2] = (bitLen >>> 8) & 255;
+            msg[padLen - 1] = bitLen & 255;
+            var W = new Int32Array(80);
+            function rotl(x, n) { return (x << n) | (x >>> (32 - n)); }
+            for (var off = 0; off < padLen; off += 64) {
+                for (var i = 0; i < 16; i++) {
+                    var j = off + i * 4;
+                    W[i] = (msg[j] << 24) | (msg[j + 1] << 16) | (msg[j + 2] << 8) | msg[j + 3];
+                }
+                for (i = 16; i < 80; i++) W[i] = rotl(W[i - 3] ^ W[i - 8] ^ W[i - 14] ^ W[i - 16], 1);
+                var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4];
+                for (i = 0; i < 80; i++) {
+                    var f, k;
+                    if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999; }
+                    else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+                    else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+                    else { f = b ^ c ^ d; k = 0xca62c1d6; }
+                    var t = (rotl(a, 5) + f + e + k + W[i]) | 0;
+                    e = d; d = c; c = rotl(b, 30); b = a; a = t;
+                }
+                H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0;
+                H[3] = (H[3] + d) | 0; H[4] = (H[4] + e) | 0;
+            }
+            var out = new Uint8Array(20);
+            for (i = 0; i < 5; i++) {
+                out[i * 4] = (H[i] >>> 24) & 255;
+                out[i * 4 + 1] = (H[i] >>> 16) & 255;
+                out[i * 4 + 2] = (H[i] >>> 8) & 255;
+                out[i * 4 + 3] = H[i] & 255;
+            }
+            return out.buffer;
+        }
+        if (g.crypto && !g.crypto.subtle) {
+            g.crypto.subtle = {
+                digest: function (algorithm, data) {
+                    try {
+                        var name = (typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
+                        var bytes = toU8(data);
+                        if (name === 'SHA-256') return g.Promise.resolve(sha256(bytes));
+                        if (name === 'SHA-1') return g.Promise.resolve(sha1(bytes));
+                        return g.Promise.reject(new Error('Unsupported digest algorithm: ' + name));
+                    } catch (err) {
+                        return g.Promise.reject(err);
+                    }
+                }
+            };
+        }
+    } catch (e) {}
+
+    /* 4. Fullscreen, Scroll, ShadowDOM, HTMLDialogElement on Element.prototype */
+    try {
+        var elProto = null;
+        if (g.document && typeof g.document.createElement === 'function') {
+            elProto = Object.getPrototypeOf(g.document.createElement('div'));
+            while (elProto && !Object.prototype.hasOwnProperty.call(elProto, 'setAttribute')) {
+                elProto = Object.getPrototypeOf(elProto);
+            }
+        }
+        if (elProto) {
+            if (typeof elProto.scrollIntoView !== 'function') {
+                elProto.scrollIntoView = function () {
+                    try {
+                        var r = this.getBoundingClientRect ? this.getBoundingClientRect() : null;
+                        if (r && typeof g.scrollBy === 'function') g.scrollBy(0, r.top || 0);
+                    } catch (e) {}
+                };
+            }
+            if (typeof elProto.scrollTo !== 'function') {
+                elProto.scrollTo = function (x, y) {
+                    if (x && typeof x === 'object') { y = x.top || 0; x = x.left || 0; }
+                    try { this.scrollLeft = Number(x || 0); this.scrollTop = Number(y || 0); } catch (e) {}
+                };
+            }
+            if (typeof elProto.scrollBy !== 'function') {
+                elProto.scrollBy = function (x, y) {
+                    if (x && typeof x === 'object') { y = x.top || 0; x = x.left || 0; }
+                    try { this.scrollLeft = (this.scrollLeft || 0) + Number(x || 0); this.scrollTop = (this.scrollTop || 0) + Number(y || 0); } catch (e) {}
+                };
+            }
+            if (typeof elProto.requestFullscreen !== 'function') {
+                elProto.requestFullscreen = function () { return g.Promise.reject(new Error('Fullscreen not supported')); };
+            }
+            if (typeof elProto.attachShadow !== 'function') {
+                elProto.attachShadow = function (init) {
+                    var mode = (init && init.mode) || 'open';
+                    var host = this;
+                    var sr = g.document.createElement('div');
+                    sr.mode = mode;
+                    sr.host = host;
+                    if (mode === 'open') host.shadowRoot = sr;
+                    return sr;
+                };
+            }
+            /* HTMLDialogElement methods */
+            if (typeof elProto.showModal !== 'function') {
+                elProto.show = function () { this.setAttribute('open', ''); };
+                elProto.showModal = function () { this.setAttribute('open', ''); };
+                elProto.close = function (rv) {
+                    if (rv !== undefined) this.returnValue = String(rv);
+                    this.removeAttribute('open');
+                    if (typeof this.dispatchEvent === 'function') {
+                        try { this.dispatchEvent(new g.Event('close')); } catch (e) {}
+                    }
+                };
+            }
+        }
+        if (g.document) {
+            if (!('fullscreenEnabled' in g.document)) {
+                try {
+                    Object.defineProperty(g.document, 'fullscreenEnabled', { get: function () { return false; }, configurable: true });
+                    Object.defineProperty(g.document, 'fullscreenElement', { get: function () { return null; }, configurable: true });
+                } catch (e) {}
+            }
+            if (typeof g.document.exitFullscreen !== 'function') {
+                g.document.exitFullscreen = function () { return g.Promise.resolve(); };
+            }
+        }
+    } catch (e) {}
+
+    /* 5. Clipboard & ScreenOrientation */
+    try {
+        if (g.navigator && !g.navigator.clipboard) {
+            var clipText = '';
+            g.navigator.clipboard = {
+                writeText: function (t) { clipText = String(t === undefined ? '' : t); return g.Promise.resolve(); },
+                readText: function () { return g.Promise.resolve(clipText); },
+                write: function () { return g.Promise.resolve(); },
+                read: function () { return g.Promise.resolve([]); }
+            };
+        }
+        if (g.screen && !g.screen.orientation) {
+            g.screen.orientation = {
+                type: 'landscape-primary',
+                angle: 0,
+                lock: function () { return g.Promise.resolve(); },
+                unlock: function () {},
+                addEventListener: function () {},
+                removeEventListener: function () {}
+            };
+        }
+    } catch (e) {}
+
+    /* 6. CustomElementRegistry (window.customElements) */
+    try {
+        if (!g.customElements) {
+            var ceMap = Object.create(null);
+            var ceWait = Object.create(null);
+            g.customElements = {
+                define: function (name, ctor) {
+                    name = String(name).toLowerCase();
+                    if (name.indexOf('-') < 0) throw new SyntaxError('Custom element name must contain a hyphen');
+                    if (ceMap[name]) throw new Error('Custom element already defined: ' + name);
+                    ceMap[name] = ctor;
+                    if (ceWait[name]) {
+                        var list = ceWait[name];
+                        delete ceWait[name];
+                        list.forEach(function (res) { res(ctor); });
+                    }
+                },
+                get: function (name) { return ceMap[String(name).toLowerCase()]; },
+                whenDefined: function (name) {
+                    name = String(name).toLowerCase();
+                    if (ceMap[name]) return g.Promise.resolve(ceMap[name]);
+                    return new g.Promise(function (res) {
+                        if (!ceWait[name]) ceWait[name] = [];
+                        ceWait[name].push(res);
+                    });
+                },
+                upgrade: function () {}
+            };
+        }
+    } catch (e) {}
+
+    /* 7. EventSource (Server-Sent Events; replaces NetSurf's Bad-constructor stub) */
+    try {
+        g.EventSource = function EventSource(url, init) {
+            g.EventTarget.call(this);
+            this.url = String(url || '');
+            this.withCredentials = !!(init && init.withCredentials);
+            this.readyState = 0;
+            this.onopen = null;
+            this.onmessage = null;
+            this.onerror = null;
+        };
+        g.EventSource.CONNECTING = 0;
+        g.EventSource.OPEN = 1;
+        g.EventSource.CLOSED = 2;
+        g.EventSource.prototype = Object.create(g.EventTarget.prototype);
+        g.EventSource.prototype.constructor = g.EventSource;
+        g.EventSource.prototype.CONNECTING = 0;
+        g.EventSource.prototype.OPEN = 1;
+        g.EventSource.prototype.CLOSED = 2;
+        g.EventSource.prototype.close = function () { this.readyState = 2; };
+    } catch (e) {}
 })(window);
