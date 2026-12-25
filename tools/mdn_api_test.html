@@ -1006,6 +1006,57 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
            navigator.sendBeacon(location.href, 'ping') === true;
   });
 
+  /* 19. Wave 9 Tests (Top BCD usage gaps) */
+  test('Document.prerendering_PiP_Window.opener_focus', function () {
+    window.focus(); window.blur();
+    return document.prerendering === false && document.pictureInPictureElement === null &&
+           window.opener === null && navigator.javaEnabled() === false;
+  });
+
+  test('Media.MediaSession_and_MediaMetadata', function () {
+    var md = new MediaMetadata({ title: 'Track', artist: 'Artist', album: 'Album' });
+    navigator.mediaSession.metadata = md;
+    navigator.mediaSession.setActionHandler('play', function () {});
+    return navigator.mediaSession.metadata.title === 'Track' &&
+           navigator.mediaSession.playbackState === 'none';
+  });
+
+  test('Media.HTMLVideoElement_quality_poster_srcObject', function () {
+    var v = document.createElement('video');
+    v.poster = 'thumb.jpg';
+    v.srcObject = null;
+    v.disablePictureInPicture = true;
+    var q = v.getVideoPlaybackQuality();
+    return v.poster === 'thumb.jpg' && v.srcObject === null &&
+           v.disablePictureInPicture === true && q && q.totalVideoFrames === 0 &&
+           typeof v.requestVideoFrameCallback === 'function';
+  });
+
+  test('WebAudio.Analyser_FloatData', function () {
+    var ac = new AudioContext();
+    var an = ac.createAnalyser();
+    var f1 = new Float32Array(4);
+    var f2 = new Float32Array(4);
+    an.getFloatFrequencyData(f1);
+    an.getFloatTimeDomainData(f2);
+    return f1[0] === -100 && f2[0] === 0;
+  });
+
+  testAsync('Async.StorageManager_and_IDB.databases', function () {
+    return navigator.storage.estimate().then(function (est) {
+      return indexedDB.databases().then(function (dbs) {
+        return est && est.quota > 0 && Array.isArray(dbs);
+      });
+    });
+  });
+
+  test('Events.PromiseRejection_and_CSP', function () {
+    var p = Promise.resolve();
+    var pre = new PromiseRejectionEvent('unhandledrejection', { promise: p, reason: 'oops' });
+    var csp = new SecurityPolicyViolationEvent('securitypolicyviolation', { blockedURI: 'https://bad.test' });
+    return pre.promise === p && pre.reason === 'oops' && csp.blockedURI === 'https://bad.test';
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;

@@ -2796,8 +2796,11 @@
             g.AudioContext.prototype.createAnalyser = function () {
                 var n = makeNode();
                 n.fftSize = 2048; n.frequencyBinCount = 1024;
+                n.minDecibels = -100; n.maxDecibels = -30; n.smoothingTimeConstant = 0.8;
                 n.getByteFrequencyData = function () {};
                 n.getByteTimeDomainData = function () {};
+                n.getFloatFrequencyData = function (arr) { if (arr) for (var i = 0; i < arr.length; i++) arr[i] = -100; };
+                n.getFloatTimeDomainData = function (arr) { if (arr) for (var i = 0; i < arr.length; i++) arr[i] = 0; };
                 return n;
             };
             g.AudioContext.prototype.createBuffer = function (ch, len, sr) {
@@ -3358,6 +3361,138 @@
                 if (typeof g.onerror === 'function') {
                     try { g.onerror(msg, '', 0, 0, err); } catch (e) {}
                 }
+            };
+        }
+    } catch (e) {}
+
+    /* MDN Web API Wave 9 (Top Chrome-usage BCD gaps):
+     * document.prerendering (62.5%), window.opener (51.6%), navigator.javaEnabled (9.2%),
+     * HTMLVideoElement/HTMLMediaElement (getVideoPlaybackQuality, poster, srcObject,
+     * requestVideoFrameCallback, disablePictureInPicture), MediaSession & MediaMetadata,
+     * navigator.storage (StorageManager), indexedDB.databases, document.pictureInPictureElement,
+     * PromiseRejectionEvent & SecurityPolicyViolationEvent */
+    try {
+        if (g.document) {
+            if (!('prerendering' in g.document)) {
+                try { Object.defineProperty(g.document, 'prerendering', { get: function () { return false; }, configurable: true }); } catch (e) {}
+            }
+            if (!('pictureInPictureElement' in g.document)) {
+                try { Object.defineProperty(g.document, 'pictureInPictureElement', { get: function () { return null; }, configurable: true }); } catch (e) {}
+            }
+            if (typeof g.document.exitPictureInPicture !== 'function') {
+                g.document.exitPictureInPicture = function () { return g.Promise.resolve(); };
+            }
+        }
+        if (!('opener' in g)) {
+            try { Object.defineProperty(g, 'opener', { value: null, writable: true, configurable: true }); } catch (e) {}
+        }
+        if (typeof g.focus !== 'function') g.focus = function () {};
+        if (typeof g.blur !== 'function') g.blur = function () {};
+
+        if (typeof g.MediaMetadata !== 'function') {
+            g.MediaMetadata = function MediaMetadata(init) {
+                init = init || {};
+                this.title = String(init.title || '');
+                this.artist = String(init.artist || '');
+                this.album = String(init.album || '');
+                this.artwork = Array.isArray(init.artwork) ? init.artwork.slice() : [];
+            };
+        }
+        if (g.navigator) {
+            if (typeof g.navigator.javaEnabled !== 'function') {
+                try {
+                    Object.defineProperty(g.navigator, 'javaEnabled', {
+                        configurable: true, writable: true,
+                        value: function () { return false; }
+                    });
+                } catch (e) {}
+            }
+            if (!g.navigator.mediaSession) {
+                var msHandlers = Object.create(null);
+                g.navigator.mediaSession = {
+                    metadata: null,
+                    playbackState: 'none',
+                    setActionHandler: function (action, fn) { msHandlers[String(action)] = fn || null; },
+                    setPositionState: function () {},
+                    setMicrophoneActive: function () {},
+                    setCameraActive: function () {}
+                };
+            }
+            if (!g.navigator.storage) {
+                g.navigator.storage = {
+                    estimate: function () { return g.Promise.resolve({ usage: 0, quota: 16 * 1024 * 1024 }); },
+                    persisted: function () { return g.Promise.resolve(false); },
+                    persist: function () { return g.Promise.resolve(false); },
+                    getDirectory: function () { return g.Promise.reject(new Error('OPFS not supported')); }
+                };
+            }
+        }
+        if (g.indexedDB && typeof g.indexedDB.databases !== 'function') {
+            g.indexedDB.databases = function () { return g.Promise.resolve([]); };
+        }
+        if (g.document && typeof g.document.createElement === 'function') {
+            var vproto = Object.getPrototypeOf(g.document.createElement('video'));
+            if (vproto) {
+                if (!('poster' in vproto)) {
+                    try {
+                        Object.defineProperty(vproto, 'poster', {
+                            configurable: true,
+                            get: function () { return this.getAttribute('poster') || ''; },
+                            set: function (v) { this.setAttribute('poster', String(v)); }
+                        });
+                    } catch (e) {}
+                }
+                if (!('srcObject' in vproto)) {
+                    try {
+                        Object.defineProperty(vproto, 'srcObject', {
+                            configurable: true,
+                            get: function () { return this.__nsSrcObj || null; },
+                            set: function (v) { this.__nsSrcObj = v || null; }
+                        });
+                    } catch (e) {}
+                }
+                if (!('disablePictureInPicture' in vproto)) {
+                    try {
+                        Object.defineProperty(vproto, 'disablePictureInPicture', {
+                            configurable: true,
+                            get: function () { return this.hasAttribute('disablepictureinpicture'); },
+                            set: function (v) { if (v) this.setAttribute('disablepictureinpicture', ''); else this.removeAttribute('disablepictureinpicture'); }
+                        });
+                    } catch (e) {}
+                }
+                if (typeof vproto.getVideoPlaybackQuality !== 'function') {
+                    vproto.getVideoPlaybackQuality = function () {
+                        return {
+                            creationTime: g.performance && g.performance.now ? g.performance.now() : 0,
+                            totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0
+                        };
+                    };
+                }
+                if (typeof vproto.requestVideoFrameCallback !== 'function') {
+                    vproto.requestVideoFrameCallback = function (cb) {
+                        return g.setTimeout(function () {
+                            try { cb(g.performance && g.performance.now ? g.performance.now() : 0, { width: 0, height: 0, presentedFrames: 0 }); } catch (e) {}
+                        }, 16);
+                    };
+                    vproto.cancelVideoFrameCallback = function (id) { g.clearTimeout(id); };
+                }
+            }
+        }
+        if (typeof g.PromiseRejectionEvent !== 'function') {
+            g.PromiseRejectionEvent = function PromiseRejectionEvent(type, init) {
+                var ev = new g.Event(type, init);
+                ev.promise = init ? init.promise : null;
+                ev.reason = init ? init.reason : undefined;
+                return ev;
+            };
+        }
+        if (typeof g.SecurityPolicyViolationEvent !== 'function') {
+            g.SecurityPolicyViolationEvent = function SecurityPolicyViolationEvent(type, init) {
+                var ev = new g.Event(type, init);
+                ev.blockedURI = (init && init.blockedURI) || '';
+                ev.violatedDirective = (init && init.violatedDirective) || '';
+                ev.effectiveDirective = (init && init.effectiveDirective) || '';
+                return ev;
             };
         }
     } catch (e) {}
