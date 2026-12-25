@@ -3223,4 +3223,142 @@
             this.port = mc.port1;
         };
     } catch (e) {}
+
+    /* MDN Web API Wave 8: Element.checkVisibility, HTMLFormElement.requestSubmit,
+     * Uint8Array toBase64/fromBase64/toHex/fromHex, navigator.sendBeacon, window.reportError */
+    try {
+        if (g.document && typeof g.document.createElement === 'function') {
+            var ep8 = Object.getPrototypeOf(g.document.createElement('div'));
+            while (ep8 && !Object.prototype.hasOwnProperty.call(ep8, 'setAttribute')) {
+                ep8 = Object.getPrototypeOf(ep8);
+            }
+            if (ep8 && typeof ep8.checkVisibility !== 'function') {
+                ep8.checkVisibility = function (opts) {
+                    if (!this.isConnected) return false;
+                    var cur = this;
+                    while (cur && cur.nodeType === 1) {
+                        if (cur.hasAttribute && cur.hasAttribute('hidden')) return false;
+                        if (cur.style && cur.style.display === 'none') return false;
+                        if (opts && opts.checkVisibilityCSS && cur.style && cur.style.visibility === 'hidden') return false;
+                        if (opts && opts.checkOpacity && cur.style && cur.style.opacity === '0') return false;
+                        cur = cur.parentNode;
+                    }
+                    return true;
+                };
+            }
+            var formProto = Object.getPrototypeOf(g.document.createElement('form'));
+            if (formProto && typeof formProto.requestSubmit !== 'function') {
+                formProto.requestSubmit = function (submitter) {
+                    var ev = new g.Event('submit', { bubbles: true, cancelable: true });
+                    ev.submitter = submitter || null;
+                    var proceed = typeof this.dispatchEvent === 'function' ? this.dispatchEvent(ev) : true;
+                    if (proceed && !ev.defaultPrevented && typeof this.submit === 'function') {
+                        try { this.submit(); } catch (e) {}
+                    }
+                };
+            }
+        }
+        if (typeof g.Uint8Array === 'function') {
+            if (typeof g.Uint8Array.prototype.toBase64 !== 'function') {
+                g.Uint8Array.prototype.toBase64 = function () {
+                    var bin = '';
+                    for (var i = 0; i < this.length; i++) bin += String.fromCharCode(this[i]);
+                    return g.btoa(bin);
+                };
+            }
+            if (typeof g.Uint8Array.fromBase64 !== 'function') {
+                g.Uint8Array.fromBase64 = function (b64) {
+                    var bin = g.atob(String(b64));
+                    var out = new g.Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
+                    return out;
+                };
+            }
+            if (typeof g.Uint8Array.prototype.toHex !== 'function') {
+                g.Uint8Array.prototype.toHex = function () {
+                    var hex = '';
+                    for (var i = 0; i < this.length; i++) {
+                        var h = this[i].toString(16);
+                        hex += (h.length < 2 ? '0' : '') + h;
+                    }
+                    return hex;
+                };
+            }
+            if (typeof g.Uint8Array.fromHex !== 'function') {
+                g.Uint8Array.fromHex = function (hex) {
+                    hex = String(hex);
+                    if (hex.length & 1) throw new SyntaxError('Hex string must have even length');
+                    var out = new g.Uint8Array(hex.length / 2);
+                    for (var i = 0; i < out.length; i++) {
+                        var v = parseInt(hex.substr(i * 2, 2), 16);
+                        if (isNaN(v)) throw new SyntaxError('Invalid hex');
+                        out[i] = v;
+                    }
+                    return out;
+                };
+            }
+        }
+        if (g.navigator && typeof g.navigator.sendBeacon !== 'function') {
+            g.navigator.sendBeacon = function (url, data) {
+                if (!url) return false;
+                try {
+                    if (typeof g.fetch === 'function') {
+                        g.fetch(String(url), { method: 'POST', body: data || '' }).catch(function () {});
+                    }
+                } catch (e) {}
+                return true;
+            };
+        }
+        /* Replace NetSurf's Bad-constructor ErrorEvent stub (backed by native Event) */
+        g.ErrorEvent = function ErrorEvent(type, init) {
+            var ev = new g.Event(type, init);
+            ev.message = (init && init.message) || '';
+            ev.filename = (init && init.filename) || '';
+            ev.lineno = (init && init.lineno) || 0;
+            ev.colno = (init && init.colno) || 0;
+            ev.error = (init && init.error) || null;
+            return ev;
+        };
+        if (typeof g.reportError !== 'function') {
+            var errListeners = [];
+            try {
+                var origWinAdd = g.addEventListener;
+                var origWinRem = g.removeEventListener;
+                if (typeof origWinAdd === 'function') {
+                    Object.defineProperty(g, 'addEventListener', {
+                        configurable: true, writable: true,
+                        value: function (type, fn, opts) {
+                            if (type === 'error' && typeof fn === 'function' && errListeners.indexOf(fn) < 0) {
+                                errListeners.push(fn);
+                            }
+                            return origWinAdd.apply(this, arguments);
+                        }
+                    });
+                }
+                if (typeof origWinRem === 'function') {
+                    Object.defineProperty(g, 'removeEventListener', {
+                        configurable: true, writable: true,
+                        value: function (type, fn, opts) {
+                            if (type === 'error') {
+                                var idx = errListeners.indexOf(fn);
+                                if (idx >= 0) errListeners.splice(idx, 1);
+                            }
+                            return origWinRem.apply(this, arguments);
+                        }
+                    });
+                }
+            } catch (e) {}
+            g.reportError = function (err) {
+                var msg = err && err.message ? String(err.message) : String(err);
+                var ev = new g.ErrorEvent('error', { message: msg, error: err });
+                var list = errListeners.slice();
+                for (var i = 0; i < list.length; i++) {
+                    try { list[i].call(g, ev); } catch (e) {}
+                }
+                if (typeof g.onerror === 'function') {
+                    try { g.onerror(msg, '', 0, 0, err); } catch (e) {}
+                }
+            };
+        }
+    } catch (e) {}
 })(window);

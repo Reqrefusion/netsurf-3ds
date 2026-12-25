@@ -959,6 +959,53 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
     return r0 && ws.readyState === WebSocket.CLOSED && typeof w.postMessage === 'function' && !!sw.port;
   });
 
+  /* 18. Wave 8 Tests (100+ total!) */
+  test('DOM.Element.checkVisibility_getClientRects', function () {
+    var detached = document.createElement('div');
+    var hidden = document.createElement('div');
+    hidden.style.display = 'none';
+    sb.appendChild(hidden);
+    var ok = sb.checkVisibility() === true && detached.checkVisibility() === false &&
+             hidden.checkVisibility() === false && typeof sb.getClientRects === 'function';
+    sb.removeChild(hidden);
+    return ok;
+  });
+
+  test('HTML.Form.requestSubmit', function () {
+    var form = document.getElementById('testform');
+    var caught = false;
+    var onSub = function (e) { caught = true; e.preventDefault(); };
+    form.addEventListener('submit', onSub);
+    form.requestSubmit();
+    form.removeEventListener('submit', onSub);
+    return caught === true;
+  });
+
+  test('JS.ES2025_Uint8Array_Base64_Hex', function () {
+    var raw = new Uint8Array([0x48, 0x69, 0x21]); // "Hi!"
+    var b64 = raw.toBase64();
+    var back1 = Uint8Array.fromBase64(b64);
+    var hex = raw.toHex();
+    var back2 = Uint8Array.fromHex(hex);
+    return b64 === 'SGkh' && back1.length === 3 && back1[0] === 0x48 &&
+           hex === '486921' && back2.length === 3 && back2[2] === 0x21;
+  });
+
+  test('Window.reportError_ErrorEvent', function () {
+    var got = null;
+    var onErr = function (e) { got = e.error; };
+    window.addEventListener('error', onErr);
+    var err = new Error('boom_test');
+    window.reportError(err);
+    window.removeEventListener('error', onErr);
+    return got === err;
+  });
+
+  test('Navigator.sendBeacon', function () {
+    return typeof navigator.sendBeacon === 'function' &&
+           navigator.sendBeacon(location.href, 'ping') === true;
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;
