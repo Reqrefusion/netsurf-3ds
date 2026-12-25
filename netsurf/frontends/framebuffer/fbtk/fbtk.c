@@ -680,22 +680,30 @@ do_redraw(nsfb_t *nsfb, fbtk_widget_t *widget, const nsfb_bbox_t *parent_clip)
 		      plot_ctx.x0, plot_ctx.y0,
 		      plot_ctx.x1, plot_ctx.y1);
 
+		widget->redraw.needed = false;
 		if (fbtk_clip_rect(&visible, &plot_ctx) &&
 		    plot_ctx.x0 < plot_ctx.x1 && plot_ctx.y0 < plot_ctx.y1 &&
 		    nsfb_plot_set_clip(nsfb, &plot_ctx)) {
 			fbtk_post_callback(widget, FBTK_CBT_REDRAW);
 		}
-		widget->redraw.needed = false;
 	}
 
 	/* walk the widgets children if child flag is set */
 	if (widget->redraw.child) {
+		widget->redraw.child = false;
 		cwidget = widget->last_child;
 		while (cwidget != NULL) {
 			do_redraw(nsfb, cwidget, &visible);
 			cwidget = cwidget->prev;
 		}
-		widget->redraw.child = false;
+		/* If a child callback invalidated this container mid-walk
+		 * (e.g. unmapping a sibling), earlier siblings stayed dirty
+		 * while later siblings already drew and cleared their flags.
+		 * Re-mark the container so the next pass redraws all siblings
+		 * consistently instead of only the earlier backing fills. */
+		if (widget->redraw.needed) {
+			fbtk_request_redraw(widget);
+		}
 	}
 
 	return 1;
