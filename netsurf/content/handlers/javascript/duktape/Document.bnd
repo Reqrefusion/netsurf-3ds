@@ -724,3 +724,42 @@ getter Document::prerendering()
 	duk_push_false(ctx);
 	return 1;
 %}
+
+method Document::createTreeWalker()
+%{
+	duk_idx_t argc = duk_get_top(ctx);
+	if (duk_get_global_string(ctx, "__nsCreateTreeWalker") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_idx_t i;
+		for (i = 0; i < argc; i++) duk_dup(ctx, i);
+		duk_call(ctx, argc);
+		return 1;
+	}
+	duk_pop(ctx);
+	return 0;
+%}
+
+method Document::createNodeIterator()
+%{
+	duk_idx_t argc = duk_get_top(ctx);
+	if (duk_get_global_string(ctx, "__nsCreateNodeIterator") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_idx_t i;
+		for (i = 0; i < argc; i++) duk_dup(ctx, i);
+		duk_call(ctx, argc);
+		return 1;
+	}
+	duk_pop(ctx);
+	return 0;
+%}
+
+method Document::createRange()
+%{
+	if (duk_get_global_string(ctx, "__nsCreateRange") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_call(ctx, 0);
+		return 1;
+	}
+	duk_pop(ctx);
+	return 0;
+%}

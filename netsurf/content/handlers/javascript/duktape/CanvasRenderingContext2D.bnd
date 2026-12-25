@@ -1707,8 +1707,9 @@ method CanvasRenderingContext2D::measureText()
 	if (dukky_create_object(ctx, PROTO_NAME(TEXTMETRICS), 0) != DUK_EXEC_SUCCESS) {
 		return duk_error(ctx, DUK_ERR_ERROR, "Unable to create TextMetrics");
 	}
+	duk_push_string(ctx, "width");
 	duk_push_int(ctx, width);
-	duk_def_prop(ctx, -2,
+	duk_def_prop(ctx, -3,
 		     DUK_DEFPROP_HAVE_VALUE |
 		     DUK_DEFPROP_SET_WRITABLE |
 		     DUK_DEFPROP_SET_ENUMERABLE |
@@ -2132,13 +2133,48 @@ setter CanvasRenderingContext2D::textBaseline()
 
 method CanvasRenderingContext2D::setLineDash()
 %{
-	/* Dashed lines are not supported by the plotter */
+	duk_idx_t arr = duk_push_array(ctx);
+	if (duk_get_top(ctx) >= 2 && duk_is_object(ctx, 0)) {
+		duk_size_t len = duk_get_length(ctx, 0);
+		duk_uarridx_t out = 0;
+		for (duk_size_t i = 0; i < len; i++) {
+			duk_get_prop_index(ctx, 0, (duk_uarridx_t)i);
+			double v = duk_to_number(ctx, -1);
+			duk_pop(ctx);
+			if (!isfinite(v) || v < 0) {
+				duk_pop(ctx);
+				return 0;
+			}
+			duk_push_number(ctx, v);
+			duk_put_prop_index(ctx, arr, out++);
+		}
+		if (out & 1) {
+			/* Per Canvas 2D spec, odd-length dash list is duplicated. */
+			for (duk_uarridx_t i = 0; i < out; i++) {
+				duk_get_prop_index(ctx, arr, i);
+				duk_put_prop_index(ctx, arr, out + i);
+			}
+		}
+	}
+	duk_push_this(ctx);
+	duk_dup(ctx, arr);
+	duk_put_prop_string(ctx, -2, MAGIC(LineDash));
+	duk_pop_2(ctx);
 	return 0;
 %}
 
 method CanvasRenderingContext2D::getLineDash()
 %{
-	duk_push_array(ctx);
+	duk_idx_t out = duk_push_array(ctx);
+	duk_push_this(ctx);
+	if (duk_get_prop_string(ctx, -1, MAGIC(LineDash)) && duk_is_array(ctx, -1)) {
+		duk_size_t len = duk_get_length(ctx, -1);
+		for (duk_size_t i = 0; i < len; i++) {
+			duk_get_prop_index(ctx, -1, (duk_uarridx_t)i);
+			duk_put_prop_index(ctx, out, (duk_uarridx_t)i);
+		}
+	}
+	duk_pop_2(ctx);
 	return 1;
 %}
 

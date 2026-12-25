@@ -1748,4 +1748,351 @@
             return this._queue.splice(0);
         };
     } catch (e) {}
+
+    /* MDN Web API Wave 3: Geometry (DOMRect/DOMPoint/DOMMatrix), NodeFilter/TreeWalker,
+     * Range/Selection, Intl, HTMLCanvasElement.toDataURL */
+    try {
+        /* 1. Geometry Interfaces */
+        if (typeof g.DOMRectReadOnly !== 'function') {
+            g.DOMRectReadOnly = function DOMRectReadOnly(x, y, width, height) {
+                this.x = Number(x || 0);
+                this.y = Number(y || 0);
+                this.width = Number(width || 0);
+                this.height = Number(height || 0);
+            };
+            Object.defineProperties(g.DOMRectReadOnly.prototype, {
+                top: { get: function () { return Math.min(this.y, this.y + this.height); } },
+                right: { get: function () { return Math.max(this.x, this.x + this.width); } },
+                bottom: { get: function () { return Math.max(this.y, this.y + this.height); } },
+                left: { get: function () { return Math.min(this.x, this.x + this.width); } }
+            });
+            g.DOMRectReadOnly.prototype.toJSON = function () {
+                return { x: this.x, y: this.y, width: this.width, height: this.height,
+                         top: this.top, right: this.right, bottom: this.bottom, left: this.left };
+            };
+            g.DOMRectReadOnly.fromRect = function (o) {
+                o = o || {};
+                return new g.DOMRectReadOnly(o.x, o.y, o.width, o.height);
+            };
+        }
+        if (typeof g.DOMRect !== 'function') {
+            g.DOMRect = function DOMRect(x, y, width, height) {
+                g.DOMRectReadOnly.call(this, x, y, width, height);
+            };
+            g.DOMRect.prototype = Object.create(g.DOMRectReadOnly.prototype);
+            g.DOMRect.prototype.constructor = g.DOMRect;
+            g.DOMRect.fromRect = function (o) {
+                o = o || {};
+                return new g.DOMRect(o.x, o.y, o.width, o.height);
+            };
+        }
+        if (typeof g.DOMPointReadOnly !== 'function') {
+            g.DOMPointReadOnly = function DOMPointReadOnly(x, y, z, w) {
+                this.x = Number(x || 0);
+                this.y = Number(y || 0);
+                this.z = Number(z || 0);
+                this.w = w === undefined ? 1 : Number(w);
+            };
+            g.DOMPointReadOnly.prototype.toJSON = function () {
+                return { x: this.x, y: this.y, z: this.z, w: this.w };
+            };
+            g.DOMPointReadOnly.fromPoint = function (o) {
+                o = o || {};
+                return new g.DOMPointReadOnly(o.x, o.y, o.z, o.w);
+            };
+        }
+        if (typeof g.DOMPoint !== 'function') {
+            g.DOMPoint = function DOMPoint(x, y, z, w) {
+                g.DOMPointReadOnly.call(this, x, y, z, w);
+            };
+            g.DOMPoint.prototype = Object.create(g.DOMPointReadOnly.prototype);
+            g.DOMPoint.prototype.constructor = g.DOMPoint;
+            g.DOMPoint.fromPoint = function (o) {
+                o = o || {};
+                return new g.DOMPoint(o.x, o.y, o.z, o.w);
+            };
+        }
+        if (typeof g.DOMMatrix !== 'function') {
+            g.DOMMatrix = function DOMMatrix(init) {
+                this.a = 1; this.b = 0; this.c = 0; this.d = 1; this.e = 0; this.f = 0;
+                this.is2D = true;
+                if (Array.isArray(init) && init.length >= 6) {
+                    this.a = Number(init[0]); this.b = Number(init[1]);
+                    this.c = Number(init[2]); this.d = Number(init[3]);
+                    this.e = Number(init[4]); this.f = Number(init[5]);
+                }
+            };
+            g.DOMMatrix.prototype.translate = function (tx, ty) {
+                tx = Number(tx || 0); ty = Number(ty || 0);
+                return new g.DOMMatrix([
+                    this.a, this.b, this.c, this.d,
+                    this.a * tx + this.c * ty + this.e,
+                    this.b * tx + this.d * ty + this.f
+                ]);
+            };
+            g.DOMMatrix.prototype.scale = function (sx, sy) {
+                sx = Number(sx === undefined ? 1 : sx);
+                sy = Number(sy === undefined ? sx : sy);
+                return new g.DOMMatrix([this.a * sx, this.b * sx, this.c * sy, this.d * sy, this.e, this.f]);
+            };
+            g.DOMMatrix.prototype.transformPoint = function (pt) {
+                pt = pt || {};
+                var x = Number(pt.x || 0), y = Number(pt.y || 0);
+                return new g.DOMPoint(this.a * x + this.c * y + this.e, this.b * x + this.d * y + this.f, 0, 1);
+            };
+        }
+    } catch (e) {}
+
+    /* 2. NodeFilter & document.createTreeWalker / createNodeIterator */
+    try {
+        g.NodeFilter = {
+            FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+            SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128
+        };
+        function collectFlat(root, whatToShow, filter) {
+            var list = [];
+            var mask = whatToShow === undefined ? 0xFFFFFFFF : (whatToShow >>> 0);
+            function accept(n) {
+                var bit = n.nodeType === 1 ? 1 : (n.nodeType === 3 ? 4 : (n.nodeType === 8 ? 128 : 0));
+                if (mask !== 0xFFFFFFFF && !(mask & bit)) return 3;
+                if (!filter) return 1;
+                if (typeof filter === 'function') return filter(n);
+                if (typeof filter.acceptNode === 'function') return filter.acceptNode(n);
+                return 1;
+            }
+            (function walk(node) {
+                var c = node ? node.firstChild : null;
+                while (c) {
+                    var res = accept(c);
+                    if (res === 1) list.push(c);
+                    if (res !== 2) walk(c);
+                    c = c.nextSibling;
+                }
+            })(root);
+            return list;
+        }
+        var makeTreeWalker = function (root, whatToShow, filter) {
+            var nodes = collectFlat(root, whatToShow, filter);
+            var idx = -1;
+            return {
+                root: root,
+                whatToShow: whatToShow === undefined ? 0xFFFFFFFF : whatToShow,
+                filter: filter || null,
+                currentNode: root,
+                nextNode: function () {
+                    if (idx + 1 < nodes.length) {
+                        idx++;
+                        this.currentNode = nodes[idx];
+                        return this.currentNode;
+                    }
+                    return null;
+                },
+                previousNode: function () {
+                    if (idx > 0) {
+                        idx--;
+                        this.currentNode = nodes[idx];
+                        return this.currentNode;
+                    }
+                    return null;
+                },
+                firstChild: function () { return this.nextNode(); },
+                lastChild: function () {
+                    if (nodes.length) { idx = nodes.length - 1; this.currentNode = nodes[idx]; return this.currentNode; }
+                    return null;
+                },
+                parentNode: function () {
+                    if (this.currentNode && this.currentNode !== root && this.currentNode.parentNode) {
+                        this.currentNode = this.currentNode.parentNode;
+                        return this.currentNode;
+                    }
+                    return null;
+                }
+            };
+        };
+        Object.defineProperty(g, '__nsCreateTreeWalker', { value: makeTreeWalker, configurable: true });
+        Object.defineProperty(g, '__nsCreateNodeIterator', { value: makeTreeWalker, configurable: true });
+    } catch (e) {}
+
+    /* 3. Range & Selection */
+    try {
+        g.Range = function Range() {
+            this.startContainer = g.document;
+            this.endContainer = g.document;
+            this.startOffset = 0;
+            this.endOffset = 0;
+            this.collapsed = true;
+        };
+        g.Range.prototype.setStart = function (node, off) {
+            this.startContainer = node; this.startOffset = Number(off || 0);
+            this.collapsed = (this.startContainer === this.endContainer && this.startOffset === this.endOffset);
+        };
+        g.Range.prototype.setEnd = function (node, off) {
+            this.endContainer = node; this.endOffset = Number(off || 0);
+            this.collapsed = (this.startContainer === this.endContainer && this.startOffset === this.endOffset);
+        };
+        g.Range.prototype.selectNodeContents = function (node) {
+            this.startContainer = node; this.endContainer = node;
+            this.startOffset = 0;
+            this.endOffset = node && node.childNodes ? node.childNodes.length : 0;
+            this.collapsed = (this.endOffset === 0);
+        };
+        g.Range.prototype.selectNode = function (node) {
+            this.selectNodeContents(node);
+        };
+        g.Range.prototype.collapse = function (toStart) {
+            if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
+            else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; }
+            this.collapsed = true;
+        };
+        g.Range.prototype.createContextualFragment = function (html) {
+            var frag = g.document.createDocumentFragment();
+            var tmp = g.document.createElement('div');
+            tmp.innerHTML = String(html || '');
+            while (tmp.firstChild) frag.appendChild(tmp.firstChild);
+            return frag;
+        };
+        g.Range.prototype.toString = function () {
+            if (this.collapsed) return '';
+            if (this.startContainer && this.startContainer.textContent !== undefined) {
+                return String(this.startContainer.textContent);
+            }
+            return '';
+        };
+        g.Range.prototype.getBoundingClientRect = function () {
+            if (this.startContainer && typeof this.startContainer.getBoundingClientRect === 'function') {
+                return this.startContainer.getBoundingClientRect();
+            }
+            return new g.DOMRect(0, 0, 0, 0);
+        };
+        Object.defineProperty(g, '__nsCreateRange', {
+            value: function () { return new g.Range(); },
+            configurable: true
+        });
+        if (typeof g.getSelection !== 'function') {
+            var selRanges = [];
+            var selObj = {
+                get rangeCount() { return selRanges.length; },
+                get isCollapsed() { return !selRanges.length || selRanges[0].collapsed; },
+                getRangeAt: function (i) { return selRanges[i] || null; },
+                addRange: function (r) { if (r) selRanges = [r]; },
+                removeAllRanges: function () { selRanges = []; },
+                empty: function () { selRanges = []; },
+                selectAllChildren: function (node) {
+                    var r = new g.Range();
+                    r.selectNodeContents(node);
+                    selRanges = [r];
+                },
+                toString: function () { return selRanges.length ? selRanges[0].toString() : ''; }
+            };
+            g.getSelection = function () { return selObj; };
+            if (g.document && typeof g.document.getSelection !== 'function') {
+                g.document.getSelection = g.getSelection;
+            }
+        }
+    } catch (e) {}
+
+    /* 4. Intl (NumberFormat, DateTimeFormat, Collator, PluralRules) */
+    try {
+        if (typeof g.Intl !== 'object' || !g.Intl) g.Intl = {};
+        if (typeof g.Intl.NumberFormat !== 'function') {
+            g.Intl.NumberFormat = function NumberFormat(locale, opts) {
+                this._locale = locale || 'en-US';
+                this._opts = opts || {};
+            };
+            g.Intl.NumberFormat.prototype.format = function (num) {
+                var n = Number(num);
+                if (!isFinite(n)) return String(n);
+                var opts = this._opts;
+                var minF = opts.minimumFractionDigits || 0;
+                var maxF = opts.maximumFractionDigits !== undefined ? opts.maximumFractionDigits : Math.max(minF, 3);
+                var fixed = n.toFixed(maxF);
+                if (maxF > minF) {
+                    fixed = fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+                    if (minF > 0) {
+                        var dot = fixed.indexOf('.');
+                        var curF = dot >= 0 ? fixed.length - dot - 1 : 0;
+                        if (dot < 0) fixed += '.';
+                        while (curF < minF) { fixed += '0'; curF++; }
+                    }
+                }
+                var parts = fixed.split('.');
+                if (opts.useGrouping !== false) {
+                    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+                }
+                var s = parts.join('.');
+                if (opts.style === 'percent') s = Math.round(n * 100) + '%';
+                else if (opts.style === 'currency' && opts.currency) s = opts.currency + ' ' + s;
+                return s;
+            };
+            g.Intl.NumberFormat.prototype.resolvedOptions = function () {
+                return { locale: this._locale, style: this._opts.style || 'decimal' };
+            };
+        }
+        if (typeof g.Intl.DateTimeFormat !== 'function') {
+            g.Intl.DateTimeFormat = function DateTimeFormat(locale, opts) {
+                this._locale = locale || 'en-US';
+                this._opts = opts || {};
+            };
+            g.Intl.DateTimeFormat.prototype.format = function (date) {
+                var d = date instanceof Date ? date : new Date(date === undefined ? Date.now() : date);
+                var pad = function (v) { return v < 10 ? '0' + v : String(v); };
+                return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+            };
+            g.Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+                return { locale: this._locale, calendar: 'gregory' };
+            };
+        }
+        if (typeof g.Intl.Collator !== 'function') {
+            g.Intl.Collator = function Collator(locale) { this._locale = locale || 'en-US'; };
+            g.Intl.Collator.prototype.compare = function (a, b) {
+                a = String(a); b = String(b);
+                return a < b ? -1 : (a > b ? 1 : 0);
+            };
+        }
+        if (typeof g.Intl.PluralRules !== 'function') {
+            g.Intl.PluralRules = function PluralRules(locale) { this._locale = locale || 'en-US'; };
+            g.Intl.PluralRules.prototype.select = function (n) { return Number(n) === 1 ? 'one' : 'other'; };
+        }
+    } catch (e) {}
+
+    /* 5. HTMLCanvasElement.prototype.toDataURL (called from native C binding) */
+    try {
+        Object.defineProperty(g, '__nsCanvasToDataURL', {
+            configurable: true,
+            value: function (canvas, type) {
+                var w = canvas ? (canvas.width | 0) : 0, h = canvas ? (canvas.height | 0) : 0;
+                if (w <= 0 || h <= 0) return 'data:,';
+                var ctx = canvas.getContext ? canvas.getContext('2d') : null;
+                if (!ctx || !ctx.getImageData) return 'data:,';
+                var id = ctx.getImageData(0, 0, w, h);
+                var data = id.data;
+                var rowBytes = (w * 3 + 3) & ~3;
+                var imgSize = rowBytes * h;
+                var fileSize = 54 + imgSize;
+                var buf = new Uint8Array(fileSize);
+                buf[0] = 0x42; buf[1] = 0x4D;
+                buf[2] = fileSize & 255; buf[3] = (fileSize >> 8) & 255;
+                buf[4] = (fileSize >> 16) & 255; buf[5] = (fileSize >> 24) & 255;
+                buf[10] = 54; buf[14] = 40;
+                buf[18] = w & 255; buf[19] = (w >> 8) & 255;
+                buf[22] = h & 255; buf[23] = (h >> 8) & 255;
+                buf[26] = 1; buf[28] = 24;
+                buf[34] = imgSize & 255; buf[35] = (imgSize >> 8) & 255;
+                buf[36] = (imgSize >> 16) & 255; buf[37] = (imgSize >> 24) & 255;
+                for (var y = 0; y < h; y++) {
+                    var dstRow = 54 + (h - 1 - y) * rowBytes;
+                    var srcRow = y * w * 4;
+                    for (var x = 0; x < w; x++) {
+                        var si = srcRow + x * 4, di = dstRow + x * 3;
+                        buf[di] = data[si + 2];
+                        buf[di + 1] = data[si + 1];
+                        buf[di + 2] = data[si];
+                    }
+                }
+                var bin = '';
+                for (var i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+                return 'data:image/bmp;base64,' + g.btoa(bin);
+            }
+        });
+    } catch (e) {}
 })(window);

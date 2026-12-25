@@ -377,11 +377,92 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
     return g1 && g1.data[1] === 255 && g2 && g2.data[0] === 12 && g2.data[1] === 34 && g2.data[2] === 56;
   });
 
+  /* 12b. Wave 3 Sync Tests */
+  test('Geometry.DOMRect/DOMPoint/DOMMatrix', function () {
+    var r = new DOMRect(10, 20, 100, 50);
+    var p = new DOMPoint(3, 4);
+    var m = new DOMMatrix().translate(5, 6).scale(2, 2);
+    var tp = m.transformPoint(p);
+    return r.left === 10 && r.top === 20 && r.right === 110 && r.bottom === 70 &&
+           tp.x === 11 && tp.y === 14;
+  });
+  test('DOM.DocumentFragment', function () {
+    var frag = document.createDocumentFragment();
+    var a = document.createElement('span'); a.textContent = 'A';
+    var b = document.createElement('span'); b.textContent = 'B';
+    frag.appendChild(a); frag.appendChild(b);
+    var host = document.createElement('div');
+    host.appendChild(frag);
+    return host.children.length === 2 && host.textContent === 'AB';
+  });
+  test('DOM.TreeWalker_NodeFilter', function () {
+    var tw = document.createTreeWalker(sb, NodeFilter.SHOW_ELEMENT);
+    var first = tw.nextNode();
+    var second = tw.nextNode();
+    return first === c1 && second === c2 && tw.previousNode() === c1;
+  });
+  test('DOM.Range_and_Selection', function () {
+    var r = document.createRange();
+    r.selectNodeContents(c1);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    var frag = r.createContextualFragment('<em>frag</em>');
+    return sel.rangeCount === 1 && sel.toString() === 'one' && frag.firstChild.tagName === 'EM';
+  });
+  test('Intl.NumberFormat/DateTimeFormat/Collator', function () {
+    var nf = new Intl.NumberFormat('en-US');
+    var df = new Intl.DateTimeFormat('en-US');
+    var co = new Intl.Collator('en-US');
+    var pr = new Intl.PluralRules('en-US');
+    return nf.format(12345.6) === '12,345.6' &&
+           df.format(new Date(2026, 0, 5)) === '2026-01-05' &&
+           co.compare('a', 'b') < 0 && pr.select(1) === 'one' && pr.select(2) === 'other';
+  });
+  test('Canvas.2D_gradient_dash_measure_toDataURL', function () {
+    var cv = document.getElementById('cv');
+    var ctx = cv.getContext('2d');
+    var grad = ctx.createLinearGradient(0, 0, 16, 0);
+    grad.addColorStop(0, '#000'); grad.addColorStop(1, '#fff');
+    ctx.setLineDash([4, 2]);
+    var dash = ctx.getLineDash();
+    var m = ctx.measureText('abc');
+    var url = cv.toDataURL('image/png');
+    return !!grad && dash.length === 2 && m && typeof m.width === 'number' &&
+           typeof url === 'string' && url.indexOf('data:image/') === 0;
+  });
+  test('URL.canParse_and_TextEncoder_encodeInto', function () {
+    var ok1 = URL.canParse('https://developer.mozilla.org/en-US/') === true &&
+              URL.canParse('not a url') === false;
+    var buf = new Uint8Array(10);
+    var res = new TextEncoder().encodeInto('hello', buf);
+    return ok1 && res && res.written === 5 && buf[0] === 104;
+  });
+  test('Performance.mark_measure_entries', function () {
+    performance.mark('m_start');
+    performance.mark('m_end');
+    performance.measure('m_dur', 'm_start', 'm_end');
+    var entries = performance.getEntriesByName('m_dur');
+    return Array.isArray(entries) && entries.length >= 1;
+  });
+
   /* 13. Deep Async Tests */
   var asyncTests = [];
   function testAsync(name, fn) {
     asyncTests.push({ name: name, fn: fn });
   }
+
+  testAsync('DOM.getBoundingClientRect_post_layout', function () {
+    return new Promise(function (res) {
+      function check() {
+        var rect = sb.getBoundingClientRect();
+        if (rect && typeof rect.width === 'number' && rect.width > 0) res(true);
+        else res('w=' + (rect ? rect.width : 'null'));
+      }
+      if (document.readyState === 'complete') setTimeout(check, 200);
+      else window.addEventListener('load', function () { setTimeout(check, 200); });
+    });
+  });
 
   testAsync('Async.Blob.text_and_arrayBuffer', function () {
     var b = new Blob(['merhaba'], { type: 'text/plain' });
@@ -525,6 +606,64 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
         gr.onsuccess = function () { finish(gr.result === 'hello_idb'); };
         gr.onerror = function () { finish('get error'); };
       };
+    });
+  });
+
+  testAsync('Async.MessageChannel', function () {
+    return new Promise(function (res) {
+      var mc = new MessageChannel();
+      mc.port2.onmessage = function (e) { res(e.data === 'mc_ok'); };
+      mc.port1.postMessage('mc_ok');
+      setTimeout(function () { res('timeout'); }, 800);
+    });
+  });
+
+  testAsync('Async.window_postMessage', function () {
+    return new Promise(function (res) {
+      var onMsg = function (e) {
+        if (e && e.data === 'pm_ok') {
+          window.removeEventListener('message', onMsg);
+          res(true);
+        }
+      };
+      window.addEventListener('message', onMsg);
+      window.postMessage('pm_ok', '*');
+      setTimeout(function () { window.removeEventListener('message', onMsg); res('timeout'); }, 800);
+    });
+  });
+
+  testAsync('Async.requestIdleCallback', function () {
+    return new Promise(function (res) {
+      requestIdleCallback(function (dl) {
+        res(!!dl && typeof dl.timeRemaining === 'function');
+      });
+      setTimeout(function () { res('timeout'); }, 800);
+    });
+  });
+
+  testAsync('Async.ResizeObserver_live', function () {
+    return new Promise(function (res) {
+      var done = false;
+      var ro = new ResizeObserver(function (entries) {
+        if (!done && entries && entries.length > 0) {
+          done = true; ro.disconnect(); res(true);
+        }
+      });
+      ro.observe(sb);
+      setTimeout(function () { if (!done) { done = true; ro.disconnect(); res('timeout'); } }, 800);
+    });
+  });
+
+  testAsync('Async.IntersectionObserver_live', function () {
+    return new Promise(function (res) {
+      var done = false;
+      var io = new IntersectionObserver(function (entries) {
+        if (!done && entries && entries.length > 0) {
+          done = true; io.disconnect(); res(true);
+        }
+      });
+      io.observe(sb);
+      setTimeout(function () { if (!done) { done = true; io.disconnect(); res('timeout'); } }, 800);
     });
   });
 

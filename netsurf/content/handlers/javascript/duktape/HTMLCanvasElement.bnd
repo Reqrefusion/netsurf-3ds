@@ -45,3 +45,18 @@ method HTMLCanvasElement::getContext()
 	return 1;
 %}
 
+method HTMLCanvasElement::toDataURL()
+%{
+	if (duk_get_global_string(ctx, "__nsCanvasToDataURL") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_push_this(ctx);
+		if (duk_get_top(ctx) > 2) duk_dup(ctx, 0);
+		else duk_push_undefined(ctx);
+		duk_call(ctx, 2);
+		return 1;
+	}
+	duk_pop(ctx);
+	duk_push_string(ctx, "data:,");
+	return 1;
+%}
+
