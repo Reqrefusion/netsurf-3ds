@@ -57,6 +57,11 @@ struct VideoModule {
     AVPacket *pkt;
     AVFrame *frm;
     struct SwsContext *sws;
+    int src_w;
+    int src_h;
+    enum AVPixelFormat src_fmt;
+    int *x_map;
+    int *y_map;
     int vstream;
     int out_w;
     int out_h;
@@ -73,6 +78,8 @@ struct VideoModule {
     volatile bool seek_req;
     volatile bool seek_done;
     double seek_target;
+    volatile double clock_now;
+    volatile bool clock_valid;
     double out_pts;
     double last_present_pts;
     double last_late;
@@ -157,7 +164,7 @@ sw_clock_poll(VideoModule *vm)
         if (vm->a_played != vm->apos_played) {
             vm->apos_played = vm->a_played;
             vm->apos_played_tick = now;
-        } else if (vm->apos_played_tick != 0 &&
+        } else if (!vm->a_eof && vm->apos_played_tick != 0 &&
                 (double)(now - vm->apos_played_tick) /
                 (double)SYSCLOCK_ARM11 > 0.250) {
             dt = 0.0;
@@ -165,11 +172,13 @@ sw_clock_poll(VideoModule *vm)
         vm->apos += dt;
     }
 
-    audio = vm->a_base + (double)vm->a_played / (double)vm->a_rate;
-    if (vm->apos < audio)
-        vm->apos += (audio - vm->apos) / 8.0;
-    else if (vm->apos > audio + 0.100)
-        vm->apos -= (vm->apos - audio - 0.100) / 8.0;
+    if (!vm->a_eof) {
+        audio = vm->a_base + (double)vm->a_played / (double)vm->a_rate;
+        if (vm->apos < audio)
+            vm->apos += (audio - vm->apos) / 8.0;
+        else if (vm->apos > audio + 0.100)
+            vm->apos -= (vm->apos - audio - 0.100) / 8.0;
+    }
 }
 
 static double
@@ -248,14 +257,29 @@ sw_setup_sws(VideoModule *vm, int w, int h, enum AVPixelFormat fmt)
         }
     }
 
+    vm->src_w = w;
+    vm->src_h = h;
+    vm->src_fmt = fmt;
+    vm->x_map = malloc((size_t)ow * sizeof(int));
+    vm->y_map = malloc((size_t)oh * sizeof(int));
+    if (vm->x_map != NULL && vm->y_map != NULL) {
+        int i;
+        for (i = 0; i < ow; i++)
+            vm->x_map[i] = (i * w) / ow;
+        for (i = 0; i < oh; i++)
+            vm->y_map[i] = (i * h) / oh;
+    }
+
     vm->sws = sws_getContext(w, h, fmt, ow, oh, AV_PIX_FMT_RGBA,
-            SWS_FAST_BILINEAR, NULL, NULL, NULL);
+            SWS_POINT, NULL, NULL, NULL);
     if (vm->sws == NULL) {
         int i;
         for (i = 0; i < SW_FQ; i++) {
             free(vm->fbuf[i]);
             vm->fbuf[i] = NULL;
         }
+        free(vm->x_map); vm->x_map = NULL;
+        free(vm->y_map); vm->y_map = NULL;
         free(vm->out);
         vm->out = NULL;
         return false;
@@ -265,6 +289,101 @@ sw_setup_sws(VideoModule *vm, int w, int h, enum AVPixelFormat fmt)
     vm->out_stride = ow * 4;
     vm->dq_head = vm->dq_tail = vm->dq_count = 0;
     return true;
+}
+
+static inline uint32_t
+sw_pack_yuv_rgba(int y, int r_uv, int g_uv, int b_uv)
+{
+    int r = (y + r_uv) >> 8;
+    int g = (y + g_uv) >> 8;
+    int b = (y + b_uv) >> 8;
+    if ((unsigned)r > 255u) r = r < 0 ? 0 : 255;
+    if ((unsigned)g > 255u) g = g < 0 ? 0 : 255;
+    if ((unsigned)b > 255u) b = b < 0 ? 0 : 255;
+    return 0xFF000000u | ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r;
+}
+
+/* Fast fixed-point BT.601 YUV420P -> RGBA8888 converter/scaler for ARM11.
+ * Avoids FFmpeg's slow generic C sws_scale path on 3DS (no NEON). */
+static void
+sw_convert_frame(VideoModule *vm, const AVFrame *frm, uint8_t *dst_bytes)
+{
+    enum AVPixelFormat fmt = (enum AVPixelFormat)frm->format;
+
+    if ((fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P) &&
+            frm->width == vm->src_w && frm->height == vm->src_h &&
+            vm->x_map != NULL && vm->y_map != NULL) {
+        const uint8_t *y_plane = frm->data[0];
+        const uint8_t *u_plane = frm->data[1];
+        const uint8_t *v_plane = frm->data[2];
+        int ys = frm->linesize[0];
+        int us = frm->linesize[1];
+        int vs = frm->linesize[2];
+        uint32_t *dst = (uint32_t *)(void *)dst_bytes;
+        int ow = vm->out_w;
+        int oh = vm->out_h;
+
+        if (ow == vm->src_w && oh == vm->src_h) {
+            /* 1:1 fast path: 2x2 pixels share one chroma sample. */
+            int y, x;
+            for (y = 0; y + 1 < oh; y += 2) {
+                const uint8_t *y0 = y_plane + y * ys;
+                const uint8_t *y1 = y0 + ys;
+                const uint8_t *u_row = u_plane + (y >> 1) * us;
+                const uint8_t *v_row = v_plane + (y >> 1) * vs;
+                uint32_t *d0 = dst + y * ow;
+                uint32_t *d1 = d0 + ow;
+
+                for (x = 0; x + 1 < ow; x += 2) {
+                    int u = (int)u_row[x >> 1] - 128;
+                    int v = (int)v_row[x >> 1] - 128;
+                    int r_uv = 359 * v;
+                    int g_uv = -88 * u - 183 * v;
+                    int b_uv = 454 * u;
+                    int c00 = ((int)y0[x]) << 8;
+                    int c01 = ((int)y0[x + 1]) << 8;
+                    int c10 = ((int)y1[x]) << 8;
+                    int c11 = ((int)y1[x + 1]) << 8;
+
+                    d0[x]     = sw_pack_yuv_rgba(c00, r_uv, g_uv, b_uv);
+                    d0[x + 1] = sw_pack_yuv_rgba(c01, r_uv, g_uv, b_uv);
+                    d1[x]     = sw_pack_yuv_rgba(c10, r_uv, g_uv, b_uv);
+                    d1[x + 1] = sw_pack_yuv_rgba(c11, r_uv, g_uv, b_uv);
+                }
+            }
+            return;
+        } else {
+            /* Scaled fast path using precomputed x_map/y_map. */
+            const int *xm = vm->x_map;
+            const int *ym = vm->y_map;
+            int y, x;
+
+            for (y = 0; y < oh; y++) {
+                int sy = ym[y];
+                const uint8_t *yr = y_plane + sy * ys;
+                const uint8_t *ur = u_plane + (sy >> 1) * us;
+                const uint8_t *vr = v_plane + (sy >> 1) * vs;
+                uint32_t *d = dst + y * ow;
+
+                for (x = 0; x < ow; x++) {
+                    int sx = xm[x];
+                    int c = ((int)yr[sx]) << 8;
+                    int u = (int)ur[sx >> 1] - 128;
+                    int v = (int)vr[sx >> 1] - 128;
+                    d[x] = sw_pack_yuv_rgba(c, 359 * v,
+                            -88 * u - 183 * v, 454 * u);
+                }
+            }
+            return;
+        }
+    }
+
+    {
+        uint8_t *dst = dst_bytes;
+        int stride = vm->out_stride;
+        sws_scale(vm->sws, (const uint8_t * const *)frm->data,
+                frm->linesize, 0, frm->height, &dst, &stride);
+    }
 }
 
 static int sw_io_read(void *opaque, uint8_t *buf, int size);
@@ -607,11 +726,13 @@ sw_audio_open(VideoModule *vm, const char *path)
 }
 
 static bool
-sw_decode_next(VideoModule *vm, int slot, double *pts_out)
+sw_decode_next(VideoModule *vm, int slot, double *pts_out, bool skip_late)
 {
     int ret;
 
     for (;;) {
+        double pts = 0.0;
+
         if (!vm->pkt_pending && !vm->flush_sent && !vm->eof) {
             ret = av_read_frame(vm->fmt, vm->pkt);
             if (ret < 0) {
@@ -651,25 +772,8 @@ sw_decode_next(VideoModule *vm, int slot, double *pts_out)
         if (ret == AVERROR_EOF || ret < 0)
             return false;
 
-        if (vm->sws == NULL &&
-            !sw_setup_sws(vm, vm->frm->width, vm->frm->height,
-                    (enum AVPixelFormat)vm->frm->format)) {
-            sw_set_error(vm, "video: out of memory");
-            return false;
-        }
-
-        if (slot >= 0 && slot < SW_FQ) {
-            uint8_t *dst = vm->fbuf[slot];
-            int stride = vm->out_stride;
-
-            sws_scale(vm->sws, (const uint8_t * const *)vm->frm->data,
-                    vm->frm->linesize, 0, vm->frm->height,
-                    &dst, &stride);
-        }
-
         {
             int64_t ts = vm->frm->best_effort_timestamp;
-            double pts = 0.0;
             if (ts == AV_NOPTS_VALUE)
                 ts = vm->frm->pts;
             if (ts != AV_NOPTS_VALUE) {
@@ -677,9 +781,46 @@ sw_decode_next(VideoModule *vm, int slot, double *pts_out)
                     av_q2d(vm->fmt->streams[vm->vstream]->time_base);
             }
             vm->frame_pts = pts;
-            if (pts_out != NULL)
-                *pts_out = pts;
         }
+
+        if (skip_late && vm->clock_valid && vm->have_frame) {
+            double late = vm->clock_now - pts;
+
+            if (late > 0.75) {
+                vm->dec->skip_loop_filter = AVDISCARD_ALL;
+                vm->dec->skip_frame = AVDISCARD_NONKEY;
+            } else if (late > 0.30) {
+                vm->dec->skip_loop_filter = AVDISCARD_ALL;
+                vm->dec->skip_frame = AVDISCARD_NONREF;
+            } else if (late > 0.08) {
+                vm->dec->skip_loop_filter = AVDISCARD_NONREF;
+                vm->dec->skip_frame = AVDISCARD_DEFAULT;
+            } else if (late < 0.03) {
+                vm->dec->skip_loop_filter = AVDISCARD_DEFAULT;
+                vm->dec->skip_frame = AVDISCARD_DEFAULT;
+            }
+
+            /* Already behind the presentation clock: skip color conversion
+             * and immediately decode the next frame to stay in real time. */
+            if (late > 0.035) {
+                vm->dropped++;
+                av_frame_unref(vm->frm);
+                continue;
+            }
+        }
+
+        if (vm->sws == NULL &&
+            !sw_setup_sws(vm, vm->frm->width, vm->frm->height,
+                    (enum AVPixelFormat)vm->frm->format)) {
+            sw_set_error(vm, "video: out of memory");
+            return false;
+        }
+
+        if (slot >= 0 && slot < SW_FQ)
+            sw_convert_frame(vm, vm->frm, vm->fbuf[slot]);
+
+        if (pts_out != NULL)
+            *pts_out = pts;
         return true;
     }
 }
@@ -867,6 +1008,7 @@ video_module_open(const char *path)
     /* Frame threading is fragile and memory hungry on the 3DS. */
     vm->dec->thread_count = 1;
     vm->dec->thread_type = 0;
+    vm->dec->flags2 |= AV_CODEC_FLAG2_FAST;
     ret = avcodec_open2(vm->dec, codec, NULL);
     if (ret < 0) {
         sw_set_av_error(vm, "video: decoder unavailable", ret);
@@ -988,6 +1130,8 @@ video_module_close(VideoModule *vm)
         fclose(vm->file);
     if (vm->sws != NULL)
         sws_freeContext(vm->sws);
+    free(vm->x_map);
+    free(vm->y_map);
     for (i = 0; i < SW_FQ; i++)
         free(vm->fbuf[i]);
     free(vm->out);
@@ -1012,6 +1156,8 @@ sw_decoder_do_seek(VideoModule *vm, double seconds)
                 target, INT64_MAX, AVSEEK_FLAG_BACKWARD);
     }
     avcodec_flush_buffers(vm->dec);
+    vm->dec->skip_loop_filter = AVDISCARD_DEFAULT;
+    vm->dec->skip_frame = AVDISCARD_DEFAULT;
     vm->pkt_pending = false;
     vm->flush_sent = false;
     av_packet_unref(vm->pkt);
@@ -1022,12 +1168,14 @@ sw_decoder_do_seek(VideoModule *vm, double seconds)
     LightLock_Unlock(&vm->lock);
 
     for (i = 0; i < 300; i++) {
-        if (!sw_decode_next(vm, 0, &pts))
+        if (!sw_decode_next(vm, -1, &pts, false))
             break;
         got = 1;
         if (pts + 0.05 >= seconds)
             break;
     }
+    if (got && vm->fbuf[0] != NULL)
+        sw_convert_frame(vm, vm->frm, vm->fbuf[0]);
 
     LightLock_Lock(&vm->lock);
     if (got) {
@@ -1080,7 +1228,7 @@ sw_decoder_thread(void *arg)
 
         {
             double pts = 0.0;
-            bool ok = sw_decode_next(vm, slot, &pts);
+            bool ok = sw_decode_next(vm, slot, &pts, true);
 
             LightLock_Lock(&vm->lock);
             if (ok) {
@@ -1142,9 +1290,10 @@ sw_present_due(VideoModule *vm, double now)
         if (pick >= 0) {
             int dropped_here = 0;
             double pts = vm->slot_pts[pick];
+            uint8_t *tmp = vm->out;
 
-            memcpy(vm->out, vm->fbuf[pick],
-                    (size_t)vm->out_w * (size_t)vm->out_h * 4);
+            vm->out = vm->fbuf[pick];
+            vm->fbuf[pick] = tmp;
             vm->out_pts = pts;
             vm->last_late = now - pts;
             if (vm->last_present_pts > 0.0 && pts > vm->last_present_pts) {
@@ -1244,6 +1393,8 @@ video_module_update(VideoModule *vm)
 
     sw_clock_poll(vm);
     now = sw_now(vm);
+    vm->clock_now = now;
+    vm->clock_valid = true;
 
     /* The decoder thread owns the video context. If thread creation failed
      * (unusual), decode synchronously on this thread as a fallback. */
@@ -1254,7 +1405,7 @@ video_module_update(VideoModule *vm)
             int slot = vm->dq_head;
             double pts = 0.0;
 
-            if (!sw_decode_next(vm, slot, &pts)) {
+            if (!sw_decode_next(vm, slot, &pts, true)) {
                 vm->eof = true;
                 break;
             }
@@ -1436,6 +1587,8 @@ video_module_seek(VideoModule *vm, double seconds)
     vm->clock_base = seconds;
     vm->clock_t0 = osGetTime();
     vm->clock_running = vm->playing;
+    vm->clock_now = seconds;
+    vm->clock_valid = false;
     vm->a_t0 = osGetTime();
     vm->apos = seconds;
     vm->apos_tick = 0;
@@ -1454,9 +1607,10 @@ video_module_seek(VideoModule *vm, double seconds)
     LightLock_Lock(&vm->lock);
     if (vm->dq_count > 0) {
         int tail = vm->dq_tail;
+        uint8_t *tmp = vm->out;
 
-        memcpy(vm->out, vm->fbuf[tail],
-                (size_t)vm->out_w * (size_t)vm->out_h * 4);
+        vm->out = vm->fbuf[tail];
+        vm->fbuf[tail] = tmp;
         vm->out_pts = vm->slot_pts[tail];
         vm->frame_id++;
         vm->have_frame = true;

@@ -76,8 +76,13 @@
 static void
 vp_ensure_cache_dir(void)
 {
+    static bool dir_ready;
+
+    if (dir_ready)
+        return;
     mkdir("sdmc:/3ds", 0777);
     mkdir(VP_CACHE_DIR, 0777);
+    dir_ready = true;
 }
 
 static struct gui_window *v_gw;
@@ -468,6 +473,8 @@ vp_format_time(char *out, size_t len)
     }
     if (pos < 0.0)
         pos = 0.0;
+    if (dur > 0.0 && pos > dur)
+        pos = dur;
     pm = (int)(pos / 60.0);
     ps = (int)pos % 60;
     dm = (int)(dur / 60.0);
@@ -492,13 +499,18 @@ vp_update_time(void)
 static void
 vp_set_progress_frac(double frac)
 {
+    int old_px, new_px;
+
     if (v_progress == NULL)
         return;
     if (frac < 0.0)
         frac = 0.0;
     if (frac > 1.0)
         frac = 1.0;
-    if (fabs(frac - v_progress_frac) < 0.0005)
+    old_px = (int)((VP_BOT_W - 48) * v_progress_frac);
+    new_px = (int)((VP_BOT_W - 48) * frac);
+    if (new_px == old_px && frac > 0.0 && frac < 1.0 &&
+            fabs(frac - v_progress_frac) < 0.004)
         return;
     v_progress_frac = frac;
     fbtk_request_redraw(v_progress);
@@ -793,7 +805,6 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     box.x1 = VP_W;
     box.y1 = VP_TOP_H;
     nsfb_plot_set_clip(nsfb, &box);
-    nsfb_plot_rectangle_fill(nsfb, &box, VP_BG);
 
     src = video_module_frame(v_vm, &w, &h, &stride);
     if (src != NULL && w > 0 && h > 0) {
@@ -863,16 +874,33 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             uint8_t *fb = NULL;
             int fb_stride = 0;
 
-            if (ox == 0 && img_w == VP_W && oy >= 0 &&
+            /* Clear only letterbox/pillarbox margins instead of the full 400x240 frame. */
+            if (oy > 0) {
+                nsfb_bbox_t bar = { 0, 0, VP_W, oy };
+                nsfb_plot_rectangle_fill(nsfb, &bar, VP_BG);
+                bar = (nsfb_bbox_t) { 0, oy + img_h, VP_W, VP_TOP_H };
+                nsfb_plot_rectangle_fill(nsfb, &bar, VP_BG);
+            }
+            if (ox > 0) {
+                nsfb_bbox_t bar = { 0, oy, ox, oy + img_h };
+                nsfb_plot_rectangle_fill(nsfb, &bar, VP_BG);
+                bar = (nsfb_bbox_t) { ox + img_w, oy, VP_W, oy + img_h };
+                nsfb_plot_rectangle_fill(nsfb, &bar, VP_BG);
+            }
+
+            if (ox >= 0 && oy >= 0 && ox + img_w <= VP_W &&
                     oy + img_h <= VP_TOP_H &&
                     nsfb_get_buffer(nsfb, &fb, &fb_stride) &&
-                    fb != NULL && fb_stride >= img_w * 4) {
-                uint8_t *dst = fb + (size_t)oy * (size_t)fb_stride;
+                    fb != NULL && fb_stride >= (ox + img_w) * 4) {
+                uint8_t *dst = fb + (size_t)oy * (size_t)fb_stride +
+                        (size_t)ox * 4;
+                size_t row_bytes = (size_t)img_w * 4;
+                size_t src_stride_bytes = (size_t)img_stride * 4;
                 int y;
 
                 for (y = 0; y < img_h; y++) {
-                    memcpy(dst, pixels + (size_t)y * (size_t)img_w * 4,
-                            (size_t)img_w * 4);
+                    memcpy(dst, pixels + (size_t)y * src_stride_bytes,
+                            row_bytes);
                     dst += fb_stride;
                 }
             } else {
@@ -905,6 +933,8 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             fbtk_plot_rounded_gradient(nsfb, bx, cy - bh / 2, 12, bh, 4,
                     VP_ACCENT_TOP, VP_ACCENT_BOT);
         }
+    } else {
+        nsfb_plot_rectangle_fill(nsfb, &box, VP_BG);
     }
 
     nsfb_plot_set_clip(nsfb, NULL);
