@@ -32,4 +32,8 @@ export PKG_CONFIG="$MSYS2_PREFIX/bin/pkg-config.exe"
 export HOST_PKG_CONFIG="PKG_CONFIG_PATH=$MSYS2_WIN/lib/pkgconfig $MSYS2_PREFIX/bin/pkg-config.exe"
 export SDL3DS_PKGCONFIG="$DEVKITPRO/portlibs/3ds/lib/pkgconfig"
 
-exec make NOCIA=1 -j"$JOBS" "$@"
+if [[ "${WITH_CIA:-0}" == "1" ]]; then
+  exec make -j"$JOBS" "$@"
+else
+  exec make NOCIA=1 -j"$JOBS" "$@"
+fi

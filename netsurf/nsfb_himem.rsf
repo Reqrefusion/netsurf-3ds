@@ -159,6 +159,7 @@ AccessControlInfo:
    - cam:u
    - cecd:u
    - csnd:SND
+   - dsp::DSP
    - frd:u
    - http:C
    - ir:USER
@@ -166,6 +167,7 @@ AccessControlInfo:
    - ir:rst
    - ldr:ro
    - mic:u
+   - mvd:STD
    - news:u
    - nfc:u
    - nim:aoc

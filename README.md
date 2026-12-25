@@ -2,9 +2,22 @@
 
 Work in progress homebrew 3DS port of the lightweight [NetSurf web browser](https://www.netsurf-browser.org/).
 
-# Installing 
+# Installing
 
-If you want to try it out in its current state, you can find the latest version as a 3DSX file on the [releases page](https://github.com/coderman64/netsurf-3ds/releases). You will also need to download the resources.zip package, and extract the contents it to `/share/netsurf` on your 3DS's SD card. **NetSurf will not run properly without the resources**.
+### FBI QR Code (Direct CIA Install on 3DS)
+
+Open **FBI** on your 3DS → **Remote Install** → **Scan QR Code**:
+
+| Standard CIA (New 3DS 124MB / Old 3DS 64MB) | HiMem CIA (Old 3DS 80MB / New 3DS 124MB) |
+| :---: | :---: |
+| ![NetSurf 3DS Standard CIA QR](https://github.com/Reqrefusion/netsurf-3ds/releases/latest/download/nsfb-cia-qr.png) | ![NetSurf 3DS HiMem CIA QR](https://github.com/Reqrefusion/netsurf-3ds/releases/latest/download/nsfb-himem-cia-qr.png) |
+| [Download `nsfb.cia`](https://github.com/Reqrefusion/netsurf-3ds/releases/latest/download/nsfb.cia) | [Download `nsfb_himem.cia`](https://github.com/Reqrefusion/netsurf-3ds/releases/latest/download/nsfb_himem.cia) |
+
+### Homebrew Launcher (`3DSX`)
+
+Download the latest `nsfb.3dsx` (with embedded RomFS resources) from the [releases page](https://github.com/Reqrefusion/netsurf-3ds/releases) and place it in `/3ds/` on your SD card.
+
+> Every push to `main` automatically builds `nsfb.cia`, `nsfb_himem.cia`, `nsfb.3dsx`, and updated FBI QR codes via GitHub Actions (`.github/workflows/build-cia.yml`).
 
 ## Why not use the default web browser?
 

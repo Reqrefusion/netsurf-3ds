@@ -1,0 +1,195 @@
+name: Build 3DS CIA, 3DSX & FBI QR Codes
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-3ds:
+    name: Build NetSurf 3DS (CIA + HiMem CIA + 3DSX + QR)
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITARM: /opt/devkitpro/devkitARM
+      MAKEROM_VERSION: v0.19.0
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build tools & QR generator
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            flex \
+            bison \
+            gperf \
+            libpng-dev \
+            perl \
+            pkg-config \
+            python3 \
+            python3-pil \
+            qrencode \
+            unzip \
+            xxd \
+            zlib1g-dev
+
+      - name: Install devkitPro 3DS portlibs
+        run: |
+          dkp-pacman -Syu --noconfirm \
+            3ds-bzip2 \
+            3ds-curl \
+            3ds-freetype \
+            3ds-libiconv \
+            3ds-libjpeg-turbo \
+            3ds-libpng \
+            3ds-mbedtls \
+            3ds-sdl \
+            3ds-zlib
+
+      - name: Cross-compile 3DS expat & libwebp into portlibs
+        run: |
+          export PATH="$DEVKITARM/bin:$PATH"
+          export CFLAGS="-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -O2 -ffunction-sections -fdata-sections -D__3DS__ -I$DEVKITPRO/libctru/include"
+          export LDFLAGS="-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -L$DEVKITPRO/libctru/lib"
+
+          mkdir -p /tmp/3ds-deps
+          cd /tmp/3ds-deps
+
+          curl -fSL -o expat.tar.gz "https://github.com/libexpat/libexpat/releases/download/R_2_6_4/expat-2.6.4.tar.gz"
+          tar -xzf expat.tar.gz
+          (
+            cd expat-2.6.4
+            ./configure --host=arm-none-eabi --prefix="$DEVKITPRO/portlibs/3ds" \
+              --enable-static --disable-shared \
+              --without-xmlwf --without-examples --without-tests --without-docbook
+            make -j"$(nproc)"
+            make install
+          )
+
+          curl -fSL -o libwebp.tar.gz "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.5.0.tar.gz"
+          tar -xzf libwebp.tar.gz
+          (
+            cd libwebp-1.5.0
+            ./configure --host=arm-none-eabi --prefix="$DEVKITPRO/portlibs/3ds" \
+              --enable-static --disable-shared --disable-threading --disable-neon \
+              --disable-cwebp --disable-dwebp --disable-gif2webp --disable-img2webp \
+              --disable-vwebp --disable-webpinfo --disable-webpmux --disable-anim-diff
+            make -j"$(nproc)"
+            make install
+          )
+
+          rm -rf /tmp/3ds-deps
+
+      - name: Install makerom (${{ env.MAKEROM_VERSION }})
+        run: |
+          curl -fSL -o /tmp/makerom.zip \
+            "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-${MAKEROM_VERSION}/makerom-${MAKEROM_VERSION}-ubuntu_x86_64.zip"
+          unzip -o /tmp/makerom.zip -d /tmp/makerom
+          MAKEROM_BIN="$(find /tmp/makerom -type f -name makerom | head -n 1)"
+          install -m 0755 "$MAKEROM_BIN" /usr/local/bin/makerom
+          rm -rf /tmp/makerom /tmp/makerom.zip
+          makerom --version || true
+
+      - name: Build NetSurf 3DS (3DSX + Standard CIA + HiMem CIA)
+        run: |
+          export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:/usr/local/bin:$PATH"
+          export SDL3DS_PKGCONFIG="$DEVKITPRO/portlibs/3ds/lib/pkgconfig"
+          rm -f inst-framebuffer/build-stamp
+          make -j"$(nproc)"
+          ls -lh netsurf/nsfb.3dsx netsurf/nsfb.cia netsurf/nsfb_himem.cia
+
+      - name: Prepare release package & generate FBI QR codes
+        id: pkg
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_NAME="NetSurf 3DS ${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="latest"
+            RELEASE_NAME="NetSurf 3DS (Latest Main Build)"
+          fi
+
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+
+          mkdir -p dist
+          cp netsurf/nsfb.cia dist/nsfb.cia
+          cp netsurf/nsfb_himem.cia dist/nsfb_himem.cia
+          cp netsurf/nsfb.3dsx dist/nsfb.3dsx
+
+          python3 tools/generate_qr.py \
+            --url "${BASE_URL}/nsfb.cia" \
+            --output dist/nsfb-cia-qr.png \
+            --label "NetSurf 3DS (Standard CIA) - ${SHORT_SHA}"
+
+          python3 tools/generate_qr.py \
+            --url "${BASE_URL}/nsfb_himem.cia" \
+            --output dist/nsfb-himem-cia-qr.png \
+            --label "NetSurf 3DS (HiMem 80MB CIA) - ${SHORT_SHA}"
+
+          cat > dist/release-notes.md <<EOF
+          ## NetSurf 3DS Automated Build (\`${SHORT_SHA}\`)
+
+          ### Install directly on 3DS via FBI (Remote Install → Scan QR Code)
+
+          | Standard CIA (New 3DS 124MB / Old 3DS 64MB) | HiMem CIA (Old 3DS 80MB / New 3DS 124MB) |
+          | :---: | :---: |
+          | ![NetSurf 3DS Standard CIA QR](${BASE_URL}/nsfb-cia-qr.png) | ![NetSurf 3DS HiMem CIA QR](${BASE_URL}/nsfb-himem-cia-qr.png) |
+          | [Download \`nsfb.cia\`](${BASE_URL}/nsfb.cia) | [Download \`nsfb_himem.cia\`](${BASE_URL}/nsfb_himem.cia) |
+
+          ### Homebrew Launcher
+          - [Download \`nsfb.3dsx\`](${BASE_URL}/nsfb.3dsx)
+
+          > Built automatically from commit \`${GITHUB_SHA}\`.
+          EOF
+
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "name=${RELEASE_NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: netsurf-3ds-${{ steps.pkg.outputs.tag }}
+          path: |
+            dist/nsfb.cia
+            dist/nsfb_himem.cia
+            dist/nsfb.3dsx
+            dist/nsfb-cia-qr.png
+            dist/nsfb-himem-cia-qr.png
+
+      - name: Update rolling latest tag for main builds
+        if: ${{ steps.pkg.outputs.tag == 'latest' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest HEAD
+          git push -f origin refs/tags/latest
+
+      - name: Publish GitHub Release with CIAs and QR codes
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: ${{ steps.pkg.outputs.name }}
+          body_path: dist/release-notes.md
+          make_latest: true
+          files: |
+            dist/nsfb.cia
+            dist/nsfb_himem.cia
+            dist/nsfb.3dsx
+            dist/nsfb-cia-qr.png
+            dist/nsfb-himem-cia-qr.png
