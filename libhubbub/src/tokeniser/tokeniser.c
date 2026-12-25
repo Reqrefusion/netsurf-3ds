@@ -1126,6 +1126,26 @@ hubbub_error hubbub_tokeniser_handle_close_tag_open(hubbub_tokeniser *tokeniser)
 	return HUBBUB_OK;
 }
 
+/* Extend a name by a run of already-normalised ASCII bytes. Never
+ * cross a refill boundary. Leave uppercase, delimiters and multibyte
+ * characters to the existing tag and attribute state machines. */
+static inline size_t name_run(const hubbub_tokeniser *tokeniser,
+		const uint8_t *start, size_t len)
+{
+	const parserutils_inputstream *in = tokeniser->input;
+	size_t available = in->utf8->length - in->cursor -
+			tokeniser->context.pending;
+
+	while (len < available) {
+		uint8_t c = start[len];
+		if ((c < 'a' || c > 'z') && (c < '0' || c > '9') &&
+				c != '-' && c != '_' && c != ':')
+			break;
+		len++;
+	}
+	return len;
+}
+
 /* this state expects tokeniser->context.current_tag to already have its
    first character set */
 hubbub_error hubbub_tokeniser_handle_tag_name(hubbub_tokeniser *tokeniser)
@@ -1174,6 +1194,7 @@ hubbub_error hubbub_tokeniser_handle_tag_name(hubbub_tokeniser *tokeniser)
 		COLLECT(ctag->name, &lc, len);
 		tokeniser->context.pending += len;
 	} else {
+		len = name_run(tokeniser, cptr, len);
 		COLLECT(ctag->name, cptr, len);
 		tokeniser->context.pending += len;
 	}
@@ -1301,6 +1322,7 @@ hubbub_error hubbub_tokeniser_handle_attribute_name(hubbub_tokeniser *tokeniser)
 				&lc, len);
 		tokeniser->context.pending += len;
 	} else {
+		len = name_run(tokeniser, cptr, len);
 		COLLECT(ctag->attributes[ctag->n_attributes - 1].name,
 				cptr, len);
 		tokeniser->context.pending += len;

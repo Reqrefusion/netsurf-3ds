@@ -68,7 +68,10 @@ static inline void css_bloom_add_hash(css_bloom bloom[CSS_BLOOM_SIZE],
 	unsigned int bit = hash & 0x1f; /* Top 5 bits */
 	unsigned int index = (hash >> 5) & INDEX_BITS_N; /* Next N bits */
 
+	/* A second independent slice reduces false ancestor matches on
+	 * deep paths without enlarging every node and selector. */
 	bloom[index] |= (1u << bit);
+	bloom[(hash >> 21) & INDEX_BITS_N] |= 1u << ((hash >> 16) & 31);
 }
 
 
@@ -85,7 +88,9 @@ static inline bool css_bloom_has_hash(const css_bloom bloom[CSS_BLOOM_SIZE],
 	unsigned int bit = hash & 0x1f; /* Top 5 bits */
 	unsigned int index = (hash >> 5) & INDEX_BITS_N; /* Next N bits */
 
-	return (bloom[index] & (1u << bit));
+	return (bloom[index] & (1u << bit)) &&
+			(bloom[(hash >> 21) & INDEX_BITS_N] &
+			 (1u << ((hash >> 16) & 31)));
 }
 
 

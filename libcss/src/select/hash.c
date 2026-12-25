@@ -12,6 +12,7 @@
 
 #include "stylesheet.h"
 #include "select/hash.h"
+#include "select/select.h"
 #include "select/mq.h"
 #include "utils/utils.h"
 
@@ -574,6 +575,31 @@ css_error css__selector_hash_find_by_id(css_selector_hash *hash,
 	return CSS_OK;
 }
 
+/* Only the first positive detail is tested here. These dynamic
+ * pseudo classes are already recorded on the subject node and do
+ * not taint sharing. Other details still use the full matcher. */
+static inline bool subject_possible(const css_selector *sel,
+		const struct css_hash_selection_requirments *req)
+{
+	const css_selector_detail *d = &sel->data;
+	if (!d->next)
+		return true;
+	d++;
+	if (d->type != CSS_SELECTOR_PSEUDO_CLASS || d->negate)
+		return true;
+	if (d->qname.name == req->str->hover)
+		return req->flags & CSS_NODE_FLAGS_PSEUDO_CLASS_HOVER;
+	if (d->qname.name == req->str->active)
+		return req->flags & CSS_NODE_FLAGS_PSEUDO_CLASS_ACTIVE;
+	if (d->qname.name == req->str->focus)
+		return req->flags & CSS_NODE_FLAGS_PSEUDO_CLASS_FOCUS;
+	if (d->qname.name == req->str->link)
+		return req->flags & CSS_NODE_FLAGS_PSEUDO_CLASS_LINK;
+	if (d->qname.name == req->str->visited)
+		return req->flags & CSS_NODE_FLAGS_PSEUDO_CLASS_VISITED;
+	return true;
+}
+
 /**
  * Find the first universal selector
  *
@@ -600,6 +626,7 @@ css_error css__selector_hash_find_universal(css_selector_hash *hash,
 		/* Search through chain for first match */
 		while (head != NULL) {
 			if (RULE_HAS_BYTECODE(head) &&
+			    subject_possible(head->sel, req) &&
 			    css_bloom_in_bloom(
 					head->sel_chain_bloom,
 					req->node_bloom) &&
@@ -1113,6 +1140,7 @@ css_error _iterate_universal(
 		/* Search through chain for first match */
 		while (head != NULL) {
 			if (RULE_HAS_BYTECODE(head) &&
+			    subject_possible(head->sel, req) &&
 			    css_bloom_in_bloom(
 					head->sel_chain_bloom,
 					req->node_bloom) &&

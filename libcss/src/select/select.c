@@ -157,11 +157,23 @@ static css_bloom *css__get_empty_bloom(void)
 }
 
 
+/* The filter lives as long as its node. During selection the bloom
+ * pointer borrows the parent's filter, then switches to our storage. */
+struct node_with_bloom {
+	struct css_node_data data;
+	css_bloom storage[CSS_BLOOM_SIZE];
+};
+
+static css_bloom *node_filter(struct css_node_data *data)
+{
+	return ((struct node_with_bloom *)data)->storage;
+}
+
 static css_error css__create_node_data(struct css_node_data **node_data)
 {
 	struct css_node_data *nd;
 
-	nd = calloc(1, sizeof(struct css_node_data));
+	nd = calloc(1, sizeof(struct node_with_bloom));
 	if (nd == NULL) {
 		return CSS_NOMEM;
 	}
@@ -176,11 +188,6 @@ static void css__destroy_node_data(struct css_node_data *node_data)
 	int i;
 
 	assert(node_data != NULL);
-
-	if (node_data->bloom != NULL &&
-			node_data->bloom != css__get_empty_bloom()) {
-		free(node_data->bloom);
-	}
 
 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
 		if (node_data->partial.styles[i] != NULL) {
@@ -614,89 +621,34 @@ css_error css_select_default_style(css_select_ctx *ctx,
  * \param handler       Dispatch table of handler functions
  * \param pw            Client-specific private data for handler functions
  * \param parent_bloom  Updated to parent bloom to use.
- *                      Note: if there's no parent, the caller must free
- *                      the returned parent bloom, since it has no node to
- *                      own it.
+ *                      This is borrowed and must not be freed.
  * \return CSS_OK on success, appropriate error otherwise.
  */
 static css_error css__get_parent_bloom(void *parent,
 		css_select_handler *handler, void *pw,
 		css_bloom **parent_bloom)
 {
-	struct css_node_data *node_data = NULL;
-	css_bloom *bloom = NULL;
+	struct css_node_data *data = NULL;
 	css_error error;
 
-	/* Get parent node's bloom filter */
-	if (parent != NULL) {
-		/* Get parent bloom filter */
-		struct css_node_data *node_data;
-
-		/* Hideous casting to avoid warnings on all platforms
-		 * we build for. */
-		error = handler->get_libcss_node_data(pw, parent,
-				(void **) (void *) &node_data);
-		if (error != CSS_OK) {
-			return error;
-		}
-		if (node_data != NULL) {
-			bloom = node_data->bloom;
-		}
+	if (parent == NULL) {
+		*parent_bloom = css__get_empty_bloom();
+		return CSS_OK;
 	}
 
-	if (bloom == NULL) {
-		uint32_t i;
-		/* Need to create parent bloom */
+	error = handler->get_libcss_node_data(pw, parent, (void **)(void *)&data);
+	if (error != CSS_OK)
+		return error;
 
-		if (parent != NULL) {
-			/* TODO:
-			 * Build & set the parent node's bloom properly.
-			 * This will speed up the case where DOM change
-			 * has caused bloom to get deleted.  For now we
-			 * fall back to a fully saturated bloom filter,
-			 * which is slower but perfectly valid.
-			 */
-			bloom = malloc(sizeof(css_bloom) * CSS_BLOOM_SIZE);
-			if (bloom == NULL) {
-				return CSS_NOMEM;
-			}
-
-			for (i = 0; i < CSS_BLOOM_SIZE; i++) {
-				bloom[i] = ~0;
-			}
-
-			if (node_data == NULL) {
-				error = css__create_node_data(&node_data);
-				if (error != CSS_OK) {
-					free(bloom);
-					return error;
-				}
-				node_data->bloom = bloom;
-
-				/* Set parent node bloom filter */
-				error = handler->set_libcss_node_data(pw,
-						parent, node_data);
-				if (error != CSS_OK) {
-					css__destroy_node_data(node_data);
-					return error;
-				}
-			}
-		} else {
-			/* No ancestors; empty bloom filter */
-			/* The parent bloom is owned by the parent node's
-			 * node data.  However, for the root node, there is
-			 * no parent node to own the bloom filter.
-			 * As such, we just use a pointer to static storage
-			 * so calling code doesn't need to worry about
-			 * whether the returned parent bloom is owned
-			 * by something or not.
-			 * Note, parent bloom is only read from, and not
-			 * written to. */
-			bloom = css__get_empty_bloom();
-		}
+	if (data == NULL || data->bloom == NULL) {
+		/* A missing ancestor after DOM changes cannot rule anything out.
+		 * Use a saturated filter without publishing a fake partial style. */
+		static css_bloom unknown[CSS_BLOOM_SIZE];
+		memset(unknown, 0xff, sizeof(unknown));
+		*parent_bloom = unknown;
+	} else {
+		*parent_bloom = data->bloom;
 	}
-
-	*parent_bloom = bloom;
 	return CSS_OK;
 }
 
@@ -709,11 +661,7 @@ static css_error css__create_node_bloom(
 
 	*node_bloom = NULL;
 
-	/* Create the node's bloom */
-	bloom = calloc(CSS_BLOOM_SIZE, sizeof(css_bloom));
-	if (bloom == NULL) {
-		return CSS_NOMEM;
-	}
+	bloom = node_filter(state->node_data);
 
 	/* Add node name to bloom */
 	if (lwc_string_caseless_hash_value(state->element.name,
@@ -753,8 +701,6 @@ static css_error css__create_node_bloom(
 	return CSS_OK;
 
 cleanup:
-	free(bloom);
-
 	return error;
 }
 
@@ -1346,6 +1292,7 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
 	void *parent = NULL;
 	struct css_node_data *share;
 	bool save_origins = false;
+	bool seeded;
 
 	if (ctx == NULL || node == NULL || result == NULL || handler == NULL ||
 	    handler->handler_version != CSS_SELECT_HANDLER_VERSION_1)
@@ -1415,6 +1362,22 @@ retry_selection:
 			&state.results->styles[CSS_PSEUDO_ELEMENT_NONE], ctx->calc);
 	if (error != CSS_OK) {
 		goto cleanup;
+	}
+
+	/* Non-inherited initial values are identical for ordinary child
+	 * elements. The context default has no images, calc expressions,
+	 * token strings or lists. Copy only its scalar property block,
+	 * keeping the new style's ownership and arena metadata intact.
+	 * Roots and origin snapshots need the full initialisation path. */
+	seeded = parent != NULL && !save_origins;
+	if (seeded) {
+		if (ctx->default_style == NULL) {
+			error = css__select_ctx_create_default_style(ctx, handler, pw);
+			if (error != CSS_OK)
+				goto cleanup;
+		}
+		state.results->styles[CSS_PSEUDO_ELEMENT_NONE]->i =
+				ctx->default_style->i;
 	}
 
 	/* Apply any hints */
@@ -1517,6 +1480,10 @@ retry_selection:
 	state.computed = state.results->styles[CSS_PSEUDO_ELEMENT_NONE];
 	for (i = 0; i < CSS_N_PROPERTIES; i++) {
 		prop_state *prop = &state.props[i][CSS_PSEUDO_ELEMENT_NONE];
+
+		if (seeded && !prop->set &&
+				prop->explicit_default == FLAG_VALUE__NONE)
+			continue;
 
 		if (prop->explicit_default == FLAG_VALUE_REVERT) {
 			if (!save_origins)
@@ -2034,25 +2001,6 @@ static css_error select_font_faces_from_sheet(
 
 #undef IMPORT_STACK_SIZE
 
-static inline bool _selectors_pending(const css_selector **node,
-		const css_selector **id, const css_selector ***classes,
-		uint32_t n_classes, const css_selector **univ)
-{
-	bool pending = false;
-	uint32_t i;
-
-	pending |= *node != NULL;
-	pending |= *id != NULL;
-	pending |= *univ != NULL;
-
-	if (classes != NULL && n_classes > 0) {
-		for (i = 0; i < n_classes; i++)
-			pending |= *(classes[i]) != NULL;
-	}
-
-	return pending;
-}
-
 static inline bool _selector_less_specific(const css_selector *ref,
 		const css_selector *cand)
 {
@@ -2141,6 +2089,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 	req.unit_ctx = state->unit_ctx;
 	req.node_bloom = state->node_data->bloom;
 	req.str = &ctx->str;
+	req.flags = state->node_data->flags;
 
 	/* Find hash chain that applies to current node */
 	req.qname = state->element;
@@ -2185,8 +2134,7 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 		goto cleanup;
 
 	/* Process matching selectors, if any */
-	while (_selectors_pending(node_selectors, id_selectors,
-			class_selectors, n_classes, univ_selectors)) {
+	for (;;) {
 		const css_selector *selector;
 
 		/* Selectors must be matched in ascending order of specificity
@@ -2198,9 +2146,9 @@ css_error match_selectors_in_sheet(css_select_ctx *ctx,
 				class_selectors, n_classes, univ_selectors,
 				&src);
 
-		/* We know there are selectors pending, so should have a
-		 * selector here */
-		assert(selector != NULL);
+		/* A null winner means every chain is exhausted. */
+		if (selector == NULL)
+			break;
 
 		/* Match and handle the selector chain */
 		error = match_selector_chain(ctx, selector, state);

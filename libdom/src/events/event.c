@@ -9,6 +9,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __3DS__
+#include <sys/time.h>
+extern unsigned long long svcGetSystemTick(void);
+
+/* DOM timestamps have one-second precision. The 3DS DOM runs on the
+ * browser thread. Sample wall time again at each second boundary. */
+static unsigned int event_seconds(void)
+{
+	static unsigned long long sampled, valid_ticks;
+	static unsigned int seconds;
+	unsigned long long now = svcGetSystemTick();
+	struct timeval tv;
+
+	if (now - sampled < valid_ticks)
+		return seconds;
+
+	if (gettimeofday(&tv, NULL) != 0)
+		return time(NULL);
+	sampled = now;
+	valid_ticks = (1000000ULL - tv.tv_usec) * 268123480ULL / 1000000ULL;
+	seconds = tv.tv_sec;
+	return seconds;
+}
+#endif
 
 #include "events/event.h"
 
@@ -254,7 +278,11 @@ dom_exception _dom_event_init(dom_event *evt, dom_string *type,
 	evt->cancelable = cancelable;
 	evt->is_initialised = true;
 
+#ifdef __3DS__
+	evt->timestamp = event_seconds();
+#else
 	evt->timestamp = time(NULL);
+#endif
 
 	return DOM_NO_ERR;
 }

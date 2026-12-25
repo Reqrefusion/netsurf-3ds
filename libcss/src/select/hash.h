@@ -31,6 +31,7 @@ void css__selector_hash_keys(const css_selector_hash *hash,
 		struct css_key_mask *keys);
 
 struct css_hash_selection_requirments {
+	uint32_t flags; /* Pseudo classes of the subject node */
 	css_qname qname;		/* Element name, or universal "*" */
 	lwc_string *class;		/* Name of class, or NULL */
 	lwc_string *id;			/* Name of id, or NULL */

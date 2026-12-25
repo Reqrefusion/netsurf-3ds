@@ -164,7 +164,8 @@ $(TMP_PREFIX)/build-stamp: Makefile netsurf/Makefile.config libcss/include/libcs
 		netsurf/content/handlers/image/svg.c netsurf/content/handlers/css/cssvar.c \
 		libcss/src/parse/properties/properties.gen libcss/src/select/properties/height.c \
 		libcss/include/libcss/computed.h libcss/include/libcss/properties.h libdom/src/core/node.c \
-		libdom/src/core/element.c libdom/bindings/hubbub/parser.c libcss/src/select/select.c \
+		libdom/src/core/element.c libdom/src/events/event.c libdom/bindings/hubbub/parser.c libcss/src/select/select.c \
+		libcss/src/select/hash.c libcss/src/select/hash.h libcss/src/select/bloom.h \
 		libcss/src/parse/properties/modern.c libcss/src/select/properties/modern.c \
 		libsvgtiny/include/svgtiny.h libsvgtiny/src/svgtiny.c libsvgtiny/src/svgtiny_parse.c
 	mkdir -p $(TMP_PREFIX)/include
