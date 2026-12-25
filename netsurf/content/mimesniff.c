@@ -280,6 +280,15 @@ static nserror mimesniff__match_unknown_exact(const uint8_t *data, size_t len,
 		}
 	}
 
+	/* AVIF ISOBMFF signature: [4B size]"ftyp"("avif"|"avis"|"mif1") */
+	if (len >= 12 && memcmp(data + 4, "ftyp", 4) == 0 &&
+			(memcmp(data + 8, "avif", 4) == 0 ||
+			 memcmp(data + 8, "avis", 4) == 0 ||
+			 memcmp(data + 8, "mif1", 4) == 0)) {
+		*effective_type = lwc_string_ref(corestring_lwc_image_avif);
+		return NSERROR_OK;
+	}
+
 	return NSERROR_NOT_FOUND;
 }
 
@@ -415,6 +424,16 @@ static nserror mimesniff__compute_image(lwc_string *official_type,
 					"WEBPVP", SLEN("WEBPVP")) == 0 ) {
 		lwc_string_unref(official_type);
 		*effective_type = lwc_string_ref(corestring_lwc_image_webp);
+		return NSERROR_OK;
+	}
+
+	/* AVIF ISOBMFF signature */
+	if (len >= 12 && memcmp(data + 4, "ftyp", 4) == 0 &&
+			(memcmp(data + 8, "avif", 4) == 0 ||
+			 memcmp(data + 8, "avis", 4) == 0 ||
+			 memcmp(data + 8, "mif1", 4) == 0)) {
+		lwc_string_unref(official_type);
+		*effective_type = lwc_string_ref(corestring_lwc_image_avif);
 		return NSERROR_OK;
 	}
 

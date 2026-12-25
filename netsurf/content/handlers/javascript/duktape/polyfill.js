@@ -811,26 +811,31 @@
         if (evProto) {
             var add = evProto.addEventListener;
             var rem = evProto.removeEventListener;
+            var captureOf = function (o) {
+                return (typeof o === 'object' && o !== null) ? !!o.capture : !!o;
+            };
             evProto.addEventListener = function (type, listener, opts) {
+                var cap = captureOf(opts);
                 if (touchMap[type]) {
                     var wrapped = wrapTouch(listener, type);
                     touchWrappers.push({ target: this, type: type, listener: listener, wrapped: wrapped });
-                    return add.call(this, touchMap[type], wrapped, opts);
+                    return add.call(this, touchMap[type], wrapped, cap);
                 }
-                return add.call(this, type, listener, opts);
+                return add.call(this, type, listener, cap);
             };
             evProto.removeEventListener = function (type, listener, opts) {
+                var cap = captureOf(opts);
                 if (touchMap[type]) {
                     for (var i = 0; i < touchWrappers.length; i++) {
                         var w = touchWrappers[i];
                         if (w.target === this && w.type === type && w.listener === listener) {
                             touchWrappers.splice(i, 1);
-                            return rem.call(this, touchMap[type], w.wrapped, opts);
+                            return rem.call(this, touchMap[type], w.wrapped, cap);
                         }
                     }
                     return;
                 }
-                return rem.call(this, type, listener, opts);
+                return rem.call(this, type, listener, cap);
             };
         }
     } catch (e) {}
@@ -1523,6 +1528,7 @@
 
         var shimAdd = function (type, listener, opts) {
             var capture = captureOf(opts);
+            var once = (typeof opts === 'object' && opts !== null) ? !!opts.once : false;
             for (var i = 0; i < wrappers.length; i++) {
                 var w = wrappers[i];
                 if (w.target === this && w.type === type &&
@@ -1533,8 +1539,12 @@
             if (typeof fn !== 'function' && listener && listener.handleEvent)
                 fn = function (ev) { return listener.handleEvent(ev); };
             if (typeof fn !== 'function')
-                return add.call(this, type, listener, opts);
+                return add.call(this, type, listener, capture);
+            var self = this;
             var wrapped = function (ev) {
+                if (once) {
+                    try { self.removeEventListener(type, listener, capture); } catch (e) {}
+                }
                 g.event = ev;
                 return fn.call(this, ev);
             };
@@ -1542,7 +1552,7 @@
                 target: this, type: type, listener: listener,
                 capture: capture, wrapped: wrapped, remove: rem
             });
-            return add.call(this, type, wrapped, opts);
+            return add.call(this, type, wrapped, capture);
         };
         shimAdd.__nsEventShim = true;
 
@@ -1554,10 +1564,10 @@
                 if (w.target === this && w.type === type &&
                     w.listener === listener && w.capture === capture) {
                     wrappers.splice(i, 1);
-                    return w.remove.call(this, type, w.wrapped, opts);
+                    return w.remove.call(this, type, w.wrapped, capture);
                 }
             }
-            return rem.call(this, type, listener, opts);
+            return rem.call(this, type, listener, capture);
         };
     }
 

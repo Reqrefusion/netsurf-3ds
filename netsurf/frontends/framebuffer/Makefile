@@ -219,6 +219,9 @@ S_FRONTEND += video/src/video_module_dispatch.c video/src/video_module_sw.c \
 	video/src/mp4_aac.c video/src/video_player.c video/src/ffmpeg_compat.c
 S_FRONTEND += $(addprefix video/src/helixaac/,$(notdir $(wildcard $(FRONTEND_SOURCE_DIR)/video/src/helixaac/*.c)))
 
+# Generic image/avif support powered by FFmpeg + libdav1d.
+CFLAGS += -DWITH_AVIF
+
 INCLUDE_DIRS += $(FRONTEND_SOURCE_DIR)/video/include \
 	$(FRONTEND_SOURCE_DIR)/video/src \
 	$(FRONTEND_SOURCE_DIR)/video/src/helixaac \

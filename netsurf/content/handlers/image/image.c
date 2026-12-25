@@ -38,6 +38,9 @@
 #include "image/rsvg.h"
 #include "image/svg.h"
 #include "image/webp.h"
+#ifdef WITH_AVIF
+#include "image/avif.h"
+#endif
 #include "image/image.h"
 
 /**
@@ -105,6 +108,12 @@ nserror image_init(void)
 
 #ifdef WITH_WEBP
 	error = nswebp_init();
+	if (error != NSERROR_OK)
+		return error;
+#endif
+
+#ifdef WITH_AVIF
+	error = nsavif_init();
 	if (error != NSERROR_OK)
 		return error;
 #endif

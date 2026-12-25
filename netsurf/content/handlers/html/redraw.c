@@ -898,7 +898,11 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
 		bgcol = masked ? 0 : box_background_colour(background);
 
 		if (nscss_color_is_transparent(bgcol) == false) {
-			*background_colour = nscss_color_to_ns(bgcol);
+			colour solid = nscss_color_to_ns(bgcol);
+			unsigned alpha = (bgcol >> 24) & 0xff;
+			*background_colour = (alpha < 255) ?
+					mix_colour(solid, *background_colour, (int)alpha) :
+					solid;
 			pstyle_fill_bg.fill_colour = *background_colour;
 			if (plot_colour) {
 				res = ctx->plot->rectangle(ctx, &pstyle_fill_bg, &r);
@@ -2232,10 +2236,20 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
 						inner.x1 + border_right, inner.y1 + border_bottom };
 				rounded = true;
 				colour under = current_background_color;
-				colour border = nscss_color_to_ns(box->border[TOP].c);
+				css_color bcol = box->border[TOP].c;
+				colour border_solid = nscss_color_to_ns(bcol);
+				unsigned balpha = (bcol >> 24) & 0xff;
+				colour border = (balpha < 255) ?
+						mix_colour(border_solid, under, (int)balpha) :
+						border_solid;
 				if (border_top && !rounded_fill(ctx, outer, &p, radii, 0, border, under))
 					return false;
-				current_background_color = nscss_color_to_ns(box_background_colour(box));
+				css_color bgc = box_background_colour(box);
+				colour bg_solid = nscss_color_to_ns(bgc);
+				unsigned bg_alpha = (bgc >> 24) & 0xff;
+				current_background_color = (bg_alpha < 255) ?
+						mix_colour(bg_solid, under, (int)bg_alpha) :
+						bg_solid;
 				if (!rounded_fill(ctx, inner, &p, radii, border_top,
 						current_background_color, border_top ? border : under))
 					return false;
