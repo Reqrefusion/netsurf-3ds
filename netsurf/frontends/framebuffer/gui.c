@@ -280,9 +280,11 @@ static void fb_browser_force_redraw(struct gui_window *gw);
 #ifdef __3DS__
 static void fb_video_page_check(struct gui_window *gw);
 static void fb_video_page_clear(struct gui_window *gw);
+static bool fb_video_banner_visible(const struct gui_window *gw);
 static void fb_video_banner_draw(struct gui_window *gw,
 		fbtk_widget_t *widget);
 static bool fb_video_banner_at(struct gui_window *gw, int x, int y);
+static void fb_3ds_update_scroll_arrows(struct gui_window *gw);
 static void fb_start_top_draw(struct gui_window *gw, fbtk_widget_t *widget);
 static void fb_page_top_update(struct gui_window *gw);
 static void fb_start_globe_tick(void *pw);
@@ -410,6 +412,7 @@ fb_3ds_update_toolbar(struct gui_window *gw)
 		fbtk_set_mapping(gw->toolbar, visible);
 		fb_browser_force_redraw(gw);
 	}
+	fb_3ds_update_scroll_arrows(gw);
 	fb_start_globe_update(gw);
 }
 
@@ -450,6 +453,41 @@ struct browser_widget_s {
 			    */
 	int panx, pany; /**< Panning required. */
 };
+
+#ifdef __3DS__
+static void
+fb_3ds_update_scroll_arrows(struct gui_window *gw)
+{
+	struct browser_widget_s *bwidget;
+	bool show;
+	int bottom;
+	int y;
+
+	if (gw == NULL || gw->browser == NULL)
+		return;
+	bwidget = fbtk_get_userpw(gw->browser);
+	show = bwidget != NULL && bwidget->origin_y == 0 &&
+			!gw->start_page_shown && !gw->network_error &&
+			!fb_3ds_overlay_visible(gw) && !fbtk_osk_visible() &&
+			!fb_video_active();
+	if (gw->scroll_up != NULL && gw->scroll_up->mapped != show)
+		fbtk_set_mapping(gw->scroll_up, show);
+	if (gw->scroll_down != NULL && gw->scroll_down->mapped != show)
+		fbtk_set_mapping(gw->scroll_down, show);
+	if (!show || gw->scroll_down == NULL)
+		return;
+	bottom = fb_3ds_visible_page_bottom(gw);
+	if (fb_video_banner_visible(gw))
+		bottom -= 29;
+	y = max(FB_3DS_SCREEN_HEIGHT + 20, bottom - 15);
+	if (fbtk_get_absy(gw->scroll_down) != y) {
+		fbtk_set_pos_and_size(gw->scroll_down,
+				FB_3DS_TOUCH_X + FB_3DS_TOUCH_WIDTH - 24,
+				y, 22, 11);
+		fb_browser_force_redraw(gw);
+	}
+}
+#endif
 
 static struct gui_drag {
 	enum state {
@@ -1342,11 +1380,19 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	fb_minimap_show(gw);
 	if (gw->image_preview != NULL && gw->image_preview->mapped)
 		fbtk_request_redraw(gw->image_preview);
+	/* Keep bottom chrome crisp after browser/banner redraws. */
+	if (gw->toolbar != NULL && gw->toolbar->mapped)
+		fbtk_request_redraw(gw->toolbar);
+	if (gw->find_bar != NULL && gw->find_bar->mapped)
+		fbtk_request_redraw(gw->find_bar);
 	/* The page blit can cover the fixed scroll arrows. */
-	if (gw->scroll_up != NULL)
-		fbtk_request_redraw(gw->scroll_up);
-	if (gw->scroll_down != NULL)
-		fbtk_request_redraw(gw->scroll_down);
+	if (!gw->start_page_shown && !fb_3ds_overlay_visible(gw) &&
+	    !fbtk_osk_visible()) {
+		if (gw->scroll_up != NULL && gw->scroll_up->mapped)
+			fbtk_request_redraw(gw->scroll_up);
+		if (gw->scroll_down != NULL && gw->scroll_down->mapped)
+			fbtk_request_redraw(gw->scroll_down);
+	}
 #endif
 	return 0;
 }
@@ -3456,29 +3502,33 @@ fb_video_banner_visible(const struct gui_window *gw)
 {
 	if (gw == NULL || gw->page_video_url == NULL || gw->browser == NULL)
 		return false;
-	return !fb_3ds_overlay_visible(gw);
+	if (gw->start_page_shown || gw->network_error || fb_video_active() ||
+	    fbtk_osk_visible() || fb_3ds_overlay_visible(gw))
+		return false;
+	return fb_3ds_visible_page_bottom(gw) > FB_3DS_SCREEN_HEIGHT + 29;
 }
 
 static int
 fb_video_banner_x(const struct gui_window *gw)
 {
-	return gw->text_wrap ? 0 : FB_3DS_TOUCH_X;
+	(void)gw;
+	return FB_3DS_TOUCH_X;
 }
 
 static bool
 fb_video_banner_at(struct gui_window *gw, int x, int y)
 {
-	int height;
 	int left;
+	int abs_y;
 	int bottom;
 
 	if (!fb_video_banner_visible(gw))
 		return false;
-	height = fbtk_get_height(gw->browser);
-	bottom = height - FB_3DS_TOOLBAR_HEIGHT;
+	bottom = fb_3ds_visible_page_bottom(gw);
+	abs_y = fbtk_get_absy(gw->browser) + y;
 	left = fb_video_banner_x(gw);
 	return x >= left && x < left + FB_3DS_TOUCH_WIDTH &&
-	       y >= bottom - 29 && y < bottom;
+	       abs_y >= bottom - 29 && abs_y < bottom;
 }
 
 static void
@@ -3500,8 +3550,7 @@ fb_video_banner_draw(struct gui_window *gw, fbtk_widget_t *widget)
 		return;
 
 	x = fbtk_get_absx(widget) + fb_video_banner_x(gw);
-	y = fbtk_get_absy(widget) + fbtk_get_height(widget) -
-			FB_3DS_TOOLBAR_HEIGHT - height - 1;
+	y = fb_3ds_visible_page_bottom(gw) - height - 1;
 	bar = (nsfb_bbox_t) { x, y, x + width, y + height };
 	inner = (nsfb_bbox_t) { x + 1, y + 1, x + width - 1, y + height - 1 };
 	accent = (nsfb_bbox_t) { x + 1, y + 1, x + 5, y + height - 1 };
@@ -3528,7 +3577,7 @@ fb_video_banner_draw(struct gui_window *gw, fbtk_widget_t *widget)
 	triangle[3] = y + 21;
 	triangle[4] = x + 27;
 	triangle[5] = y + 14;
-	nsfb_plot_polygon(surface, triangle, 3, FB_3DS_STATUS_BG);
+	nsfb_plot_polygon(surface, triangle, 3, FB_3DS_ACCENT);
 
 	clip = (struct rect) { x + 40, y, x + width - 8, y + height };
 	fb_controls_text(&clip, x + 40, y + 19, 15, FB_3DS_MENU_TEXT, label);
@@ -3545,6 +3594,7 @@ fb_video_page_clear(struct gui_window *gw)
 	free(gw->page_video_url);
 	gw->page_video_url = NULL;
 	gw->page_video_count = 0;
+	fb_3ds_update_scroll_arrows(gw);
 	if (gw->browser != NULL)
 		fbtk_request_redraw(gw->browser);
 }
@@ -3580,6 +3630,7 @@ fb_video_page_check(struct gui_window *gw)
 
 	gw->page_video_url = url;
 	gw->page_video_count = count;
+	fb_3ds_update_scroll_arrows(gw);
 	if (gw->browser != NULL)
 		fbtk_request_redraw(gw->browser);
 	fb_video_log("page video: %d found, first=%s", count, url);
@@ -7416,6 +7467,12 @@ fb_3ds_chrome_icon_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	icon.x1 = icon.x0 + bitmap->width;
 	nsfb_plot_bitmap(surface, &icon, (nsfb_colour_t *)bitmap->pixdata,
 			bitmap->width, bitmap->height, bitmap->width, !bitmap->opaque);
+	if (!address && fb_active_window != NULL &&
+	    widget->parent == fb_active_window->toolbar &&
+	    fb_active_window->menu_visible &&
+	    box.x0 <= FB_3DS_TOUCH_X + 297 && box.x1 > FB_3DS_TOUCH_X + 297) {
+		fb_popup_pointer(surface, FB_3DS_TOUCH_X + 297);
+	}
 	nsfb_plot_set_clip(surface, NULL);
 	nsfb_update(surface, &box);
 	return 0;
@@ -11272,7 +11329,6 @@ fb_3ds_refresh_layout(struct gui_window *gw, bool reset_zoom)
 	bool bottom_first;
 	int layout_width = fb_3ds_layout_width(gw, content, &bottom_first);
 	int origin = bottom_first ? FB_3DS_SCREEN_HEIGHT - FB_3DS_STATUS_HEIGHT : 0;
-	bool show_arrows = !bottom_first;
 	int width = FB_3DS_TOP_WIDTH;
 	float base = min(1.0f, (float)FB_3DS_TOUCH_WIDTH / layout_width);
 	float previous = gw->page_default_scale;
@@ -11287,10 +11343,7 @@ fb_3ds_refresh_layout(struct gui_window *gw, bool reset_zoom)
 		fbtk_request_redraw(gw->window);
 	}
 	/* Touch-sized pages can put controls against the right edge. */
-	if (gw->scroll_up != NULL && gw->scroll_up->mapped != show_arrows)
-		fbtk_set_mapping(gw->scroll_up, show_arrows);
-	if (gw->scroll_down != NULL && gw->scroll_down->mapped != show_arrows)
-		fbtk_set_mapping(gw->scroll_down, show_arrows);
+	fb_3ds_update_scroll_arrows(gw);
 	if (fbtk_get_width(gw->browser) != width) {
 		resize_browser_widget(gw, 0, FB_3DS_STATUS_HEIGHT,
 				width, FB_3DS_PAGE_HEIGHT);
