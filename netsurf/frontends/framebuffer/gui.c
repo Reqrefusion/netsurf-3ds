@@ -1550,16 +1550,25 @@ static nserror set_defaults(struct nsoption_s *defaults)
 	/* Use the standard 16 CSS px default for 320 px mobile pages. */
 	nsoption_set_int(font_size, 120);
 
-	/* Keep disk cache entries within the same budget as on Wii. */
-	nsoption_set_uint(disc_cache_size, 16 * 1024 * 1024);
-
-	/* Use the Wii port's cache and fetch budgets on the older hardware. */
+	/* Tune cache, connection pool, and incremental reflow budgets for 3DS. */
 	if (R_FAILED(APT_CheckNew3DS(&is_new_3ds)) || !is_new_3ds) {
+		nsoption_set_uint(disc_cache_size, 16 * 1024 * 1024);
 		nsoption_set_uint(memory_cache_size, 6 * 1024 * 1024);
 		nsoption_set_int(fb_font_cachesize, 512);
 		nsoption_set_uint(max_fetchers, 4);
 		nsoption_set_uint(max_fetchers_per_host, 2);
 		nsoption_set_int(max_cached_fetch_handles, 1);
+		nsoption_set_uint(min_reflow_period, 75);
+	} else {
+		/* New 3DS has 124 MB app RAM: keep multiple heavy pages and
+		 * persistent TLS handles warm for fast back/forward hopping. */
+		nsoption_set_uint(disc_cache_size, 32 * 1024 * 1024);
+		nsoption_set_uint(memory_cache_size, 24 * 1024 * 1024);
+		nsoption_set_int(fb_font_cachesize, 2048);
+		nsoption_set_uint(max_fetchers, 24);
+		nsoption_set_uint(max_fetchers_per_host, 8);
+		nsoption_set_int(max_cached_fetch_handles, 12);
+		nsoption_set_uint(min_reflow_period, 60);
 	}
 #endif
 
