@@ -1606,9 +1606,22 @@ mouse_action_drag_none(html_content *html,
 	case ACTION_JS:
 		path = nsurl_get_component(mas.link.url, NSURL_PATH);
 		if (path != NULL) {
-			html_exec(c,
-				  lwc_string_data(path),
-				  lwc_string_length(path));
+			const char *js = lwc_string_data(path);
+			size_t jslen = lwc_string_length(path);
+			while (jslen > 0 && (*js == ' ' || *js == '\t' || *js == '\r' || *js == '\n')) {
+				js++;
+				jslen--;
+			}
+			while (jslen > 0 && (js[jslen - 1] == ' ' || js[jslen - 1] == '\t' ||
+					js[jslen - 1] == '\r' || js[jslen - 1] == '\n' || js[jslen - 1] == ';')) {
+				jslen--;
+			}
+			/* Ignore legacy no-op javascript:void() / javascript:void(0) links */
+			if (jslen > 0 &&
+			    !(jslen == 6 && strncasecmp(js, "void()", 6) == 0) &&
+			    !(jslen == 7 && strncasecmp(js, "void(0)", 7) == 0)) {
+				html_exec(c, js, jslen);
+			}
 			lwc_string_unref(path);
 		}
 		break;

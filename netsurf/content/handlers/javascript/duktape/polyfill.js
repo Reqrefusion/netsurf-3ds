@@ -905,8 +905,25 @@
         var forms = doc.getElementsByTagName('form');
         for (var f = 0, count = forms.length; f < count; f++) {
             var form = forms.item(f);
-            if (!form.nodeName || String(form.nodeName).toLowerCase() !== 'form')
+            if (!form || !form.nodeName || String(form.nodeName).toLowerCase() !== 'form')
                 continue;
+            var fnames = [];
+            try { var fn = form.getAttribute('name'); if (fn) fnames.push(fn); } catch (e) {}
+            try { if (form.id) fnames.push(form.id); } catch (e) {}
+            for (var fi = 0; fi < fnames.length; fi++) {
+                var fname = fnames[fi];
+                if (!fname) continue;
+                try {
+                    if (!(fname in doc)) {
+                        Object.defineProperty(doc, fname, {
+                            get: (function (target) {
+                                return function () { return wrapNamed(target); };
+                            })(form),
+                            configurable: true
+                        });
+                    }
+                } catch (e) {}
+            }
             var kids = eachElement(form, []);
             for (var i = 0; i < kids.length; i++) {
                 var el = kids[i];
@@ -931,7 +948,65 @@
                 }
             }
         }
+        /* Legacy DOM Level 0: named <img> elements accessible as document[imgName]. */
+        var imgs = doc.getElementsByTagName('img');
+        for (var k = 0, icount = imgs.length; k < icount; k++) {
+            var img = imgs.item(k);
+            if (!img) continue;
+            var iname = null;
+            try { iname = img.getAttribute('name'); } catch (e) {}
+            if (!iname) continue;
+            try {
+                if (!(iname in doc)) {
+                    Object.defineProperty(doc, iname, {
+                        get: (function (target) { return function () { return target; }; })(img),
+                        configurable: true
+                    });
+                }
+            } catch (e) {}
+        }
     }
+
+    /* Refresh named form/image accessors after document.write/writeln emits them. */
+    try {
+        if (typeof doc.write === 'function') {
+            var origDocWrite = doc.write;
+            doc.write = function () {
+                var res = origDocWrite.apply(this, arguments);
+                for (var i = 0; i < arguments.length; i++) {
+                    var s = String(arguments[i]);
+                    if (s.indexOf('name=') >= 0 || s.indexOf('NAME=') >= 0 || s.indexOf('<form') >= 0 || s.indexOf('<FORM') >= 0) {
+                        try { installFormNames(); } catch (e) {}
+                        break;
+                    }
+                }
+                return res;
+            };
+        }
+        if (typeof doc.writeln === 'function') {
+            var origDocWriteln = doc.writeln;
+            doc.writeln = function () {
+                var res = origDocWriteln.apply(this, arguments);
+                for (var i = 0; i < arguments.length; i++) {
+                    var s = String(arguments[i]);
+                    if (s.indexOf('name=') >= 0 || s.indexOf('NAME=') >= 0 || s.indexOf('<form') >= 0 || s.indexOf('<FORM') >= 0) {
+                        try { installFormNames(); } catch (e) {}
+                        break;
+                    }
+                }
+                return res;
+            };
+        }
+    } catch (e) {}
+
+    try {
+        if (!('lastModified' in doc) || doc.lastModified === undefined) {
+            Object.defineProperty(doc, 'lastModified', {
+                get: function () { return ''; },
+                configurable: true
+            });
+        }
+    } catch (e) {}
 
     if (doc.addEventListener)
         doc.addEventListener('DOMContentLoaded', installFormNames, false);

@@ -969,7 +969,24 @@ getter Window::document()
 %{
 	NSLOG(netsurf, DEBUG, "priv=%p", priv);
 	dom_document *doc = priv->htmlc->document;
-	dukky_push_node(ctx, (struct dom_node *)doc);
+	if (!dukky_push_node(ctx, (struct dom_node *)doc)) {
+		return 0;
+	}
+	if (duk_get_global_string(ctx, MAGIC(GENERICS_TABLE))) {
+		if (duk_is_object(ctx, -1)) {
+			duk_get_prop_string(ctx, -1, "makeDocumentProxy");
+			if (duk_is_callable(ctx, -1)) {
+				duk_dup(ctx, -3);
+				if (dukky_pcall(ctx, 1, false) == 0) {
+					duk_replace(ctx, -3);
+					duk_pop(ctx);
+					return 1;
+				}
+			}
+			duk_pop(ctx);
+		}
+	}
+	duk_pop(ctx);
 	return 1;
 %}
 
@@ -1368,6 +1385,18 @@ method Window::setTimeout()
 	if (argc >= 2) {
 		timeout = duk_get_int(ctx, 1);
 	}
+	if (argc >= 1 && duk_is_string(ctx, 0)) {
+		duk_push_string(ctx, "(function(){");
+		duk_dup(ctx, 0);
+		duk_push_string(ctx, "\n})");
+		duk_concat(ctx, 3);
+		if (duk_peval(ctx) == 0 && duk_is_callable(ctx, -1)) {
+			duk_replace(ctx, 0);
+		} else {
+			duk_pop(ctx);
+			return 0;
+		}
+	}
 	/* func, [timeout, args...] */
 	if (timeout < 10) { timeout = 10; }
 	size_t handle = window_alloc_new_callback(ctx, priv, false, (int)timeout);
@@ -1387,6 +1416,18 @@ method Window::setInterval()
 
 	if (argc >= 2) {
 		timeout = duk_get_int(ctx, 1);
+	}
+	if (argc >= 1 && duk_is_string(ctx, 0)) {
+		duk_push_string(ctx, "(function(){");
+		duk_dup(ctx, 0);
+		duk_push_string(ctx, "\n})");
+		duk_concat(ctx, 3);
+		if (duk_peval(ctx) == 0 && duk_is_callable(ctx, -1)) {
+			duk_replace(ctx, 0);
+		} else {
+			duk_pop(ctx);
+			return 0;
+		}
 	}
 	/* func, [timeout, args...] */
 #ifdef __3DS__

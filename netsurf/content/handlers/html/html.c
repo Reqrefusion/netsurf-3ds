@@ -852,10 +852,72 @@ html_process_data(struct content *c, const char *data, unsigned int size)
 	html_content *html = (html_content *) c;
 	dom_hubbub_error dom_ret;
 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+	uint8_t *utf8_buf = NULL;
+	const uint8_t *parse_data = (const uint8_t *) data;
+	unsigned int parse_size = size;
+
+	/* Per WHATWG Encoding Standard, a UTF-16 BOM overrides HTTP charset headers.
+	 * Transcode UTF-16LE/BE directly to UTF-8 since libparserutils/iconv on 3DS
+	 * may not support UTF-16 natively. */
+	if (html->utf16_mode == 0 && size >= 2) {
+		size_t source_size = 0;
+		const uint8_t *source_data = content__get_source_data(c, &source_size);
+		if (source_data != NULL && source_size == size) {
+			if ((uint8_t)data[0] == 0xFF && (uint8_t)data[1] == 0xFE) {
+				html->utf16_mode = 1; /* UTF-16LE */
+				parse_data += 2;
+				parse_size -= 2;
+			} else if ((uint8_t)data[0] == 0xFE && (uint8_t)data[1] == 0xFF) {
+				html->utf16_mode = 2; /* UTF-16BE */
+				parse_data += 2;
+				parse_size -= 2;
+			}
+		}
+	}
+
+	if (html->utf16_mode != 0 && parse_size > 0) {
+		size_t max_out = ((size_t)parse_size + 2) * 3;
+		utf8_buf = malloc(max_out);
+		if (utf8_buf != NULL) {
+			size_t out_len = 0;
+			size_t i = 0;
+			while (i < parse_size) {
+				uint8_t b0, b1;
+				if (html->utf16_has_pending) {
+					b0 = html->utf16_pending;
+					b1 = parse_data[i++];
+					html->utf16_has_pending = false;
+				} else if (i + 1 < parse_size) {
+					b0 = parse_data[i++];
+					b1 = parse_data[i++];
+				} else {
+					html->utf16_pending = parse_data[i++];
+					html->utf16_has_pending = true;
+					break;
+				}
+				uint32_t cp = (html->utf16_mode == 1)
+					? ((uint32_t)b0 | ((uint32_t)b1 << 8))
+					: (((uint32_t)b0 << 8) | (uint32_t)b1);
+				if (cp < 0x80) {
+					utf8_buf[out_len++] = (uint8_t)cp;
+				} else if (cp < 0x800) {
+					utf8_buf[out_len++] = (uint8_t)(0xC0 | (cp >> 6));
+					utf8_buf[out_len++] = (uint8_t)(0x80 | (cp & 0x3F));
+				} else {
+					utf8_buf[out_len++] = (uint8_t)(0xE0 | (cp >> 12));
+					utf8_buf[out_len++] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+					utf8_buf[out_len++] = (uint8_t)(0x80 | (cp & 0x3F));
+				}
+			}
+			parse_data = utf8_buf;
+			parse_size = (unsigned int)out_len;
+		}
+	}
 
 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
-					      (const uint8_t *) data,
-					      size);
+					      parse_data,
+					      parse_size);
+	free(utf8_buf);
 
 	err = libdom_hubbub_error_to_nserror(dom_ret);
 

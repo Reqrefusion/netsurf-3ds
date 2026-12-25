@@ -106,6 +106,10 @@ typedef struct html_content {
 	char *encoding;
 	/** Source of encoding information. */
 	dom_hubbub_encoding_source encoding_source;
+	/** UTF-16 BOM transcoding state: 0=none, 1=UTF-16LE, 2=UTF-16BE */
+	uint8_t utf16_mode;
+	uint8_t utf16_pending;
+	bool utf16_has_pending;
 
 	/** Base URL (may be a copy of content->url). */
 	struct nsurl *base_url;

@@ -1003,11 +1003,62 @@ void dukky_log_stack_frame(duk_context *ctx, const char * reason)
 }
 
 
+static bool
+dukky_is_valid_utf8(const uint8_t *s, size_t len)
+{
+	size_t i = 0;
+	while (i < len) {
+		uint8_t c = s[i];
+		if (c < 0x80) {
+			i++;
+		} else if ((c & 0xE0) == 0xC0) {
+			if (i + 1 >= len || (s[i + 1] & 0xC0) != 0x80 || c < 0xC2)
+				return false;
+			i += 2;
+		} else if ((c & 0xF0) == 0xE0) {
+			if (i + 2 >= len || (s[i + 1] & 0xC0) != 0x80 || (s[i + 2] & 0xC0) != 0x80)
+				return false;
+			if (c == 0xE0 && s[i + 1] < 0xA0) return false;
+			i += 3;
+		} else if ((c & 0xF8) == 0xF0) {
+			if (i + 3 >= len || (s[i + 1] & 0xC0) != 0x80 ||
+			    (s[i + 2] & 0xC0) != 0x80 || (s[i + 3] & 0xC0) != 0x80)
+				return false;
+			if ((c == 0xF0 && s[i + 1] < 0x90) || c > 0xF4) return false;
+			i += 4;
+		} else {
+			return false;
+		}
+	}
+	return true;
+}
+
+static uint8_t *
+dukky_latin1_to_utf8(const uint8_t *src, size_t len, size_t *out_len)
+{
+	uint8_t *dst = malloc(len * 2 + 1);
+	if (dst == NULL) return NULL;
+	size_t j = 0;
+	for (size_t i = 0; i < len; i++) {
+		uint8_t c = src[i];
+		if (c < 0x80) {
+			dst[j++] = c;
+		} else {
+			dst[j++] = (uint8_t)(0xC0 | (c >> 6));
+			dst[j++] = (uint8_t)(0x80 | (c & 0x3F));
+		}
+	}
+	dst[j] = '\0';
+	*out_len = j;
+	return dst;
+}
+
 /* exported interface documented in js.h */
 bool
 js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 {
 	bool ret = false;
+	uint8_t *utf8_buf = NULL;
 	assert(thread);
 
 	if (txt == NULL || txtlen == 0) {
@@ -1017,6 +1068,15 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 	if (thread->pending_destroy) {
 		NSLOG(dukky, DEEPDEBUG, "Skipping exec call because thread is dead");
 		return false;
+	}
+
+	if (!dukky_is_valid_utf8(txt, txtlen)) {
+		size_t utf8_len = 0;
+		utf8_buf = dukky_latin1_to_utf8(txt, txtlen, &utf8_len);
+		if (utf8_buf != NULL) {
+			txt = utf8_buf;
+			txtlen = utf8_len;
+		}
 	}
 
 	dukky_enter_thread(thread);
@@ -1054,6 +1114,7 @@ handle_error:
 	dukky_dump_error(CTX);
 out:
 	dukky_leave_thread(thread);
+	free(utf8_buf);
 	return ret;
 }
 
