@@ -247,9 +247,9 @@ vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
         break;
 
     case VP_ICON_FOOTER_BACK: {
-        int tri[6] = { cx - 9, cy, cx - 1, cy - 6, cx - 1, cy + 6 };
+        int tri[6] = { cx - 7, cy, cx, cy - 6, cx, cy + 6 };
         nsfb_plot_polygon(nsfb, tri, 3, c);
-        b = (nsfb_bbox_t) { cx - 1, cy - 2, cx + 9, cy + 2 };
+        b = (nsfb_bbox_t) { cx, cy - 2, cx + 8, cy + 2 };
         nsfb_plot_rectangle_fill(nsfb, &b, c);
         break;
     }
@@ -327,7 +327,7 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             bb.x1, bb.y0 + VP_HEADER_H };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_EDGE);
 
-    /* Main white rounded card with subtle 3DS drop shadow and border. */
+    /* Main white rounded card with crisp 1px 3DS border and subtle 1px shadow. */
     vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 9,
             VP_BOT_W - 20, VP_FOOTER_Y - VP_HEADER_H - 16, 8, VP_CARD_SHADOW);
     vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 8,
@@ -335,11 +335,13 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     vp_fill_round(nsfb, bb.x0 + 11, bb.y0 + VP_HEADER_H + 9,
             VP_BOT_W - 22, VP_FOOTER_Y - VP_HEADER_H - 18, 7, VP_CARD);
 
-    /* Subtle divider above volume section inside the card. */
-    rim = (nsfb_bbox_t) { bb.x0 + 20, bb.y0 + 160, bb.x1 - 20, bb.y0 + 161 };
-    nsfb_plot_rectangle_fill(nsfb, &rim, 0xFFE6E1DC);
+    /* Subtle divider above volume section inside the card when playing. */
+    if (v_controls_visible) {
+        rim = (nsfb_bbox_t) { bb.x0 + 20, bb.y0 + 160, bb.x1 - 20, bb.y0 + 161 };
+        nsfb_plot_rectangle_fill(nsfb, &rim, 0xFFE6E1DC);
+    }
 
-    /* Bottom 28px toolbar chrome footer matching create_3ds_toolbar. */
+    /* Bottom 28px toolbar chrome footer matching create_3ds_toolbar (divider at x=45). */
     bar = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y, bb.x1, bb.y1 };
     fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
     rim = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y,
@@ -348,11 +350,11 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     rim = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y + 1,
             bb.x1, bb.y0 + VP_FOOTER_Y + 2 };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
-    rim = (nsfb_bbox_t) { bb.x0 + 52, bb.y0 + VP_FOOTER_Y + 4,
-            bb.x0 + 53, bb.y0 + VP_FOOTER_Y + 24 };
+    rim = (nsfb_bbox_t) { bb.x0 + 44, bb.y0 + VP_FOOTER_Y + 4,
+            bb.x0 + 45, bb.y0 + VP_FOOTER_Y + 24 };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_RULE);
-    rim = (nsfb_bbox_t) { bb.x0 + 53, bb.y0 + VP_FOOTER_Y + 4,
-            bb.x0 + 54, bb.y0 + VP_FOOTER_Y + 24 };
+    rim = (nsfb_bbox_t) { bb.x0 + 45, bb.y0 + VP_FOOTER_Y + 4,
+            bb.x0 + 46, bb.y0 + VP_FOOTER_Y + 24 };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
 
     nsfb_plot_set_clip(nsfb, NULL);
@@ -396,12 +398,12 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
                 (bb.y0 + bb.y1) / 2, VP_TEXT);
     } else if (kind == VP_ICON_PLAYPAUSE) {
         nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, 12,
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, 11,
                 VP_CARD_SHADOW);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 3, 12,
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 2, 11,
                 VP_ACCENT_RIM);
         fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
-                w - 4, h - 5, 11, VP_ACCENT_TOP, VP_ACCENT_BOT);
+                w - 4, h - 4, 10, VP_ACCENT_TOP, VP_ACCENT_BOT);
         vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
                 (bb.y0 + bb.y1) / 2, VP_WHITE);
     } else {
@@ -410,10 +412,10 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
         nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
         vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, rad,
                 VP_CARD_SHADOW);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 3, rad,
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 2, rad,
                 VP_CHROME_EDGE);
         fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
-                w - 4, h - 5, rad - 1, VP_BTN_TOP, VP_BTN_BOT);
+                w - 4, h - 4, rad - 1, VP_BTN_TOP, VP_BTN_BOT);
         vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
                 (bb.y0 + bb.y1) / 2, ink);
     }
@@ -534,15 +536,9 @@ vp_seek_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     }
 
     thumbx = x + 6 + fillw;
-    b = (nsfb_bbox_t) { thumbx - 6, y + h / 2 - 6,
-            thumbx + 6, y + h / 2 + 6 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_CHROME_EDGE);
-    b = (nsfb_bbox_t) { thumbx - 5, y + h / 2 - 5,
-            thumbx + 5, y + h / 2 + 5 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_WHITE);
-    b = (nsfb_bbox_t) { thumbx - 3, y + h / 2 - 3,
-            thumbx + 3, y + h / 2 + 3 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_ACCENT);
+    vp_fill_round(nsfb, thumbx - 6, y + h / 2 - 6, 12, 12, 6, VP_CHROME_EDGE);
+    vp_fill_round(nsfb, thumbx - 5, y + h / 2 - 5, 10, 10, 5, VP_WHITE);
+    vp_fill_round(nsfb, thumbx - 3, y + h / 2 - 3, 6, 6, 3, VP_ACCENT);
 
     nsfb_plot_set_clip(nsfb, NULL);
     nsfb_update(nsfb, &bb);
@@ -877,7 +873,7 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
         int heights[5] = { 26, 52, 70, 44, 30 };
         int i;
 
-        fbtk_plot_vertical_gradient(nsfb, &box, VP_AUDIO_BG_TOP, VP_AUDIO_BG_BOT);
+        nsfb_plot_rectangle_fill(nsfb, &box, VP_AUDIO_BG_BOT);
         vp_fill_round(nsfb, cx - 80, cy - 58, 160, 116, 14, VP_CHROME_EDGE);
         fbtk_plot_rounded_gradient(nsfb, cx - 78, cy - 56, 156, 112, 13,
                 VP_CHROME_TOP, VP_CHROME_BOT);
@@ -934,15 +930,9 @@ vp_vol_bar_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     }
 
     thumbx = x + 6 + fillw;
-    b = (nsfb_bbox_t) { thumbx - 5, y + h / 2 - 5,
-            thumbx + 5, y + h / 2 + 5 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_CHROME_EDGE);
-    b = (nsfb_bbox_t) { thumbx - 4, y + h / 2 - 4,
-            thumbx + 4, y + h / 2 + 4 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_WHITE);
-    b = (nsfb_bbox_t) { thumbx - 2, y + h / 2 - 2,
-            thumbx + 2, y + h / 2 + 2 };
-    nsfb_plot_ellipse_fill(nsfb, &b, VP_ACCENT);
+    vp_fill_round(nsfb, thumbx - 5, y + h / 2 - 5, 10, 10, 5, VP_CHROME_EDGE);
+    vp_fill_round(nsfb, thumbx - 4, y + h / 2 - 4, 8, 8, 4, VP_WHITE);
+    vp_fill_round(nsfb, thumbx - 2, y + h / 2 - 2, 4, 4, 2, VP_ACCENT);
 
     nsfb_plot_set_clip(nsfb, NULL);
     nsfb_update(nsfb, &bb);
@@ -1108,6 +1098,8 @@ vp_set_controls_visible(bool show)
     if (v_vol_bar != NULL) fbtk_set_mapping(v_vol_bar, show);
     if (show)
         vp_update_volume_bar();
+    if (v_window != NULL)
+        fbtk_request_redraw(v_window);
 }
 
 static bool
@@ -1185,12 +1177,12 @@ vp_build_overlay(struct gui_window *gw)
             VP_BOT_Y + 108, VP_BOT_W - 44, 24, VP_CARD, VP_TEXT, false);
     fbtk_set_text(v_status, "Opening media...");
 
-    /* Bottom 28px toolbar footer: left Back button + right keybind hint. */
+    /* Bottom 28px toolbar footer: left Back button (44px, aligned with toolbar) + right hint. */
     v_btn_footer_back = vp_icon_button(v_window, VP_BOT_X,
-            VP_BOT_Y + VP_FOOTER_Y + 2, 52, VP_FOOTER_H - 2,
+            VP_BOT_Y + VP_FOOTER_Y + 2, 44, VP_FOOTER_H - 2,
             &v_icon_footer_back, vp_close_click);
-    v_hint = fbtk_create_text(v_window, VP_BOT_X + 64,
-            VP_BOT_Y + VP_FOOTER_Y + 5, VP_BOT_W - 72, 18,
+    v_hint = fbtk_create_text(v_window, VP_BOT_X + 56,
+            VP_BOT_Y + VP_FOOTER_Y + 5, VP_BOT_W - 64, 18,
             0, VP_MUTED, false);
     fbtk_set_text(v_hint, "B Close   L/R Seek   U/D Vol");
 
@@ -1247,6 +1239,7 @@ vp_attach(const char *path)
         const char *err = video_module_error(NULL);
         snprintf(v_error, sizeof(v_error),
                 "%s", (err != NULL && err[0] != '\0') ? err : "Could not open media.");
+        fbtk_set_mapping(v_status, true);
         fbtk_set_text(v_status, v_error);
         fbtk_set_mapping(v_progress, false);
         vp_set_controls_visible(false);
@@ -1322,6 +1315,7 @@ vp_download_poll(void)
             snprintf(v_error, sizeof(v_error),
                     "Downloaded file was empty.");
         }
+        fbtk_set_mapping(v_status, true);
         fbtk_set_text(v_status, v_error);
         fbtk_set_mapping(v_progress, false);
         return false;
