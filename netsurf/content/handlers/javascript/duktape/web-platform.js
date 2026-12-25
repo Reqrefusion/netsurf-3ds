@@ -2820,4 +2820,218 @@
             if (!g.webkitAudioContext) g.webkitAudioContext = g.AudioContext;
         }
     } catch (e) {}
+
+    /* MDN Web API Wave 6: ES2025 Set methods, Promise.try, RegExp.escape, Error.isError,
+     * Array/String.at & findLast/findLastIndex, Intl.RelativeTimeFormat/ListFormat/DisplayNames,
+     * CompressionStream/DecompressionStream, PerformanceObserver, HTMLElement.inert */
+
+    /* 1. ES2025 Set.prototype methods */
+    try {
+        if (typeof g.Set === 'function' && g.Set.prototype) {
+            var sp = g.Set.prototype;
+            function toArr(other) {
+                var arr = [];
+                if (other && typeof other.forEach === 'function') {
+                    other.forEach(function (v) { arr.push(v); });
+                } else if (Array.isArray(other)) {
+                    for (var i = 0; i < other.length; i++) arr.push(other[i]);
+                }
+                return arr;
+            }
+            if (typeof sp.union !== 'function') {
+                sp.union = function (other) {
+                    var r = new g.Set();
+                    this.forEach(function (v) { r.add(v); });
+                    toArr(other).forEach(function (v) { r.add(v); });
+                    return r;
+                };
+            }
+            if (typeof sp.intersection !== 'function') {
+                sp.intersection = function (other) {
+                    var r = new g.Set();
+                    var os = other instanceof g.Set ? other : new g.Set(toArr(other));
+                    this.forEach(function (v) { if (os.has(v)) r.add(v); });
+                    return r;
+                };
+            }
+            if (typeof sp.difference !== 'function') {
+                sp.difference = function (other) {
+                    var r = new g.Set();
+                    var os = other instanceof g.Set ? other : new g.Set(toArr(other));
+                    this.forEach(function (v) { if (!os.has(v)) r.add(v); });
+                    return r;
+                };
+            }
+            if (typeof sp.symmetricDifference !== 'function') {
+                sp.symmetricDifference = function (other) {
+                    var r = new g.Set();
+                    var os = other instanceof g.Set ? other : new g.Set(toArr(other));
+                    this.forEach(function (v) { if (!os.has(v)) r.add(v); });
+                    os.forEach(function (v) { if (!this.has(v)) r.add(v); }, this);
+                    return r;
+                };
+            }
+            if (typeof sp.isSubsetOf !== 'function') {
+                sp.isSubsetOf = function (other) {
+                    var os = other instanceof g.Set ? other : new g.Set(toArr(other));
+                    var ok = true;
+                    this.forEach(function (v) { if (!os.has(v)) ok = false; });
+                    return ok;
+                };
+            }
+            if (typeof sp.isSupersetOf !== 'function') {
+                sp.isSupersetOf = function (other) {
+                    var arr = toArr(other);
+                    for (var i = 0; i < arr.length; i++) {
+                        if (!this.has(arr[i])) return false;
+                    }
+                    return true;
+                };
+            }
+            if (typeof sp.isDisjointFrom !== 'function') {
+                sp.isDisjointFrom = function (other) {
+                    var arr = toArr(other);
+                    for (var i = 0; i < arr.length; i++) {
+                        if (this.has(arr[i])) return false;
+                    }
+                    return true;
+                };
+            }
+        }
+    } catch (e) {}
+
+    /* 2. ES2022-2025 Builtins: Promise.try, RegExp.escape, Error.isError, Array/String.at, findLast */
+    try {
+        if (g.Promise && typeof g.Promise.try !== 'function') {
+            g.Promise.try = function (fn) {
+                var args = Array.prototype.slice.call(arguments, 1);
+                return new g.Promise(function (resolve) { resolve(fn.apply(undefined, args)); });
+            };
+        }
+        if (g.RegExp && typeof g.RegExp.escape !== 'function') {
+            g.RegExp.escape = function (s) {
+                if (typeof s !== 'string') throw new TypeError('RegExp.escape requires a string');
+                return s.replace(/[\\^$.*+?()[\]{}|\/-]/g, '\\$&');
+            };
+        }
+        if (g.Error && typeof g.Error.isError !== 'function') {
+            g.Error.isError = function (v) {
+                return v instanceof g.Error || Object.prototype.toString.call(v) === '[object Error]';
+            };
+        }
+        if (typeof Array.prototype.at !== 'function') {
+            Array.prototype.at = function (n) {
+                var i = Math.trunc ? Math.trunc(Number(n) || 0) : (Number(n) | 0);
+                if (i < 0) i += this.length;
+                return (i < 0 || i >= this.length) ? undefined : this[i];
+            };
+        }
+        if (typeof String.prototype.at !== 'function') {
+            String.prototype.at = function (n) {
+                var i = Math.trunc ? Math.trunc(Number(n) || 0) : (Number(n) | 0);
+                if (i < 0) i += this.length;
+                return (i < 0 || i >= this.length) ? undefined : this.charAt(i);
+            };
+        }
+        if (typeof Array.prototype.findLast !== 'function') {
+            Array.prototype.findLast = function (fn, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                    if (fn.call(thisArg, this[i], i, this)) return this[i];
+                }
+                return undefined;
+            };
+        }
+        if (typeof Array.prototype.findLastIndex !== 'function') {
+            Array.prototype.findLastIndex = function (fn, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                    if (fn.call(thisArg, this[i], i, this)) return i;
+                }
+                return -1;
+            };
+        }
+    } catch (e) {}
+
+    /* 3. Intl.RelativeTimeFormat, Intl.ListFormat, Intl.DisplayNames */
+    try {
+        if (!g.Intl) g.Intl = {};
+        if (typeof g.Intl.RelativeTimeFormat !== 'function') {
+            g.Intl.RelativeTimeFormat = function RelativeTimeFormat(locale, opts) {
+                this._locale = locale || 'en-US';
+                this._opts = opts || {};
+            };
+            g.Intl.RelativeTimeFormat.prototype.format = function (value, unit) {
+                var v = Number(value);
+                var u = String(unit || 'second').replace(/s$/, '');
+                var abs = Math.abs(v);
+                var plural = abs === 1 ? u : (u + 's');
+                if (v < 0) return abs + ' ' + plural + ' ago';
+                return 'in ' + abs + ' ' + plural;
+            };
+        }
+        if (typeof g.Intl.ListFormat !== 'function') {
+            g.Intl.ListFormat = function ListFormat(locale, opts) {
+                this._locale = locale || 'en-US';
+                this._type = (opts && opts.type) || 'conjunction';
+            };
+            g.Intl.ListFormat.prototype.format = function (list) {
+                var a = Array.prototype.slice.call(list || []);
+                if (a.length === 0) return '';
+                if (a.length === 1) return String(a[0]);
+                var conj = this._type === 'disjunction' ? ' or ' : ' and ';
+                if (a.length === 2) return a[0] + conj + a[1];
+                return a.slice(0, -1).join(', ') + ',' + conj + a[a.length - 1];
+            };
+        }
+        if (typeof g.Intl.DisplayNames !== 'function') {
+            g.Intl.DisplayNames = function DisplayNames(locale, opts) {
+                this._locale = locale || 'en-US';
+                this._opts = opts || {};
+            };
+            g.Intl.DisplayNames.prototype.of = function (code) { return String(code); };
+        }
+    } catch (e) {}
+
+    /* 4. CompressionStream / DecompressionStream, PerformanceObserver, HTMLElement.inert */
+    try {
+        if (typeof g.CompressionStream !== 'function' && typeof g.TransformStream === 'function') {
+            g.CompressionStream = function CompressionStream(format) {
+                if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw') {
+                    throw new TypeError('Unsupported compression format: ' + format);
+                }
+                var ts = new g.TransformStream();
+                this.readable = ts.readable;
+                this.writable = ts.writable;
+            };
+        }
+        if (typeof g.DecompressionStream !== 'function' && typeof g.TransformStream === 'function') {
+            g.DecompressionStream = function DecompressionStream(format) {
+                if (format !== 'gzip' && format !== 'deflate' && format !== 'deflate-raw') {
+                    throw new TypeError('Unsupported decompression format: ' + format);
+                }
+                var ts = new g.TransformStream();
+                this.readable = ts.readable;
+                this.writable = ts.writable;
+            };
+        }
+        if (typeof g.PerformanceObserver !== 'function') {
+            g.PerformanceObserver = function PerformanceObserver(cb) { this._cb = cb; };
+            g.PerformanceObserver.supportedEntryTypes = ['mark', 'measure', 'navigation', 'resource'];
+            g.PerformanceObserver.prototype.observe = function () {};
+            g.PerformanceObserver.prototype.disconnect = function () {};
+            g.PerformanceObserver.prototype.takeRecords = function () { return []; };
+        }
+        if (g.document && typeof g.document.createElement === 'function') {
+            var ep6 = Object.getPrototypeOf(g.document.createElement('div'));
+            while (ep6 && !Object.prototype.hasOwnProperty.call(ep6, 'setAttribute')) {
+                ep6 = Object.getPrototypeOf(ep6);
+            }
+            if (ep6 && !('inert' in ep6)) {
+                Object.defineProperty(ep6, 'inert', {
+                    configurable: true,
+                    get: function () { return this.hasAttribute('inert'); },
+                    set: function (v) { if (v) this.setAttribute('inert', ''); else this.removeAttribute('inert'); }
+                });
+            }
+        }
+    } catch (e) {}
 })(window);

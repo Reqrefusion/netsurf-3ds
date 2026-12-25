@@ -17,8 +17,10 @@
  */
 
 #include <ctype.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1105,6 +1107,137 @@ static bool rewrite_selectors_l4(const char *s, size_t len, struct cssvar_buf *o
 	return true;
 }
 
+static bool has_calc_call(const char *s, size_t len)
+{
+	for (size_t i = 0; i + 5 <= len; i++) {
+		if ((s[i] == 'c' || s[i] == 'C') &&
+		    strncasecmp(s + i, "calc(", 5) == 0 &&
+		    (i == 0 || !is_ident_char(s[i - 1]))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool parse_num_unit(const char *s, size_t a, size_t b,
+		double *val, const char **unit, size_t *unit_len)
+{
+	trim_span(s, &a, &b);
+	if (a >= b) return false;
+	char tmp[64];
+	size_t n = b - a;
+	if (n >= sizeof(tmp)) return false;
+	memcpy(tmp, s + a, n);
+	tmp[n] = '\0';
+	char *endp = NULL;
+	double v = strtod(tmp, &endp);
+	if (endp == tmp || !isfinite(v)) return false;
+	size_t consumed = (size_t)(endp - tmp);
+	/* Remaining characters must be pure unit letters or '%' (no spaces/operators) */
+	for (size_t k = consumed; k < n; k++) {
+		unsigned char uc = (unsigned char)tmp[k];
+		if (!(isalpha(uc) || uc == '%')) return false;
+	}
+	*val = v;
+	*unit = s + a + consumed;
+	*unit_len = n - consumed;
+	return true;
+}
+
+/*
+ * Fold trivial constant calc() expressions such as calc(20em * -1), calc(20em*-1),
+ * calc(-1 * 20em), or calc(10px / 2) into a plain CSS length/number so properties
+ * whose libcss parser does not accept VALUE_IS_CALC (e.g. top/left/right/bottom)
+ * apply accurately.
+ */
+static bool simplify_simple_calcs(const char *s, size_t len, struct cssvar_buf *out)
+{
+	char quote = 0;
+	size_t i = 0;
+
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (!buf_append(out, &ch, 1)) return false;
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) return false;
+			} else if (ch == quote) {
+				quote = 0;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			size_t cstart = i;
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i += (i + 1 < len) ? 2 : (len - i);
+			if (!buf_append(out, s + cstart, i - cstart)) return false;
+			continue;
+		}
+		if ((ch == 'c' || ch == 'C') && i + 5 <= len &&
+		    strncasecmp(s + i, "calc(", 5) == 0 &&
+		    (i == 0 || !is_ident_char(s[i - 1]))) {
+			size_t open_p = i + 4;
+			size_t close_p = find_matching_paren(s, open_p, len);
+			if (close_p < len) {
+				/* Look for a single '*' or '/' operator inside calc(...) */
+				size_t op_pos = close_p;
+				int op_count = 0;
+				bool has_inner_paren = false;
+				for (size_t k = open_p + 1; k < close_p; k++) {
+					if (s[k] == '(' || s[k] == ')') { has_inner_paren = true; break; }
+					if (s[k] == '*' || s[k] == '/') { op_pos = k; op_count++; }
+				}
+				if (!has_inner_paren && op_count == 1) {
+					double v1 = 0, v2 = 0;
+					const char *u1 = NULL, *u2 = NULL;
+					size_t ul1 = 0, ul2 = 0;
+					if (parse_num_unit(s, open_p + 1, op_pos, &v1, &u1, &ul1) &&
+					    parse_num_unit(s, op_pos + 1, close_p, &v2, &u2, &ul2)) {
+						char op = s[op_pos];
+						bool ok = false;
+						double res = 0;
+						const char *ru = NULL;
+						size_t rul = 0;
+						if (op == '*' && (ul1 == 0 || ul2 == 0)) {
+							res = v1 * v2;
+							ru = (ul1 > 0) ? u1 : u2;
+							rul = (ul1 > 0) ? ul1 : ul2;
+							ok = true;
+						} else if (op == '/' && ul2 == 0 && v2 != 0.0) {
+							res = v1 / v2;
+							ru = u1;
+							rul = ul1;
+							ok = true;
+						}
+						if (ok && isfinite(res)) {
+							char numbuf[64];
+							int nlen = snprintf(numbuf, sizeof(numbuf), "%.6g", res);
+							if (nlen > 0 && (size_t)nlen < sizeof(numbuf)) {
+								if (!buf_append(out, numbuf, (size_t)nlen)) return false;
+								if (rul > 0 && !buf_append(out, ru, rul)) return false;
+								i = close_p + 1;
+								continue;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (!buf_append(out, &ch, 1)) return false;
+		i++;
+	}
+	return true;
+}
+
 bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		char **out_buf, size_t *out_len)
 {
@@ -1144,6 +1277,19 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		owned = var_out.data;
 		cur = owned;
 		cur_len = var_out.len;
+	}
+
+	if (has_calc_call(cur, cur_len)) {
+		struct cssvar_buf calc_out = { NULL, 0, 0 };
+		if (!simplify_simple_calcs(cur, cur_len, &calc_out)) {
+			free(owned);
+			free(calc_out.data);
+			return false;
+		}
+		free(owned);
+		owned = calc_out.data;
+		cur = owned;
+		cur_len = calc_out.len;
 	}
 
 	if (needs_compat_rewrite(cur, cur_len)) {

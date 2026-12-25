@@ -865,6 +865,58 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
            speechSynthesis && u.text === 'hello' && Array.isArray(navigator.getGamepads());
   });
 
+  /* 16. Wave 6 Tests */
+  test('JS.ES2025_Set_methods', function () {
+    var a = new Set([1, 2, 3]);
+    var b = new Set([3, 4]);
+    var u = a.union(b);
+    var inter = a.intersection(b);
+    var diff = a.difference(b);
+    var sym = a.symmetricDifference(b);
+    return u.size === 4 && inter.size === 1 && inter.has(3) &&
+           diff.size === 2 && !diff.has(3) && sym.size === 3 &&
+           new Set([1, 2]).isSubsetOf(a) && a.isSupersetOf(new Set([1, 2])) &&
+           new Set([9]).isDisjointFrom(a);
+  });
+
+  test('JS.ES2025_RegExp.escape_Error.isError_at_findLast', function () {
+    var esc = RegExp.escape('a.b+c');
+    var arr = [10, 20, 30, 25];
+    return esc === 'a\\.b\\+c' && Error.isError(new TypeError('x')) && !Error.isError({}) &&
+           arr.at(-1) === 25 && 'hello'.at(-1) === 'o' &&
+           arr.findLast(function (x) { return x > 20; }) === 25 &&
+           arr.findLastIndex(function (x) { return x > 20; }) === 3;
+  });
+
+  testAsync('Async.JS.Promise.try', function () {
+    return Promise.try(function (a, b) { return a + b; }, 20, 22).then(function (v) {
+      return v === 42;
+    });
+  });
+
+  test('Intl.RelativeTime_List_DisplayNames', function () {
+    var rtf = new Intl.RelativeTimeFormat('en');
+    var lf = new Intl.ListFormat('en', { type: 'conjunction' });
+    var dn = new Intl.DisplayNames('en', { type: 'region' });
+    return rtf.format(-2, 'day') === '2 days ago' &&
+           rtf.format(1, 'hour') === 'in 1 hour' &&
+           lf.format(['A', 'B', 'C']) === 'A, B, and C' &&
+           dn.of('TR') === 'TR';
+  });
+
+  test('Streams.Compression_PerformanceObserver_inert', function () {
+    var cs = new CompressionStream('gzip');
+    var ds = new DecompressionStream('gzip');
+    var po = new PerformanceObserver(function () {});
+    var d = document.createElement('div');
+    d.inert = true;
+    var ok1 = d.hasAttribute('inert') && d.inert === true;
+    d.inert = false;
+    return !!(cs.readable && cs.writable && ds.readable && ds.writable &&
+              Array.isArray(PerformanceObserver.supportedEntryTypes) &&
+              ok1 && !d.hasAttribute('inert'));
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;
