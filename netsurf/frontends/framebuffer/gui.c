@@ -2942,7 +2942,7 @@ fb_url_enter(void *pw, char *text)
 }
 
 static bool
-fb_url_is_video(const char *address)
+fb_url_is_audio(const char *address)
 {
 	const char *end;
 	const char *dot;
@@ -2959,10 +2959,41 @@ fb_url_is_video(const char *address)
 		dot--;
 	if (dot <= address || dot[-1] != '.')
 		return false;
+	return (strncasecmp(dot, "mp3", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "ogg", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "oga", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "opus", (size_t)(end - dot)) == 0 && end - dot == 4) ||
+	       (strncasecmp(dot, "m4a", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "aac", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "wav", (size_t)(end - dot)) == 0 && end - dot == 3) ||
+	       (strncasecmp(dot, "flac", (size_t)(end - dot)) == 0 && end - dot == 4);
+}
+
+static bool
+fb_url_is_video(const char *address)
+{
+	const char *end;
+	const char *dot;
+
+	if (address == NULL)
+		return false;
+	if (fb_url_is_audio(address))
+		return true;
+	end = strpbrk(address, "?#");
+	if (end == NULL)
+		end = address + strlen(address);
+	while (end > address && isspace((unsigned char)end[-1]))
+		end--;
+	dot = end;
+	while (dot > address && dot[-1] != '/' && dot[-1] != '.')
+		dot--;
+	if (dot <= address || dot[-1] != '.')
+		return false;
 	return (strncasecmp(dot, "mp4", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "m4v", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "mov", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "webm", (size_t)(end - dot)) == 0 && end - dot == 4) ||
+	       (strncasecmp(dot, "ogv", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "mkv", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "avi", (size_t)(end - dot)) == 0 && end - dot == 3) ||
 	       (strncasecmp(dot, "ts", (size_t)(end - dot)) == 0 && end - dot == 2) ||
@@ -3112,13 +3143,24 @@ fb_video_mime_supported(const char *type)
 	static const char *const mimes[] = {
 		"video/mp4",
 		"video/webm",
+		"video/ogg",
 		"video/quicktime",
 		"video/x-m4v",
 		"video/x-matroska",
 		"video/avi",
 		"video/x-msvideo",
 		"video/mp2t",
-		"video/mpegts"
+		"video/mpegts",
+		"audio/mpeg",
+		"audio/mp3",
+		"audio/ogg",
+		"audio/opus",
+		"audio/mp4",
+		"audio/aac",
+		"audio/wav",
+		"audio/x-wav",
+		"audio/webm",
+		"audio/flac"
 	};
 	size_t i;
 
@@ -3313,83 +3355,94 @@ fb_video_scan_meta(dom_document *document, const nsurl *base, char **first)
 }
 
 static int
-fb_video_scan_document(dom_document *document, const nsurl *base,
-		char **first)
+fb_video_scan_media_tag(dom_document *document, const nsurl *base,
+		const char *tag, char **first)
 {
-	dom_nodelist *videos = fb_video_dom_list(document, "video");
+	dom_nodelist *nodes = fb_video_dom_list(document, tag);
 	int count = 0;
 	uint32_t length = 0, i;
 
-	*first = NULL;
-	if (videos != NULL) {
-		dom_nodelist_get_length(videos, &length);
-		for (i = 0; i < length && i < FB_MAX_PAGE_VIDEOS; i++) {
-			dom_node *video = NULL;
-			dom_node *child = NULL;
-			char *src;
-			char *type;
-			char *chosen;
-			bool usable;
+	if (nodes == NULL)
+		return 0;
+	dom_nodelist_get_length(nodes, &length);
+	for (i = 0; i < length && i < FB_MAX_PAGE_VIDEOS; i++) {
+		dom_node *media = NULL;
+		dom_node *child = NULL;
+		char *src;
+		char *type;
+		char *chosen;
+		bool usable;
 
-			if (dom_nodelist_item(videos, i, &video) != DOM_NO_ERR ||
-			    video == NULL)
-				continue;
+		if (dom_nodelist_item(nodes, i, &media) != DOM_NO_ERR ||
+		    media == NULL)
+			continue;
 
-			src = fb_video_dom_attr(video, corestring_dom_src);
-			type = fb_video_dom_attr(video, corestring_dom_type);
-			chosen = fb_video_resolve_candidate(base, src, type);
-			free(src);
-			free(type);
-			usable = chosen != NULL;
+		src = fb_video_dom_attr(media, corestring_dom_src);
+		type = fb_video_dom_attr(media, corestring_dom_type);
+		chosen = fb_video_resolve_candidate(base, src, type);
+		free(src);
+		free(type);
+		usable = chosen != NULL;
 
-			if (!usable &&
-			    dom_node_get_first_child(video, &child) == DOM_NO_ERR) {
-				while (child != NULL) {
-					dom_node *next = NULL;
+		if (!usable &&
+		    dom_node_get_first_child(media, &child) == DOM_NO_ERR) {
+			while (child != NULL) {
+				dom_node *next = NULL;
 
-					if (fb_video_dom_is(child, "source")) {
-						char *child_src =
-							fb_video_dom_attr(child,
-							corestring_dom_src);
-						char *child_type =
-							fb_video_dom_attr(child,
-							corestring_dom_type);
-						char *candidate =
-							fb_video_resolve_candidate(
-							base, child_src,
-							child_type);
+				if (fb_video_dom_is(child, "source")) {
+					char *child_src =
+						fb_video_dom_attr(child,
+						corestring_dom_src);
+					char *child_type =
+						fb_video_dom_attr(child,
+						corestring_dom_type);
+					char *candidate =
+						fb_video_resolve_candidate(
+						base, child_src,
+						child_type);
 
-						free(child_src);
-						free(child_type);
-						if (candidate != NULL) {
-							usable = true;
-							if (chosen == NULL)
-								chosen = candidate;
-							else
-								free(candidate);
-						}
+					free(child_src);
+					free(child_type);
+					if (candidate != NULL) {
+						usable = true;
+						if (chosen == NULL)
+							chosen = candidate;
+						else
+							free(candidate);
 					}
-					if (dom_node_get_next_sibling(child,
-							&next) != DOM_NO_ERR)
-						next = NULL;
-					dom_node_unref(child);
-					child = next;
 				}
+				if (dom_node_get_next_sibling(child,
+						&next) != DOM_NO_ERR)
+					next = NULL;
+				dom_node_unref(child);
+				child = next;
 			}
-
-			if (usable) {
-				count++;
-				if (*first == NULL && chosen != NULL)
-					*first = chosen;
-				else
-					free(chosen);
-			} else {
-				free(chosen);
-			}
-			dom_node_unref(video);
 		}
-		dom_nodelist_unref(videos);
+
+		if (usable) {
+			count++;
+			if (*first == NULL && chosen != NULL)
+				*first = chosen;
+			else
+				free(chosen);
+		} else {
+			free(chosen);
+		}
+		dom_node_unref(media);
 	}
+	dom_nodelist_unref(nodes);
+	return count;
+}
+
+static int
+fb_video_scan_document(dom_document *document, const nsurl *base,
+		char **first)
+{
+	int count = 0;
+
+	*first = NULL;
+	count += fb_video_scan_media_tag(document, base, "video", first);
+	count += fb_video_scan_media_tag(document, base, "audio", first);
 
 	if (count == 0)
 		count = fb_video_scan_embedded(document, base, first);
@@ -3417,13 +3470,15 @@ fb_video_banner_at(struct gui_window *gw, int x, int y)
 {
 	int height;
 	int left;
+	int bottom;
 
 	if (!fb_video_banner_visible(gw))
 		return false;
 	height = fbtk_get_height(gw->browser);
+	bottom = height - FB_3DS_TOOLBAR_HEIGHT;
 	left = fb_video_banner_x(gw);
 	return x >= left && x < left + FB_3DS_TOUCH_WIDTH &&
-	       y >= height - 29 && y < height;
+	       y >= bottom - 29 && y < bottom;
 }
 
 static void
@@ -3445,16 +3500,21 @@ fb_video_banner_draw(struct gui_window *gw, fbtk_widget_t *widget)
 		return;
 
 	x = fbtk_get_absx(widget) + fb_video_banner_x(gw);
-	y = fbtk_get_absy(widget) + fbtk_get_height(widget) - height - 1;
+	y = fbtk_get_absy(widget) + fbtk_get_height(widget) -
+			FB_3DS_TOOLBAR_HEIGHT - height - 1;
 	bar = (nsfb_bbox_t) { x, y, x + width, y + height };
 	inner = (nsfb_bbox_t) { x + 1, y + 1, x + width - 1, y + height - 1 };
 	accent = (nsfb_bbox_t) { x + 1, y + 1, x + 5, y + height - 1 };
 
-	if (gw->page_video_count > 1) {
-		snprintf(label, sizeof(label), "Play video (%d)",
-				gw->page_video_count);
-	} else {
-		snprintf(label, sizeof(label), "Play video");
+	{
+		const char *kind = fb_url_is_audio(gw->page_video_url) ?
+				"audio" : "video";
+		if (gw->page_video_count > 1) {
+			snprintf(label, sizeof(label), "Play %s (%d)",
+					kind, gw->page_video_count);
+		} else {
+			snprintf(label, sizeof(label), "Play %s", kind);
+		}
 	}
 
 	nsfb_plot_set_clip(surface, &bar);

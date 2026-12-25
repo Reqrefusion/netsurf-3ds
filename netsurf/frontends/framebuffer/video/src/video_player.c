@@ -15,8 +15,10 @@
 #include <stdarg.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <limits.h>
 #include <math.h>
+#include <sys/stat.h>
 
 #include <curl/curl.h>
 
@@ -54,8 +56,16 @@
 #define VP_TRACK FB_3DS_BUTTON_BORDER
 #define VP_WHITE 0xFFFFFFFF
 
-#define VP_CACHE_PATH "sdmc:/3ds/video/.netsurf-cache.mp4"
+#define VP_CACHE_DIR "sdmc:/3ds/video"
+#define VP_CACHE_PREFIX "sdmc:/3ds/video/.netsurf-cache"
 #define VP_LOG_PATH "sdmc:/3ds/video/video.log"
+
+static void
+vp_ensure_cache_dir(void)
+{
+    mkdir("sdmc:/3ds", 0777);
+    mkdir(VP_CACHE_DIR, 0777);
+}
 
 static struct gui_window *v_gw;
 static VideoModule *v_vm;
@@ -84,6 +94,7 @@ static bool v_controls_visible;
 static int v_vol_width = -1;
 static bool v_active;
 static bool v_cache_used;
+static char v_cache_path[64];
 static char v_error[192];
 
 enum {
@@ -127,6 +138,7 @@ fb_video_log(const char *fmt, ...)
     va_list ap;
     FILE *f;
 
+    vp_ensure_cache_dir();
     f = fopen(VP_LOG_PATH, "a");
     if (f != NULL) {
         va_start(ap, fmt);
@@ -569,7 +581,37 @@ vp_download_stop(bool remove_file)
 static bool
 vp_download_start(const char *url)
 {
-    snprintf(v_dl_path, sizeof(v_dl_path), "%s", VP_CACHE_PATH);
+    const char *end;
+    const char *dot;
+    char ext[12] = ".mp4";
+
+    vp_ensure_cache_dir();
+
+    /* Preserve the URL's real extension (.mp3, .ogg, .webm, .ogv, .mp4, etc.)
+     * so the backend dispatcher and FFmpeg demuxer probe accurately. */
+    if (url != NULL) {
+        end = strpbrk(url, "?#");
+        if (end == NULL)
+            end = url + strlen(url);
+        dot = end;
+        while (dot > url && dot[-1] != '/' && dot[-1] != '.')
+            dot--;
+        if (dot > url && dot[-1] == '.' && end > dot && (size_t)(end - dot) <= 5) {
+            size_t i, n = (size_t)(end - dot);
+            bool ok = true;
+            for (i = 0; i < n; i++) {
+                if (!isalnum((unsigned char)dot[i])) { ok = false; break; }
+            }
+            if (ok) {
+                ext[0] = '.';
+                for (i = 0; i < n; i++)
+                    ext[1 + i] = (char)tolower((unsigned char)dot[i]);
+                ext[1 + n] = '\0';
+            }
+        }
+    }
+
+    snprintf(v_dl_path, sizeof(v_dl_path), "%s%s", VP_CACHE_PREFIX, ext);
     remove(v_dl_path);
 
     v_dl_file = fopen(v_dl_path, "wb");
@@ -732,6 +774,21 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
                         (const nsfb_colour_t *)(const void *)pixels,
                         img_w, img_h, img_stride, false);
             }
+        }
+    } else if (v_vm != NULL) {
+        /* Audio-only playback: draw a clean centered audio card + bars on the top screen. */
+        int cx = VP_W / 2;
+        int cy = VP_TOP_H / 2;
+        int heights[5] = { 24, 48, 64, 40, 28 };
+        int i;
+
+        vp_fill_round(nsfb, cx - 72, cy - 52, 144, 104, 14, VP_PANEL_DARK);
+        vp_fill_round(nsfb, cx - 68, cy - 48, 136, 96, 12, VP_PANEL);
+        for (i = 0; i < 5; i++) {
+            int bh = heights[i];
+            int bx = cx - 44 + i * 20;
+            nsfb_bbox_t bar = { bx, cy - bh / 2, bx + 10, cy + bh / 2 };
+            nsfb_plot_rectangle_fill(nsfb, &bar, VP_ACCENT);
         }
     }
 
@@ -1045,8 +1102,9 @@ vp_attach(const char *path)
 {
     v_vm = video_module_open(path);
     if (v_vm == NULL) {
+        const char *err = video_module_error(NULL);
         snprintf(v_error, sizeof(v_error),
-                "Could not open this video.");
+                "%s", (err != NULL && err[0] != '\0') ? err : "Could not open media.");
         fbtk_set_text(v_status, v_error);
         fbtk_set_mapping(v_progress, false);
         vp_set_controls_visible(false);
@@ -1103,6 +1161,7 @@ vp_download_poll(void)
                 bytes > 0) {
             if (vp_attach(path)) {
                 v_cache_used = true;
+                snprintf(v_cache_path, sizeof(v_cache_path), "%s", path);
                 return false;
             }
             remove(path);
@@ -1264,14 +1323,16 @@ fb_video_close(void)
     v_active = false;
 
     vp_download_stop(true);
-    if (v_cache_used) {
-        remove(VP_CACHE_PATH);
-        v_cache_used = false;
-    }
 
     if (v_vm != NULL) {
         video_module_close(v_vm);
         v_vm = NULL;
+    }
+    if (v_cache_used) {
+        if (v_cache_path[0] != '\0')
+            remove(v_cache_path);
+        v_cache_path[0] = '\0';
+        v_cache_used = false;
     }
     if (v_window != NULL) {
         fbtk_destroy_widget(v_window);

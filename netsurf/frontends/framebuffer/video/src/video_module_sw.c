@@ -93,6 +93,7 @@ struct VideoModule {
     int last_log_sec;
 
     /* Audio. */
+    bool audio_only;
     bool has_audio;
     bool ndsp_ok;
     bool a_started;
@@ -484,9 +485,11 @@ sw_audio_open(VideoModule *vm, const char *path)
     vm->afmt->pb = vm->aavio;
     vm->afmt->flags |= AVFMT_FLAG_CUSTOM_IO;
 
-    ret = avformat_open_input(&vm->afmt, NULL, NULL, NULL);
-    if (ret < 0)
+    ret = avformat_open_input(&vm->afmt, path, NULL, NULL);
+    if (ret < 0) {
+        sw_set_av_error(vm, "audio: cannot open", ret);
         return false;
+    }
     ret = avformat_find_stream_info(vm->afmt, NULL);
     if (ret < 0)
         return false;
@@ -547,43 +550,46 @@ sw_audio_open(VideoModule *vm, const char *path)
     }
 
     vm->ndsp_ok = R_SUCCEEDED(ndspInit());
-    if (!vm->ndsp_ok) {
-        fb_video_log("sw: ndspInit failed (no DSP firmware?)");
-        return false;
-    }
-    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    if (vm->ndsp_ok) {
+        ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 
-    for (i = 0; i < SW_NWB; i++) {
-        vm->abuf[i] = linearAlloc(SW_AUDIO_BUF_FRAMES * 2 *
-                sizeof(int16_t));
-        if (vm->abuf[i] == NULL)
-            break;
+        for (i = 0; i < SW_NWB; i++) {
+            vm->abuf[i] = linearAlloc(SW_AUDIO_BUF_FRAMES * 2 *
+                    sizeof(int16_t));
+            if (vm->abuf[i] == NULL)
+                break;
+        }
+        if (i != SW_NWB) {
+            fb_video_log("sw: linearAlloc failed");
+            while (i-- > 0) {
+                linearFree(vm->abuf[i]);
+                vm->abuf[i] = NULL;
+            }
+            ndspExit();
+            vm->ndsp_ok = false;
+        } else {
+            memset(vm->awb, 0, sizeof(vm->awb));
+            ndspChnReset(0);
+            ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+            ndspChnSetRate(0, (float)rate);
+            ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+            {
+                float mix[12];
+                memset(mix, 0, sizeof(mix));
+                mix[0] = vm->volume;
+                mix[1] = vm->volume;
+                ndspChnSetMix(0, mix);
+            }
+            /* Keep the channel paused until the first video frame is on screen. */
+            ndspChnSetPaused(0, true);
+            vm->a_gate = true;
+            fb_video_log("sw: ndsp audio ready (%d Hz)", rate);
+        }
+    } else {
+        fb_video_log("sw: ndspInit failed (no DSP firmware); continuing with silent clock");
     }
-    if (i != SW_NWB) {
-        fb_video_log("sw: linearAlloc failed");
-        ndspExit();
-        vm->ndsp_ok = false;
-        return false;
-    }
-
-    memset(vm->awb, 0, sizeof(vm->awb));
-    ndspChnReset(0);
-    ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
-    ndspChnSetRate(0, (float)rate);
-    ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
-    {
-        float mix[12];
-        memset(mix, 0, sizeof(mix));
-        mix[0] = vm->volume;
-        mix[1] = vm->volume;
-        ndspChnSetMix(0, mix);
-    }
-    /* Keep the channel paused until the first video frame is on screen. */
-    ndspChnSetPaused(0, true);
-    vm->a_gate = true;
 
     vm->has_audio = true;
-    fb_video_log("sw: ndsp audio ready (%d Hz)", rate);
     return true;
 }
 
@@ -766,7 +772,7 @@ video_module_open(const char *path)
     vm->fmt->pb = vm->avio;
     vm->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
 
-    ret = avformat_open_input(&vm->fmt, NULL, NULL, NULL);
+    ret = avformat_open_input(&vm->fmt, path, NULL, NULL);
     if (ret < 0) {
         sw_set_av_error(vm, "video: cannot open", ret);
         video_module_close(vm);
@@ -784,9 +790,47 @@ video_module_open(const char *path)
     ret = av_find_best_stream(vm->fmt, AVMEDIA_TYPE_VIDEO, -1, -1,
             &codec, 0);
     if (ret < 0 || codec == NULL) {
-        sw_set_error(vm, "video: no video stream");
-        video_module_close(vm);
-        return NULL;
+        /* No video track: attempt audio-only playback via FFmpeg + NDSP. */
+        avformat_close_input(&vm->fmt);
+        vm->fmt = NULL;
+        if (vm->avio != NULL) {
+            av_freep(&vm->avio->buffer);
+            avio_context_free(&vm->avio);
+            vm->avio = NULL;
+        }
+        if (vm->file != NULL) {
+            fclose(vm->file);
+            vm->file = NULL;
+        }
+        vm->vstream = -1;
+        if (!sw_audio_open(vm, path)) {
+            sw_set_error(vm, "media: no playable video or audio stream");
+            video_module_close(vm);
+            return NULL;
+        }
+        vm->audio_only = true;
+        vm->a_gate = false;
+        if (vm->afmt->duration > 0)
+            vm->duration = (double)vm->afmt->duration / AV_TIME_BASE;
+        else {
+            AVRational atb = vm->afmt->streams[vm->astream]->time_base;
+            int64_t ad = vm->afmt->streams[vm->astream]->duration;
+            if (ad > 0)
+                vm->duration = (double)ad * av_q2d(atb);
+        }
+        LightLock_Init(&vm->lock);
+        vm->clock_base = 0.0;
+        vm->clock_t0 = osGetTime();
+        vm->clock_running = true;
+        vm->apos = 0.0;
+        vm->apos_tick = svcGetSystemTick();
+        vm->apos_played = 0;
+        vm->apos_played_tick = vm->apos_tick;
+        if (vm->ndsp_ok)
+            ndspChnSetPaused(0, false);
+        sw_audio_pump(vm);
+        fb_video_log("sw: audio-only opened (%.1f s)", vm->duration);
+        return vm;
     }
     vm->vstream = ret;
     fb_video_log("sw: video stream %d, %dx%d, codec %s", ret,
@@ -1130,6 +1174,45 @@ video_module_update(VideoModule *vm)
 
     sw_audio_pump(vm);
 
+    if (vm->audio_only) {
+        int i;
+        bool busy = false;
+
+        sw_clock_poll(vm);
+        now = sw_now(vm);
+        if (!vm->ndsp_ok && vm->duration > 0.0 && now >= vm->duration) {
+            fb_video_log("sw: audio end (clock) t=%.2f", now);
+            vm->ended = true;
+            vm->playing = false;
+            return false;
+        }
+        if (vm->ndsp_ok && vm->a_eof && vm->ring_w == vm->ring_r) {
+            if (vm->ndsp_ok) {
+                for (i = 0; i < SW_NWB; i++) {
+                    if (vm->awb[i].status == NDSP_WBUF_QUEUED ||
+                        vm->awb[i].status == NDSP_WBUF_PLAYING) {
+                        busy = true;
+                        break;
+                    }
+                }
+            }
+            if (!busy) {
+                fb_video_log("sw: audio end t=%.2f", now);
+                vm->ended = true;
+                vm->playing = false;
+                return false;
+            }
+        }
+        {
+            int sec = (int)now;
+            if (sec != vm->last_log_sec) {
+                vm->last_log_sec = sec;
+                fb_video_log("sw: audio t=%.2f / %.2f", now, vm->duration);
+            }
+        }
+        return true;
+    }
+
     if (vm->has_audio && vm->ndsp_ok && vm->a_gate && vm->have_frame) {
         u64 tick = svcGetSystemTick();
 
@@ -1277,7 +1360,11 @@ video_module_is_ended(const VideoModule *vm)
 void
 video_module_seek(VideoModule *vm, double seconds)
 {
-    if (vm == NULL || vm->fmt == NULL || vm->vstream < 0)
+    if (vm == NULL)
+        return;
+    if (!vm->audio_only && (vm->fmt == NULL || vm->vstream < 0))
+        return;
+    if (vm->audio_only && (!vm->has_audio || vm->afmt == NULL))
         return;
     if (seconds < 0) seconds = 0;
     if (vm->duration > 0 && seconds > vm->duration)
@@ -1287,8 +1374,9 @@ video_module_seek(VideoModule *vm, double seconds)
         AVRational atb = vm->afmt->streams[vm->astream]->time_base;
         int64_t atarget = (int64_t)(seconds / av_q2d(atb));
 
-        ndspChnSetPaused(0, true);
-        vm->a_gate = true;
+        if (vm->ndsp_ok)
+            ndspChnSetPaused(0, true);
+        vm->a_gate = !vm->audio_only;
         if (av_seek_frame(vm->afmt, vm->astream, atarget,
                     AVSEEK_FLAG_BACKWARD) < 0) {
             avformat_seek_file(vm->afmt, vm->astream, INT64_MIN,
@@ -1303,6 +1391,22 @@ video_module_seek(VideoModule *vm, double seconds)
             avcodec_flush_buffers(vm->adec);
         if (vm->aswr != NULL)
             swr_convert(vm->aswr, NULL, 0, NULL, 0);
+    }
+
+    if (vm->audio_only) {
+        vm->ended = false;
+        vm->clock_base = seconds;
+        vm->clock_t0 = osGetTime();
+        vm->clock_running = vm->playing;
+        vm->a_t0 = osGetTime();
+        vm->apos = seconds;
+        vm->apos_tick = svcGetSystemTick();
+        vm->apos_played = 0;
+        vm->apos_played_tick = vm->apos_tick;
+        if (vm->playing && vm->ndsp_ok)
+            ndspChnSetPaused(0, false);
+        sw_audio_pump(vm);
+        return;
     }
 
     LightLock_Lock(&vm->lock);
