@@ -18,6 +18,10 @@ jobs:
     container:
       image: devkitpro/devkitarm:latest
 
+    defaults:
+      run:
+        shell: bash
+
     env:
       DEVKITPRO: /opt/devkitpro
       DEVKITARM: /opt/devkitpro/devkitARM
@@ -120,6 +124,7 @@ jobs:
       - name: Prepare release package & generate FBI QR codes
         id: pkg
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME}"
             RELEASE_NAME="NetSurf 3DS ${GITHUB_REF_NAME}"
@@ -180,6 +185,7 @@ jobs:
       - name: Update rolling latest tag for main builds
         if: ${{ steps.pkg.outputs.tag == 'latest' }}
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f latest HEAD
