@@ -1346,13 +1346,30 @@
         if (typeof g.FormData !== 'function') {
             g.FormData = function FormData(form) {
                 this._entries = [];
-                if (form && form.elements) {
-                    for (var i = 0; i < form.elements.length; i++) {
-                        var el = form.elements[i];
-                        if (!el || !el.name || el.disabled) continue;
-                        var t = String(el.type || '').toLowerCase();
+                if (form) {
+                    var controls = [];
+                    (function walk(node) {
+                        var c = node ? node.firstChild : null;
+                        while (c) {
+                            if (c.nodeType === 1) {
+                                var tag = String(c.tagName || c.nodeName || '').toUpperCase();
+                                if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+                                    controls.push(c);
+                                }
+                                walk(c);
+                            }
+                            c = c.nextSibling;
+                        }
+                    })(form);
+                    for (var i = 0; i < controls.length; i++) {
+                        var el = controls[i];
+                        var name = el.name || (el.getAttribute && el.getAttribute('name'));
+                        if (!name || el.disabled) continue;
+                        var t = String(el.type || (el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
                         if ((t === 'checkbox' || t === 'radio') && !el.checked) continue;
-                        this.append(el.name, el.value || '');
+                        if (t === 'submit' || t === 'button' || t === 'reset') continue;
+                        var val = (el.value !== undefined && el.value !== null) ? el.value : ((el.getAttribute && el.getAttribute('value')) || '');
+                        this.append(name, val);
                     }
                 }
             };
@@ -1612,5 +1629,123 @@
                 };
             }
         }
+    } catch (e) {}
+
+    /* 8. MutationObserver (replaces NetSurf's Bad-constructor stub) */
+    try {
+        var moList = [];
+        function moMatch(obs, target, type) {
+            for (var i = 0; i < obs._targets.length; i++) {
+                var item = obs._targets[i];
+                if (type === 'childList' && !item.opts.childList) continue;
+                if (type === 'attributes' && !item.opts.attributes) continue;
+                if (item.target === target) return true;
+                if (item.opts.subtree) {
+                    var p = target ? target.parentNode : null;
+                    while (p) {
+                        if (p === item.target) return true;
+                        p = p.parentNode;
+                    }
+                }
+            }
+            return false;
+        }
+        function moNotify(rec) {
+            for (var i = 0; i < moList.length; i++) {
+                var obs = moList[i];
+                if (!moMatch(obs, rec.target, rec.type)) continue;
+                obs._queue.push(rec);
+                if (!obs._scheduled) {
+                    obs._scheduled = true;
+                    (function (o) {
+                        g.queueMicrotask(function () {
+                            o._scheduled = false;
+                            if (!o._queue.length) return;
+                            var batch = o._queue.splice(0);
+                            try { o._cb(batch, o); } catch (e) {}
+                        });
+                    })(obs);
+                }
+            }
+        }
+        var moHooked = false;
+        function moWrapObj(obj) {
+            if (!obj || obj.__nsMoWrapped) return;
+            obj.__nsMoWrapped = true;
+            function wrapMethod(name, type) {
+                var orig = obj[name];
+                if (typeof orig !== 'function') return;
+                try {
+                    Object.defineProperty(obj, name, {
+                        configurable: true,
+                        writable: true,
+                        value: function () {
+                            var r = orig.apply(this, arguments);
+                            if (moList.length) {
+                                if (type === 'childList') {
+                                    var isRem = (name === 'removeChild');
+                                    moNotify({
+                                        type: 'childList', target: this,
+                                        addedNodes: isRem ? [] : [arguments[0]],
+                                        removedNodes: isRem ? [arguments[0]] : [],
+                                        attributeName: null
+                                    });
+                                } else {
+                                    moNotify({
+                                        type: 'attributes', target: this,
+                                        addedNodes: [], removedNodes: [],
+                                        attributeName: String(arguments[0])
+                                    });
+                                }
+                            }
+                            return r;
+                        }
+                    });
+                } catch (e) {}
+            }
+            wrapMethod('appendChild', 'childList');
+            wrapMethod('insertBefore', 'childList');
+            wrapMethod('removeChild', 'childList');
+            wrapMethod('setAttribute', 'attributes');
+            wrapMethod('removeAttribute', 'attributes');
+        }
+        function moInstallHooks(target) {
+            moWrapObj(target);
+            if (!moHooked) {
+                moHooked = true;
+                try {
+                    var nproto = Object.getPrototypeOf(g.document.createElement('div'));
+                    while (nproto && !Object.prototype.hasOwnProperty.call(nproto, 'appendChild'))
+                        nproto = Object.getPrototypeOf(nproto);
+                    if (nproto) moWrapObj(nproto);
+                    var eproto = Object.getPrototypeOf(g.document.createElement('div'));
+                    while (eproto && !Object.prototype.hasOwnProperty.call(eproto, 'setAttribute'))
+                        eproto = Object.getPrototypeOf(eproto);
+                    if (eproto) moWrapObj(eproto);
+                } catch (e) {}
+            }
+        }
+        g.MutationObserver = function MutationObserver(cb) {
+            if (typeof cb !== 'function') throw new TypeError('Callback must be a function');
+            this._cb = cb;
+            this._targets = [];
+            this._queue = [];
+            this._scheduled = false;
+        };
+        g.MutationObserver.prototype.observe = function (target, opts) {
+            if (!target) throw new TypeError('Target required');
+            moInstallHooks(target);
+            this._targets.push({ target: target, opts: opts || { childList: true, attributes: true } });
+            if (moList.indexOf(this) < 0) moList.push(this);
+        };
+        g.MutationObserver.prototype.disconnect = function () {
+            this._targets = [];
+            this._queue = [];
+            var idx = moList.indexOf(this);
+            if (idx >= 0) moList.splice(idx, 1);
+        };
+        g.MutationObserver.prototype.takeRecords = function () {
+            return this._queue.splice(0);
+        };
     } catch (e) {}
 })(window);

@@ -20,6 +20,11 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
   <span id="child1" class="item">one</span>
   <span id="child2" class="item special">two</span>
 </div>
+<form id="testform" style="display:none">
+  <input type="text" name="user" value="furkan">
+  <input type="checkbox" name="ok" value="yes" checked>
+  <input type="checkbox" name="no" value="nope">
+</form>
 <canvas id="cv" width="16" height="16"></canvas>
 <pre id="out"></pre>
 <script>
@@ -350,12 +355,207 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
     return typeof console.assert === 'function' && typeof console.table === 'function';
   });
 
-  var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
-  document.getElementById('summary').textContent = sum;
-  var fails = results.filter(function (s) { return s.indexOf('FAIL') === 0; });
-  var passes = results.filter(function (s) { return s.indexOf('PASS') === 0; });
-  document.getElementById('out').textContent = fails.concat(passes).join('\n');
-  console.warn(sum);
+  /* 12. Deep Sync & Edge-Case Tests */
+  test('DOM.FormData_from_form', function () {
+    var form = document.getElementById('testform');
+    var fd = new FormData(form);
+    return fd.get('user') === 'furkan' && fd.get('ok') === 'yes' && fd.get('no') === null;
+  });
+  test('Canvas.2D_path_putImageData_roundtrip', function () {
+    var cv = document.getElementById('cv');
+    var ctx = cv.getContext('2d');
+    ctx.save();
+    ctx.translate(4, 4);
+    ctx.fillStyle = '#00ff00';
+    ctx.fillRect(0, 0, 4, 4);
+    ctx.restore();
+    var g1 = ctx.getImageData(5, 5, 1, 1);
+    var img = ctx.createImageData(2, 2);
+    img.data[0] = 12; img.data[1] = 34; img.data[2] = 56; img.data[3] = 255;
+    ctx.putImageData(img, 10, 10);
+    var g2 = ctx.getImageData(10, 10, 1, 1);
+    return g1 && g1.data[1] === 255 && g2 && g2.data[0] === 12 && g2.data[1] === 34 && g2.data[2] === 56;
+  });
+
+  /* 13. Deep Async Tests */
+  var asyncTests = [];
+  function testAsync(name, fn) {
+    asyncTests.push({ name: name, fn: fn });
+  }
+
+  testAsync('Async.Blob.text_and_arrayBuffer', function () {
+    var b = new Blob(['merhaba'], { type: 'text/plain' });
+    return Promise.all([b.text(), b.arrayBuffer()]).then(function (arr) {
+      return arr[0] === 'merhaba' && arr[1].byteLength === 7;
+    });
+  });
+
+  testAsync('Async.FileReader.text_and_dataURL', function () {
+    var b = new Blob(['abc'], { type: 'text/plain' });
+    var p1 = new Promise(function (res) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.readAsText(b);
+    });
+    var p2 = new Promise(function (res) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); };
+      fr.readAsDataURL(b);
+    });
+    return Promise.all([p1, p2]).then(function (arr) {
+      return arr[0] === 'abc' && arr[1] === 'data:text/plain;base64,YWJj';
+    });
+  });
+
+  testAsync('Async.Response.json_text_clone', function () {
+    var r = Response.json({ x: 9 });
+    var c = r.clone();
+    return Promise.all([r.json(), c.text()]).then(function (arr) {
+      return arr[0].x === 9 && arr[1] === '{"x":9}';
+    });
+  });
+
+  testAsync('Async.Promise.any_and_withResolvers', function () {
+    var wr = Promise.withResolvers();
+    wr.resolve(77);
+    var p1 = Promise.any([Promise.reject('e1'), Promise.resolve(42)]);
+    var p2 = Promise.any([Promise.reject('e2')]).then(
+      function () { return false; },
+      function (err) { return err && err.name === 'AggregateError'; }
+    );
+    return Promise.all([p1, p2, wr.promise]).then(function (arr) {
+      return arr[0] === 42 && arr[1] === true && arr[2] === 77;
+    });
+  });
+
+  testAsync('Async.queueMicrotask', function () {
+    return new Promise(function (res) {
+      var hit = false;
+      queueMicrotask(function () { hit = true; res(hit); });
+    });
+  });
+
+  testAsync('Async.CookieStore.set_get_delete', function () {
+    return cookieStore.set('mdn_cs', 'ok42').then(function () {
+      return cookieStore.get('mdn_cs');
+    }).then(function (c) {
+      var ok1 = !!(c && c.value === 'ok42');
+      return cookieStore.delete('mdn_cs').then(function () {
+        return cookieStore.get('mdn_cs');
+      }).then(function (c2) {
+        return ok1 && c2 === null;
+      });
+    });
+  });
+
+  testAsync('Async.LockManager.request', function () {
+    return navigator.locks.request('mdn_lock', function (lock) {
+      return lock && lock.name === 'mdn_lock' ? 'locked' : 'bad';
+    }).then(function (v) { return v === 'locked'; });
+  });
+
+  testAsync('Async.MediaCapabilities.decodingInfo', function () {
+    return navigator.mediaCapabilities.decodingInfo({
+      type: 'file', video: { contentType: 'video/mp4', width: 320, height: 240, bitrate: 1000, framerate: 30 }
+    }).then(function (info) { return !!(info && info.supported === true); });
+  });
+
+  testAsync('Async.Permissions_and_Battery', function () {
+    return Promise.all([
+      navigator.permissions.query({ name: 'notifications' }),
+      navigator.getBattery()
+    ]).then(function (arr) {
+      return arr[0] && typeof arr[0].state === 'string' && arr[1] && arr[1].level === 1;
+    });
+  });
+
+  testAsync('Async.Fetch_same_origin_GET', function () {
+    return fetch('/mdn_api_test.html').then(function (r) {
+      if (!r.ok) return false;
+      return r.text().then(function (t) { return t.indexOf('MDN Web API Suite') >= 0; });
+    });
+  });
+
+  testAsync('Async.XHR_same_origin_GET', function () {
+    return new Promise(function (res) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', '/mdn_api_test.html', true);
+      xhr.onload = function () {
+        res(xhr.status === 200 && xhr.responseText.indexOf('MDN Web API Suite') >= 0);
+      };
+      xhr.onerror = function () { res('xhr error'); };
+      xhr.send();
+    });
+  });
+
+  testAsync('Async.MutationObserver', function () {
+    return new Promise(function (res) {
+      var done = false;
+      var mo = new MutationObserver(function (recs) {
+        if (!done && recs && recs.length > 0) {
+          done = true; mo.disconnect(); res(true);
+        }
+      });
+      mo.observe(sb, { childList: true });
+      var tmp = document.createElement('em');
+      sb.appendChild(tmp);
+      sb.removeChild(tmp);
+      setTimeout(function () { if (!done) { done = true; mo.disconnect(); res('timeout'); } }, 800);
+    });
+  });
+
+  testAsync('Async.IndexedDB_open_put_get', function () {
+    if (typeof indexedDB === 'undefined') return Promise.resolve('missing indexedDB');
+    return new Promise(function (res) {
+      var done = false;
+      var finish = function (v) { if (!done) { done = true; res(v); } };
+      setTimeout(function () { finish('timeout'); }, 1500);
+      var req = indexedDB.open('mdn_test_db', 1);
+      req.onupgradeneeded = function (e) {
+        var db = e.target.result;
+        if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      };
+      req.onerror = function () { finish('open error'); };
+      req.onsuccess = function (e) {
+        var db = e.target.result;
+        var tx = db.transaction('kv', 'readwrite');
+        var st = tx.objectStore('kv');
+        st.put('hello_idb', 'k1');
+        var gr = st.get('k1');
+        gr.onsuccess = function () { finish(gr.result === 'hello_idb'); };
+        gr.onerror = function () { finish('get error'); };
+      };
+    });
+  });
+
+  function renderFinal() {
+    var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
+    document.getElementById('summary').textContent = sum;
+    var fails = results.filter(function (s) { return s.indexOf('FAIL') === 0; });
+    var passes = results.filter(function (s) { return s.indexOf('PASS') === 0; });
+    document.getElementById('out').textContent = fails.concat(passes).join('\n');
+    console.warn(sum);
+  }
+
+  Promise.all(asyncTests.map(function (t) {
+    return Promise.resolve().then(t.fn).then(
+      function (r) {
+        if (r === true) {
+          pass++;
+          results.push('PASS ' + t.name);
+        } else {
+          fail++;
+          results.push('FAIL ' + t.name + ' => ' + String(r));
+          console.warn('MDN_FAIL: ' + t.name + ' => ' + String(r));
+        }
+      },
+      function (err) {
+        fail++;
+        results.push('FAIL ' + t.name + ' => ' + err);
+        console.warn('MDN_FAIL: ' + t.name + ' => ' + err);
+      }
+    );
+  })).then(renderFinal, renderFinal);
 })();
 </script>
 </body>
