@@ -1465,6 +1465,17 @@ method Window::clearInterval()
 	return 0;
 %}
 
+getter Window::history()
+%{
+	if (duk_get_global_string(ctx, "__nsGetHistory") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_call(ctx, 0);
+		return 1;
+	}
+	duk_pop(ctx);
+	return 0;
+%}
+
 getter Window::onabort();
 setter Window::onabort();
 getter Window::onafterprint();

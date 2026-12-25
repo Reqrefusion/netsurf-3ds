@@ -1376,8 +1376,8 @@ method CanvasRenderingContext2D::getImageData()
 	copyop.dst.height = idpriv->height;
 
 	/* Copying to top/left of our new bitmap */
-	copyop.dst_x = 0;
-	copyop.dst_y = 0;
+	copyop.dst_x = -x;
+	copyop.dst_y = -y;
 
 	/* Copying from x,y for width,height */
 	copyop.x1 = x;

@@ -239,3 +239,15 @@ getter HTMLElement::style()
 	}
 	return 1;
 %}
+
+getter HTMLElement::dataset()
+%{
+	if (duk_get_global_string(ctx, "__nsGetDataset") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_push_this(ctx);
+		duk_call(ctx, 1);
+		return 1;
+	}
+	duk_pop(ctx);
+	return 0;
+%}

@@ -70,6 +70,31 @@
                 })).then(resolve, reject);
             });
         });
+        provide(g.Promise, 'any', function (values) {
+            var P = this;
+            return new P(function (resolve, reject) {
+                var list = Array.from(values || []);
+                if (!list.length) {
+                    var emptyErr = typeof g.AggregateError === 'function'
+                        ? new g.AggregateError([], 'All promises were rejected')
+                        : new Error('All promises were rejected');
+                    reject(emptyErr);
+                    return;
+                }
+                var errors = new Array(list.length), rejected = 0;
+                list.forEach(function (v, idx) {
+                    P.resolve(v).then(resolve, function (err) {
+                        errors[idx] = err;
+                        if (++rejected === list.length) {
+                            var agg = typeof g.AggregateError === 'function'
+                                ? new g.AggregateError(errors, 'All promises were rejected')
+                                : new Error('All promises were rejected');
+                            reject(agg);
+                        }
+                    });
+                });
+            });
+        });
     }
 
     /* Duktape stores UTF-16 code units internally. Encode scalar values

@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=320">
+<title>MDN Web API Suite</title>
+<style>
+body { font: 11px/1.3 sans-serif; margin: 4px; background: #fff; color: #111; }
+h1 { font-size: 13px; margin: 2px 0 4px; }
+#summary { font-weight: bold; padding: 3px 5px; background: #eef; border: 1px solid #99c; margin-bottom: 4px; }
+.ok { color: #060; }
+.fail { color: #b00; font-weight: bold; }
+pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
+</style>
+</head>
+<body>
+<h1>MDN Web API Runtime Audit</h1>
+<div id="summary">Running...</div>
+<div id="sandbox" data-init="hello" data-multi-word="42" class="alpha beta">
+  <span id="child1" class="item">one</span>
+  <span id="child2" class="item special">two</span>
+</div>
+<canvas id="cv" width="16" height="16"></canvas>
+<pre id="out"></pre>
+<script>
+(function () {
+  var results = [];
+  var pass = 0, fail = 0;
+
+  function test(name, fn) {
+    try {
+      var r = fn();
+      if (r === true) {
+        pass++;
+        results.push('PASS ' + name);
+      } else {
+        fail++;
+        results.push('FAIL ' + name + ' => ' + String(r));
+        console.warn('MDN_FAIL: ' + name + ' => ' + String(r));
+      }
+    } catch (e) {
+      fail++;
+      results.push('FAIL ' + name + ' => ' + e);
+      console.warn('MDN_FAIL: ' + name + ' => ' + e);
+    }
+  }
+
+  var sb = document.getElementById('sandbox');
+  var c1 = document.getElementById('child1');
+  var c2 = document.getElementById('child2');
+
+  /* 1. DOM Core & Selectors */
+  test('DOM.querySelector/All', function () {
+    return document.querySelector('#sandbox .special') === c2 &&
+           document.querySelectorAll('#sandbox .item').length === 2;
+  });
+  test('DOM.matches/closest', function () {
+    return c2.matches('.item.special') && c2.closest('#sandbox') === sb;
+  });
+  test('DOM.classList', function () {
+    sb.classList.add('gamma');
+    var a = sb.classList.contains('gamma');
+    sb.classList.toggle('gamma');
+    var b = !sb.classList.contains('gamma');
+    sb.classList.replace && sb.classList.replace('beta', 'beta2');
+    return a && b && sb.classList.contains('alpha');
+  });
+  test('DOM.dataset', function () {
+    if (!sb.dataset) return 'no dataset';
+    var ok1 = sb.dataset.init === 'hello' && sb.dataset.multiWord === '42';
+    sb.dataset.theme = 'dark';
+    var ok2 = sb.getAttribute('data-theme') === 'dark' && sb.dataset.theme === 'dark';
+    document.documentElement.dataset.theme = 'light';
+    var ok3 = document.documentElement.getAttribute('data-theme') === 'light';
+    delete sb.dataset.theme;
+    var ok4 = !sb.hasAttribute('data-theme');
+    return ok1 && ok2 && ok3 && ok4;
+  });
+  test('DOM.tagName_uppercase', function () {
+    return sb.tagName === 'DIV' && c1.tagName === 'SPAN';
+  });
+  test('DOM.insertAdjacentHTML', function () {
+    if (typeof sb.insertAdjacentHTML !== 'function') return 'missing';
+    sb.insertAdjacentHTML('beforeend', '<b id="adj">ok</b>');
+    var el = document.getElementById('adj');
+    var ok = !!el && el.textContent === 'ok';
+    if (el && el.remove) el.remove();
+    return ok && !document.getElementById('adj');
+  });
+  test('DOM.append/prepend/remove', function () {
+    var d = document.createElement('i');
+    d.id = 'app1';
+    sb.append(d);
+    var ok1 = sb.lastElementChild === d;
+    d.remove();
+    return ok1 && !document.getElementById('app1');
+  });
+  test('DOM.DOMParser', function () {
+    if (typeof DOMParser !== 'function') return 'missing DOMParser';
+    var p = new DOMParser();
+    var d = p.parseFromString('<div id="dp">hi</div>', 'text/html');
+    return !!d && !!d.getElementById && d.getElementById('dp') && d.getElementById('dp').textContent === 'hi';
+  });
+
+  /* 2. Events */
+  test('Events.CustomEvent', function () {
+    if (typeof CustomEvent !== 'function') return 'missing CustomEvent';
+    var got = null;
+    sb.addEventListener('myevt', function (e) { got = e.detail; });
+    var ce = new CustomEvent('myevt', { detail: { x: 7 }, bubbles: true });
+    sb.dispatchEvent(ce);
+    var hasInit = typeof ce.initCustomEvent === 'function';
+    return got && got.x === 7 && hasInit;
+  });
+  test('Events.MouseEvent.layerX/Y', function () {
+    var me = new MouseEvent('click', { clientX: 12, clientY: 34 });
+    return me.clientX === 12 && me.clientY === 34 &&
+           typeof me.layerX === 'number' && typeof me.layerY === 'number';
+  });
+
+  /* 3. Storage */
+  test('Storage.localStorage/sessionStorage', function () {
+    localStorage.setItem('mdn_k', 'v1');
+    var ok1 = localStorage.getItem('mdn_k') === 'v1';
+    localStorage.removeItem('mdn_k');
+    var ok2 = localStorage.getItem('mdn_k') === null;
+    if (typeof sessionStorage === 'undefined') return 'missing sessionStorage';
+    sessionStorage.setItem('sk', 'sv');
+    var ok3 = sessionStorage.getItem('sk') === 'sv';
+    sessionStorage.removeItem('sk');
+    return ok1 && ok2 && ok3;
+  });
+
+  /* 4. URL & Encoding & Base64 */
+  test('URL.URL_and_SearchParams', function () {
+    var u = new URL('/path?a=1&b=2#h', 'https://example.com');
+    var sp = new URLSearchParams('x=10&y=20');
+    sp.set('z', '30');
+    return u.hostname === 'example.com' && u.pathname === '/path' &&
+           u.searchParams.get('b') === '2' && sp.get('z') === '30';
+  });
+  test('Encoding.TextEncoder/Decoder', function () {
+    var enc = new TextEncoder().encode('merhaba');
+    var dec = new TextDecoder().decode(enc);
+    return enc.length === 7 && dec === 'merhaba';
+  });
+  test('Base64.atob/btoa', function () {
+    if (typeof btoa !== 'function' || typeof atob !== 'function') return 'missing';
+    return btoa('Hello 3DS!') === 'SGVsbG8gM0RTIQ==' && atob('SGVsbG8gM0RTIQ==') === 'Hello 3DS!';
+  });
+
+  /* 5. Fetch API Classes */
+  test('Fetch.Headers/Request/Response', function () {
+    if (typeof Headers !== 'function') return 'missing Headers';
+    var h = new Headers({ 'X-Test': '123' });
+    h.append('Accept', 'application/json');
+    var okH = h.get('x-test') === '123' && h.has('accept');
+    if (typeof Response !== 'function') return 'missing Response';
+    var r = new Response('{"a":1}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return okH && r.ok && r.status === 200 && typeof fetch === 'function';
+  });
+
+  /* 6. Timers, Microtasks, Promise, AbortController */
+  test('Async.Promise/queueMicrotask', function () {
+    return typeof Promise === 'function' &&
+           typeof Promise.all === 'function' &&
+           typeof Promise.allSettled === 'function' &&
+           typeof Promise.any === 'function' &&
+           typeof queueMicrotask === 'function';
+  });
+  test('Async.AbortController', function () {
+    if (typeof AbortController !== 'function') return 'missing';
+    var ac = new AbortController();
+    var fired = false;
+    ac.signal.addEventListener('abort', function () { fired = true; });
+    ac.abort('stop');
+    return ac.signal.aborted === true && fired;
+  });
+  test('Async.BroadcastChannel', function () {
+    if (typeof BroadcastChannel !== 'function') return 'missing BroadcastChannel';
+    var ch1 = new BroadcastChannel('mdn_bc');
+    var ch2 = new BroadcastChannel('mdn_bc');
+    var got = null;
+    ch2.onmessage = function (e) { got = e.data; };
+    ch1.postMessage('ping');
+    ch1.close(); ch2.close();
+    return got === 'ping';
+  });
+
+  /* 7. Crypto, Performance, History, Navigator */
+  test('Crypto.getRandomValues/randomUUID', function () {
+    if (typeof crypto !== 'object' || typeof crypto.getRandomValues !== 'function') return 'missing crypto';
+    var a = new Uint8Array(8);
+    crypto.getRandomValues(a);
+    var uuid = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '';
+    return a.length === 8 && uuid.length === 36;
+  });
+  test('Performance.now/navigation', function () {
+    return typeof performance === 'object' && typeof performance.now === 'function' &&
+           typeof performance.now() === 'number' &&
+           typeof performance.navigation === 'object' &&
+           typeof performance.navigation.type === 'number';
+  });
+  test('History.scrollRestoration', function () {
+    return typeof history === 'object' &&
+           (history.scrollRestoration === 'auto' || history.scrollRestoration === 'manual');
+  });
+  test('Navigator.permissions/userActivation/gpc/battery', function () {
+    var okP = navigator.permissions && typeof navigator.permissions.query === 'function';
+    var okU = navigator.userActivation && typeof navigator.userActivation.isActive === 'boolean' &&
+              typeof navigator.userActivation.hasBeenActive === 'boolean';
+    var okG = typeof navigator.globalPrivacyControl === 'boolean';
+    var okB = typeof navigator.getBattery === 'function';
+    if (!okP) return 'no permissions.query';
+    if (!okU) return 'no userActivation';
+    if (!okG) return 'no globalPrivacyControl';
+    if (!okB) return 'no getBattery';
+    return true;
+  });
+  test('Document.elementsFromPoint/pip', function () {
+    return typeof document.elementsFromPoint === 'function' &&
+           Array.isArray(document.elementsFromPoint(10, 10)) &&
+           typeof document.pictureInPictureEnabled === 'boolean';
+  });
+
+  /* 8. Media & Canvas */
+  test('Media.HTMLMediaElement.canPlayType', function () {
+    var v = document.createElement('video');
+    var a = document.createElement('audio');
+    return typeof v.canPlayType === 'function' && typeof a.canPlayType === 'function' &&
+           typeof v.canPlayType('video/mp4') === 'string';
+  });
+  test('Canvas.2D_core', function () {
+    var cv = document.getElementById('cv');
+    var ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 8, 8);
+    var id = ctx.getImageData(2, 2, 1, 1);
+    return id && id.data[0] === 255 && id.data[1] === 0 && id.data[3] === 255;
+  });
+
+  /* 9. CSSOM & Observers */
+  test('CSSOM.getComputedStyle/matchMedia', function () {
+    var cs = getComputedStyle(sb);
+    var mm = typeof matchMedia === 'function' ? matchMedia('(min-width: 100px)') : null;
+    return !!cs && typeof cs.getPropertyValue === 'function' && !!mm && typeof mm.matches === 'boolean';
+  });
+  test('Observers.Mutation/Resize/Intersection', function () {
+    return typeof ResizeObserver === 'function' &&
+           typeof IntersectionObserver === 'function' &&
+           typeof MutationObserver === 'function';
+  });
+
+  /* 10. JS ES6+ Builtins */
+  test('JS.ES6+_Object/Array/String', function () {
+    var okO = typeof Object.entries === 'function' && typeof Object.values === 'function' &&
+              typeof Object.fromEntries === 'function' && typeof Object.assign === 'function';
+    var okA = typeof Array.prototype.flat === 'function' && typeof Array.prototype.flatMap === 'function' &&
+              typeof Array.prototype.at === 'function' && typeof Array.prototype.includes === 'function';
+    var okS = typeof String.prototype.padStart === 'function' && typeof String.prototype.padEnd === 'function' &&
+              typeof String.prototype.replaceAll === 'function' && typeof String.prototype.trimStart === 'function';
+    if (!okO) return 'Object missing';
+    if (!okA) return 'Array missing';
+    if (!okS) return 'String missing';
+    return Object.fromEntries([['a', 1]]).a === 1 &&
+           [1, [2, 3]].flat().length === 3 &&
+           [10, 20, 30].at(-1) === 30 &&
+           '5'.padStart(3, '0') === '005' &&
+           'a-b-c'.replaceAll('-', '_') === 'a_b_c';
+  });
+
+  var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
+  document.getElementById('summary').textContent = sum;
+  var fails = results.filter(function (s) { return s.indexOf('FAIL') === 0; });
+  var passes = results.filter(function (s) { return s.indexOf('PASS') === 0; });
+  document.getElementById('out').textContent = fails.concat(passes).join('\n');
+  console.warn(sum);
+})();
+</script>
+</body>
+</html>

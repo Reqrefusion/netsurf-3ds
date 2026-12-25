@@ -1845,3 +1845,641 @@
 
     g.XMLHttpRequest = XMLHttpRequest;
 })(window);
+
+/* MDN Web API standards compliance layer */
+(function (g) {
+    var doc;
+    try { doc = g.document; } catch (e) { return; }
+    if (!doc) return;
+
+    /* 1. ES6+ String / Array / Object / Promise / Base64 / queueMicrotask */
+    try {
+        if (!String.prototype.padStart) {
+            String.prototype.padStart = function (len, pad) {
+                var s = String(this);
+                len = len >> 0;
+                if (s.length >= len) return s;
+                pad = pad === undefined ? ' ' : String(pad);
+                if (!pad) return s;
+                var need = len - s.length;
+                var out = '';
+                while (out.length < need) out += pad;
+                return out.slice(0, need) + s;
+            };
+        }
+        if (!String.prototype.padEnd) {
+            String.prototype.padEnd = function (len, pad) {
+                var s = String(this);
+                len = len >> 0;
+                if (s.length >= len) return s;
+                pad = pad === undefined ? ' ' : String(pad);
+                if (!pad) return s;
+                var need = len - s.length;
+                var out = '';
+                while (out.length < need) out += pad;
+                return s + out.slice(0, need);
+            };
+        }
+        if (!String.prototype.trimStart) {
+            String.prototype.trimStart = function () { return String(this).replace(/^\s+/, ''); };
+        }
+        if (!String.prototype.trimEnd) {
+            String.prototype.trimEnd = function () { return String(this).replace(/\s+$/, ''); };
+        }
+        if (!String.prototype.trimLeft) String.prototype.trimLeft = String.prototype.trimStart;
+        if (!String.prototype.trimRight) String.prototype.trimRight = String.prototype.trimEnd;
+        if (!String.prototype.replaceAll) {
+            String.prototype.replaceAll = function (search, replacement) {
+                var s = String(this);
+                if (search instanceof RegExp) {
+                    if (search.flags && search.flags.indexOf('g') < 0)
+                        throw new TypeError('replaceAll requires global RegExp');
+                    return s.replace(search, replacement);
+                }
+                return s.split(String(search)).join(String(replacement));
+            };
+        }
+        if (!String.prototype.at) {
+            String.prototype.at = function (n) {
+                var s = String(this);
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += s.length;
+                return (n < 0 || n >= s.length) ? undefined : s.charAt(n);
+            };
+        }
+        if (!Array.prototype.at) {
+            Array.prototype.at = function (n) {
+                n = Math.trunc(n) || 0;
+                if (n < 0) n += this.length;
+                return (n < 0 || n >= this.length) ? undefined : this[n];
+            };
+        }
+        if (!Array.prototype.flat) {
+            Array.prototype.flat = function (depth) {
+                var d = depth === undefined ? 1 : Number(depth);
+                var out = [];
+                (function flatten(arr, cur) {
+                    for (var i = 0; i < arr.length; i++) {
+                        if (!(i in arr)) continue;
+                        if (Array.isArray(arr[i]) && cur > 0) flatten(arr[i], cur - 1);
+                        else out.push(arr[i]);
+                    }
+                })(this, d);
+                return out;
+            };
+        }
+        if (!Array.prototype.flatMap) {
+            Array.prototype.flatMap = function (fn, thisArg) {
+                return this.map(fn, thisArg).flat(1);
+            };
+        }
+        if (!Array.prototype.findLast) {
+            Array.prototype.findLast = function (fn, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                    if (fn.call(thisArg, this[i], i, this)) return this[i];
+                }
+                return undefined;
+            };
+        }
+        if (!Array.prototype.findLastIndex) {
+            Array.prototype.findLastIndex = function (fn, thisArg) {
+                for (var i = this.length - 1; i >= 0; i--) {
+                    if (fn.call(thisArg, this[i], i, this)) return i;
+                }
+                return -1;
+            };
+        }
+        if (!Object.fromEntries) {
+            Object.fromEntries = function (entries) {
+                var o = {};
+                if (!entries) return o;
+                for (var i = 0; i < entries.length; i++) {
+                    var pair = entries[i];
+                    if (pair) o[pair[0]] = pair[1];
+                }
+                return o;
+            };
+        }
+        if (!Object.hasOwn) {
+            Object.hasOwn = function (obj, prop) {
+                return Object.prototype.hasOwnProperty.call(obj, prop);
+            };
+        }
+        if (typeof g.AggregateError === 'undefined') {
+            g.AggregateError = function AggregateError(errors, message) {
+                var e = new Error(message || '');
+                e.name = 'AggregateError';
+                e.errors = Array.isArray(errors) ? errors.slice() : [];
+                return e;
+            };
+        }
+        if (g.Promise && !g.Promise.any) {
+            g.Promise.any = function (iterable) {
+                return new g.Promise(function (resolve, reject) {
+                    var list = Array.prototype.slice.call(iterable || []);
+                    if (list.length === 0) {
+                        reject(new g.AggregateError([], 'All promises were rejected'));
+                        return;
+                    }
+                    var errors = new Array(list.length), rejected = 0;
+                    list.forEach(function (item, idx) {
+                        g.Promise.resolve(item).then(resolve, function (err) {
+                            errors[idx] = err;
+                            if (++rejected === list.length) {
+                                reject(new g.AggregateError(errors, 'All promises were rejected'));
+                            }
+                        });
+                    });
+                });
+            };
+        }
+        if (typeof g.queueMicrotask !== 'function') {
+            g.queueMicrotask = function (cb) {
+                if (typeof cb !== 'function') throw new TypeError('Callback must be a function');
+                if (g.Promise) g.Promise.resolve().then(cb);
+                else g.setTimeout(cb, 0);
+            };
+        }
+    } catch (e) {}
+
+    /* 2. Element.dataset & Element.insertAdjacentHTML (called from native C bindings) */
+    try {
+        var toAttr = function (prop) {
+            return 'data-' + String(prop).replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); });
+        };
+        var toCamel = function (attr) {
+            return String(attr).slice(5).replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
+        };
+        Object.defineProperty(g, '__nsGetDataset', {
+            value: function (el) {
+                if (!el) return undefined;
+                if (el.__nsDataset) return el.__nsDataset;
+                var ds = new Proxy({}, {
+                    get: function (t, k) {
+                        if (typeof k !== 'string') return undefined;
+                        var v = el.getAttribute(toAttr(k));
+                        return v === null ? undefined : v;
+                    },
+                    set: function (t, k, v) {
+                        if (typeof k === 'string') el.setAttribute(toAttr(k), String(v));
+                        return true;
+                    },
+                    has: function (t, k) {
+                        return typeof k === 'string' && el.hasAttribute(toAttr(k));
+                    },
+                    deleteProperty: function (t, k) {
+                        if (typeof k === 'string') el.removeAttribute(toAttr(k));
+                        return true;
+                    },
+                    ownKeys: function () {
+                        var keys = [], attrs = el.attributes;
+                        if (attrs) {
+                            for (var i = 0; i < attrs.length; i++) {
+                                var n = attrs[i] && attrs[i].name;
+                                if (n && n.indexOf('data-') === 0) keys.push(toCamel(n));
+                            }
+                        }
+                        return keys;
+                    },
+                    getOwnPropertyDescriptor: function (t, k) {
+                        if (typeof k === 'string' && el.hasAttribute(toAttr(k))) {
+                            return { configurable: true, enumerable: true, writable: true, value: el.getAttribute(toAttr(k)) };
+                        }
+                        return undefined;
+                    }
+                });
+                el.__nsDataset = ds;
+                return ds;
+            },
+            configurable: true
+        });
+        Object.defineProperty(g, '__nsInsertAdjacentHTML', {
+            value: function (el, position, html) {
+                if (!el) return;
+                var pos = String(position || '').toLowerCase();
+                var tmp = doc.createElement('div');
+                tmp.innerHTML = String(html);
+                var nodes = [];
+                while (tmp.firstChild) {
+                    nodes.push(tmp.firstChild);
+                    tmp.removeChild(tmp.firstChild);
+                }
+                var i, parent = el.parentNode;
+                if (pos === 'beforebegin') {
+                    if (!parent) return;
+                    for (i = 0; i < nodes.length; i++) parent.insertBefore(nodes[i], el);
+                } else if (pos === 'afterbegin') {
+                    var first = el.firstChild;
+                    for (i = 0; i < nodes.length; i++) el.insertBefore(nodes[i], first);
+                } else if (pos === 'beforeend') {
+                    for (i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+                } else if (pos === 'afterend') {
+                    if (!parent) return;
+                    var next = el.nextSibling;
+                    for (i = 0; i < nodes.length; i++) parent.insertBefore(nodes[i], next);
+                }
+            },
+            configurable: true
+        });
+        var nsHistory = null;
+        Object.defineProperty(g, '__nsGetHistory', {
+            value: function () {
+                if (nsHistory) return nsHistory;
+                var sr = 'auto';
+                nsHistory = {
+                    length: 1,
+                    state: null,
+                    back: function () {},
+                    forward: function () {},
+                    go: function () {},
+                    pushState: function (state, title, url) { this.state = state; this.length++; },
+                    replaceState: function (state, title, url) { this.state = state; }
+                };
+                Object.defineProperty(nsHistory, 'scrollRestoration', {
+                    get: function () { return sr; },
+                    set: function (v) { if (v === 'auto' || v === 'manual') sr = v; },
+                    configurable: true
+                });
+                return nsHistory;
+            },
+            configurable: true
+        });
+    } catch (e) {}
+
+    /* 3. DOMParser */
+    try {
+        function findByIdRec(node, id) {
+            var c = node ? node.firstChild : null;
+            while (c) {
+                if (c.nodeType === 1) {
+                    if (c.id === id || (c.getAttribute && c.getAttribute('id') === id)) return c;
+                    var found = findByIdRec(c, id);
+                    if (found) return found;
+                }
+                c = c.nextSibling;
+            }
+            return null;
+        }
+        g.DOMParser = function DOMParser() {};
+        g.DOMParser.prototype.parseFromString = function (str, type) {
+            var root = doc.createElement('div');
+            root.innerHTML = String(str || '');
+            return {
+                documentElement: root,
+                body: root,
+                head: doc.createElement('head'),
+                nodeType: 9,
+                contentType: String(type || 'text/html'),
+                getElementById: function (id) {
+                    return findByIdRec(root, String(id));
+                },
+                querySelector: function (s) { return root.querySelector(s); },
+                querySelectorAll: function (s) { return root.querySelectorAll(s); },
+                getElementsByTagName: function (t) { return root.getElementsByTagName(t); },
+                getElementsByClassName: function (c) { return root.getElementsByClassName(c); }
+            };
+        };
+    } catch (e) {}
+
+    /* 4. CustomEvent & MouseEvent constructors + layerX/layerY */
+    try {
+        g.CustomEvent = function CustomEvent(type, params) {
+            params = params || {};
+            var evt;
+            try {
+                evt = doc.createEvent('Event');
+                evt.initEvent(String(type), !!params.bubbles, !!params.cancelable);
+            } catch (err) {
+                evt = { type: String(type), bubbles: !!params.bubbles, cancelable: !!params.cancelable,
+                        preventDefault: function () {}, stopPropagation: function () {} };
+            }
+            evt.detail = params.detail !== undefined ? params.detail : null;
+            evt.initCustomEvent = function (t, b, c, d) {
+                if (this.initEvent) this.initEvent(String(t), !!b, !!c);
+                this.detail = d !== undefined ? d : null;
+            };
+            return evt;
+        };
+        if (typeof g.MouseEvent !== 'undefined' && g.MouseEvent.prototype) {
+            var mp = g.MouseEvent.prototype;
+            if (!('layerX' in mp)) {
+                Object.defineProperty(mp, 'layerX', {
+                    get: function () { return typeof this.offsetX === 'number' ? this.offsetX : (this.clientX || 0); },
+                    configurable: true
+                });
+            }
+            if (!('layerY' in mp)) {
+                Object.defineProperty(mp, 'layerY', {
+                    get: function () { return typeof this.offsetY === 'number' ? this.offsetY : (this.clientY || 0); },
+                    configurable: true
+                });
+            }
+        }
+        var NativeMouseEvent = g.MouseEvent;
+        g.MouseEvent = function MouseEvent(type, params) {
+            params = params || {};
+            var evt;
+            try {
+                evt = doc.createEvent('Event');
+                evt.initEvent(String(type), !!params.bubbles, !!params.cancelable);
+            } catch (err) {
+                evt = { type: String(type), bubbles: !!params.bubbles, cancelable: !!params.cancelable,
+                        preventDefault: function () {}, stopPropagation: function () {} };
+            }
+            evt.clientX = Number(params.clientX || 0);
+            evt.clientY = Number(params.clientY || 0);
+            evt.screenX = Number(params.screenX || 0);
+            evt.screenY = Number(params.screenY || 0);
+            evt.pageX = evt.clientX;
+            evt.pageY = evt.clientY;
+            evt.offsetX = evt.clientX;
+            evt.offsetY = evt.clientY;
+            evt.layerX = evt.clientX;
+            evt.layerY = evt.clientY;
+            evt.button = Number(params.button || 0);
+            evt.buttons = Number(params.buttons || 0);
+            evt.ctrlKey = !!params.ctrlKey;
+            evt.shiftKey = !!params.shiftKey;
+            evt.altKey = !!params.altKey;
+            evt.metaKey = !!params.metaKey;
+            return evt;
+        };
+        if (NativeMouseEvent && NativeMouseEvent.prototype) {
+            g.MouseEvent.prototype = NativeMouseEvent.prototype;
+        }
+    } catch (e) {}
+
+    /* 5. Fetch API: Headers, Request, Response */
+    try {
+        if (typeof g.Headers !== 'function') {
+            g.Headers = function Headers(init) {
+                this._map = Object.create(null);
+                if (init instanceof Headers) {
+                    var self = this;
+                    init.forEach(function (v, k) { self.append(k, v); });
+                } else if (Array.isArray(init)) {
+                    for (var i = 0; i < init.length; i++) this.append(init[i][0], init[i][1]);
+                } else if (init && typeof init === 'object') {
+                    var ks = Object.keys(init);
+                    for (var j = 0; j < ks.length; j++) this.append(ks[j], init[ks[j]]);
+                }
+            };
+            g.Headers.prototype.append = function (name, value) {
+                var k = String(name).toLowerCase();
+                this._map[k] = (k in this._map) ? (this._map[k] + ', ' + String(value)) : String(value);
+            };
+            g.Headers.prototype.set = function (name, value) {
+                this._map[String(name).toLowerCase()] = String(value);
+            };
+            g.Headers.prototype.get = function (name) {
+                var k = String(name).toLowerCase();
+                return (k in this._map) ? this._map[k] : null;
+            };
+            g.Headers.prototype.has = function (name) {
+                return String(name).toLowerCase() in this._map;
+            };
+            g.Headers.prototype.delete = function (name) {
+                delete this._map[String(name).toLowerCase()];
+            };
+            g.Headers.prototype.forEach = function (fn, thisArg) {
+                var ks = Object.keys(this._map).sort();
+                for (var i = 0; i < ks.length; i++) fn.call(thisArg, this._map[ks[i]], ks[i], this);
+            };
+            g.Headers.prototype.keys = function () { return Object.keys(this._map).sort(); };
+            g.Headers.prototype.values = function () {
+                var self = this;
+                return Object.keys(this._map).sort().map(function (k) { return self._map[k]; });
+            };
+            g.Headers.prototype.entries = function () {
+                var self = this;
+                return Object.keys(this._map).sort().map(function (k) { return [k, self._map[k]]; });
+            };
+        }
+        if (typeof g.Request !== 'function') {
+            g.Request = function Request(input, init) {
+                init = init || {};
+                this.url = (input && typeof input === 'object' && input.url) ? input.url : String(input || '');
+                this.method = String(init.method || (input && input.method) || 'GET').toUpperCase();
+                this.headers = new g.Headers(init.headers || (input && input.headers));
+                this.body = init.body !== undefined ? init.body : null;
+                this.mode = init.mode || 'cors';
+                this.credentials = init.credentials || 'same-origin';
+                this.cache = init.cache || 'default';
+                this.redirect = init.redirect || 'follow';
+                this.signal = init.signal || null;
+            };
+            g.Request.prototype.clone = function () {
+                return new g.Request(this.url, {
+                    method: this.method, headers: this.headers, body: this.body,
+                    mode: this.mode, credentials: this.credentials, cache: this.cache,
+                    redirect: this.redirect, signal: this.signal
+                });
+            };
+        }
+        if (typeof g.Response !== 'function') {
+            g.Response = function Response(body, init) {
+                init = init || {};
+                this._body = body !== undefined && body !== null ? String(body) : '';
+                this.status = init.status !== undefined ? Number(init.status) : 200;
+                this.statusText = init.statusText !== undefined ? String(init.statusText) : '';
+                this.ok = this.status >= 200 && this.status < 300;
+                this.headers = new g.Headers(init.headers);
+                this.type = 'default';
+                this.url = '';
+                this.redirected = false;
+                this.bodyUsed = false;
+            };
+            g.Response.prototype.text = function () {
+                this.bodyUsed = true;
+                return g.Promise.resolve(this._body);
+            };
+            g.Response.prototype.json = function () {
+                this.bodyUsed = true;
+                try { return g.Promise.resolve(JSON.parse(this._body)); }
+                catch (e) { return g.Promise.reject(e); }
+            };
+            g.Response.prototype.arrayBuffer = function () {
+                this.bodyUsed = true;
+                var enc = new g.TextEncoder().encode(this._body);
+                return g.Promise.resolve(enc.buffer);
+            };
+            g.Response.prototype.clone = function () {
+                return new g.Response(this._body, {
+                    status: this.status, statusText: this.statusText, headers: this.headers
+                });
+            };
+            g.Response.json = function (data, init) {
+                init = init || {};
+                var h = new g.Headers(init.headers);
+                if (!h.has('content-type')) h.set('content-type', 'application/json');
+                return new g.Response(JSON.stringify(data), { status: init.status || 200, statusText: init.statusText || '', headers: h });
+            };
+        }
+    } catch (e) {}
+
+    /* 6. BroadcastChannel */
+    try {
+        var bcChannels = Object.create(null);
+        g.BroadcastChannel = function BroadcastChannel(name) {
+            this.name = String(name);
+            this.onmessage = null;
+            this.onmessageerror = null;
+            this._closed = false;
+            this._listeners = Object.create(null);
+            if (!bcChannels[this.name]) bcChannels[this.name] = [];
+            bcChannels[this.name].push(this);
+        };
+        g.BroadcastChannel.prototype.postMessage = function (data) {
+            if (this._closed) throw new Error('BroadcastChannel is closed');
+            var peers = (bcChannels[this.name] || []).slice();
+            for (var i = 0; i < peers.length; i++) {
+                var peer = peers[i];
+                if (peer === this || peer._closed) continue;
+                var ev = { type: 'message', data: data, origin: (g.location && g.location.origin) || '', target: peer };
+                if (typeof peer.onmessage === 'function') {
+                    try { peer.onmessage.call(peer, ev); } catch (e) {}
+                }
+                var ls = peer._listeners.message;
+                if (ls) {
+                    ls = ls.slice();
+                    for (var j = 0; j < ls.length; j++) {
+                        try { ls[j].call(peer, ev); } catch (e) {}
+                    }
+                }
+            }
+        };
+        g.BroadcastChannel.prototype.close = function () {
+            this._closed = true;
+            var list = bcChannels[this.name];
+            if (list) {
+                var idx = list.indexOf(this);
+                if (idx >= 0) list.splice(idx, 1);
+            }
+        };
+        g.BroadcastChannel.prototype.addEventListener = function (type, fn) {
+            if (typeof fn !== 'function') return;
+            if (!this._listeners[type]) this._listeners[type] = [];
+            if (this._listeners[type].indexOf(fn) < 0) this._listeners[type].push(fn);
+        };
+        g.BroadcastChannel.prototype.removeEventListener = function (type, fn) {
+            var list = this._listeners[type];
+            if (!list) return;
+            var idx = list.indexOf(fn);
+            if (idx >= 0) list.splice(idx, 1);
+        };
+    } catch (e) {}
+
+    /* 7. Web Crypto API (getRandomValues, randomUUID) */
+    try {
+        if (typeof g.crypto !== 'object' || !g.crypto) g.crypto = {};
+        if (typeof g.crypto.getRandomValues !== 'function') {
+            g.crypto.getRandomValues = function (arr) {
+                if (!arr || typeof arr.length !== 'number') throw new TypeError('Expected TypedArray');
+                var bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+                for (var i = 0; i < bytes.length; i++) {
+                    bytes[i] = (Math.random() * 256) | 0;
+                }
+                return arr;
+            };
+        }
+        if (typeof g.crypto.randomUUID !== 'function') {
+            g.crypto.randomUUID = function () {
+                var b = new Uint8Array(16);
+                g.crypto.getRandomValues(b);
+                b[6] = (b[6] & 0x0f) | 0x40;
+                b[8] = (b[8] & 0x3f) | 0x80;
+                var hex = '';
+                for (var i = 0; i < 16; i++) {
+                    var h = b[i].toString(16);
+                    if (h.length < 2) h = '0' + h;
+                    hex += h;
+                    if (i === 3 || i === 5 || i === 7 || i === 9) hex += '-';
+                }
+                return hex;
+            };
+        }
+    } catch (e) {}
+
+    /* 8. Performance.navigation, History.scrollRestoration, Navigator APIs, Document APIs */
+    try {
+        if (g.performance && typeof g.performance.navigation === 'undefined') {
+            g.performance.navigation = {
+                TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255,
+                type: 0, redirectCount: 0
+            };
+        }
+        if (g.history && typeof g.history.scrollRestoration === 'undefined') {
+            var sr = 'auto';
+            Object.defineProperty(g.history, 'scrollRestoration', {
+                get: function () { return sr; },
+                set: function (v) { if (v === 'auto' || v === 'manual') sr = v; },
+                configurable: true
+            });
+        }
+        if (g.navigator) {
+            if (!g.navigator.permissions) {
+                g.navigator.permissions = {
+                    query: function (desc) {
+                        var name = (desc && desc.name) ? String(desc.name) : '';
+                        return g.Promise.resolve({
+                            name: name, state: 'prompt', onchange: null,
+                            addEventListener: function () {}, removeEventListener: function () {}
+                        });
+                    }
+                };
+            }
+            if (!g.navigator.userActivation) {
+                var uaState = { isActive: false, hasBeenActive: false };
+                var markActive = function () { uaState.isActive = true; uaState.hasBeenActive = true; };
+                try {
+                    g.addEventListener('mousedown', markActive, true);
+                    g.addEventListener('keydown', markActive, true);
+                    g.addEventListener('click', markActive, true);
+                } catch (ignore) {}
+                g.navigator.userActivation = uaState;
+            }
+            if (typeof g.navigator.globalPrivacyControl === 'undefined') {
+                g.navigator.globalPrivacyControl = false;
+            }
+            if (typeof g.navigator.getBattery !== 'function') {
+                g.navigator.getBattery = function () {
+                    return g.Promise.resolve({
+                        charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1.0,
+                        onchargingchange: null, onchargingtimechange: null,
+                        ondischargingtimechange: null, onlevelchange: null,
+                        addEventListener: function () {}, removeEventListener: function () {}
+                    });
+                };
+            }
+        }
+        if (typeof doc.elementsFromPoint !== 'function') {
+            doc.elementsFromPoint = function (x, y) {
+                var out = [];
+                var el = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(x, y) : null;
+                while (el && el.nodeType === 1) {
+                    out.push(el);
+                    el = el.parentElement;
+                }
+                return out;
+            };
+        }
+        if (typeof doc.pictureInPictureEnabled === 'undefined') {
+            doc.pictureInPictureEnabled = false;
+        }
+        /* HTMLMediaElement.canPlayType */
+        var canPlay = function (type) {
+            var t = String(type || '').toLowerCase();
+            if (t.indexOf('video/mp4') === 0 || t.indexOf('audio/mpeg') === 0 || t.indexOf('audio/mp3') === 0)
+                return 'maybe';
+            return '';
+        };
+        var vp = Object.getPrototypeOf(doc.createElement('video'));
+        var ap = Object.getPrototypeOf(doc.createElement('audio'));
+        if (vp && typeof vp.canPlayType !== 'function') {
+            Object.defineProperty(vp, 'canPlayType', { value: canPlay, writable: true, configurable: true });
+        }
+        if (ap && ap !== vp && typeof ap.canPlayType !== 'function') {
+            Object.defineProperty(ap, 'canPlayType', { value: canPlay, writable: true, configurable: true });
+        }
+    } catch (e) {}
+})(window);

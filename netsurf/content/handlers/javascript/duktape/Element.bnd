@@ -496,6 +496,24 @@ getter Element::tagName()
 	return 1;
 %}
 
+method Element::insertAdjacentHTML()
+%{
+	if (duk_get_top(ctx) < 2) {
+		return 0;
+	}
+	if (duk_get_global_string(ctx, "__nsInsertAdjacentHTML") &&
+	    duk_is_callable(ctx, -1)) {
+		duk_push_this(ctx);
+		duk_dup(ctx, 0);
+		duk_dup(ctx, 1);
+		duk_call(ctx, 3);
+		duk_pop(ctx);
+		return 0;
+	}
+	duk_pop(ctx);
+	return 0;
+%}
+
 method Element::getElementsByClassName()
 %{
 	dom_nodelist *all = NULL;
