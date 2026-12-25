@@ -299,67 +299,97 @@ avif_cache_convert(struct content *c)
 		has_alpha = true;
 	}
 
-	bitmap = guit->bitmap->create(color_frm->width, color_frm->height,
-				      has_alpha ? BITMAP_NONE : BITMAP_OPAQUE);
-	if (bitmap == NULL)
-		goto cleanup;
-
-	pixels = guit->bitmap->get_buffer(bitmap);
-	if (pixels == NULL) {
-		guit->bitmap->destroy(bitmap);
-		bitmap = NULL;
-		goto cleanup;
-	}
-	rowstride = guit->bitmap->get_rowstride(bitmap);
-
-	sws = sws_getContext(color_frm->width, color_frm->height,
-			     (enum AVPixelFormat)color_frm->format,
-			     color_frm->width, color_frm->height,
-			     AV_PIX_FMT_RGBA, SWS_POINT, NULL, NULL, NULL);
-	if (sws == NULL) {
-		guit->bitmap->destroy(bitmap);
-		bitmap = NULL;
-		goto cleanup;
-	}
-
 	{
-		uint8_t *dst_planes[4] = { pixels, NULL, NULL, NULL };
-		int dst_strides[4] = { (int)rowstride, 0, 0, 0 };
-		sws_scale(sws, (const uint8_t * const *)color_frm->data,
-			  color_frm->linesize, 0, color_frm->height,
-			  dst_planes, dst_strides);
-	}
-
-	if (alpha_frm != NULL) {
-		int y, x;
-		enum AVPixelFormat af = (enum AVPixelFormat)alpha_frm->format;
-		bool is_16 = (af == AV_PIX_FMT_GRAY10LE ||
-			      af == AV_PIX_FMT_GRAY12LE ||
-			      af == AV_PIX_FMT_GRAY16LE ||
-			      af == AV_PIX_FMT_YUV420P10LE ||
-			      af == AV_PIX_FMT_YUV420P12LE ||
-			      af == AV_PIX_FMT_YUV444P10LE ||
-			      af == AV_PIX_FMT_YUV444P12LE);
-		int shift = (af == AV_PIX_FMT_GRAY10LE ||
-			     af == AV_PIX_FMT_YUV420P10LE ||
-			     af == AV_PIX_FMT_YUV444P10LE) ? 2 :
-			    (af == AV_PIX_FMT_GRAY12LE ||
-			     af == AV_PIX_FMT_YUV420P12LE ||
-			     af == AV_PIX_FMT_YUV444P12LE) ? 4 : 8;
-
-		for (y = 0; y < color_frm->height; y++) {
-			uint8_t *dst_row = pixels + (size_t)y * rowstride;
-			if (!is_16) {
-				const uint8_t *a_row = alpha_frm->data[0] +
-						(size_t)y * (size_t)alpha_frm->linesize[0];
-				for (x = 0; x < color_frm->width; x++)
-					dst_row[x * 4 + 3] = a_row[x];
+		int dst_w = color_frm->width;
+		int dst_h = color_frm->height;
+#ifdef __3DS__
+		/* Cap decoded AVIF bitmaps to 480px max dimension on 3DS (400px screen):
+		 * cuts RAM & per-frame scroll scaling work by 7x-16x while c->width/height
+		 * keep the original CSS layout dimensions. */
+		const int max_dim = 480;
+		if (dst_w > max_dim || dst_h > max_dim) {
+			if (dst_w >= dst_h) {
+				dst_h = (dst_h * max_dim) / dst_w;
+				dst_w = max_dim;
 			} else {
-				const uint16_t *a_row = (const uint16_t *)(const void *)
-						(alpha_frm->data[0] +
-						(size_t)y * (size_t)alpha_frm->linesize[0]);
-				for (x = 0; x < color_frm->width; x++)
-					dst_row[x * 4 + 3] = (uint8_t)(a_row[x] >> shift);
+				dst_w = (dst_w * max_dim) / dst_h;
+				dst_h = max_dim;
+			}
+			if (dst_w < 1) dst_w = 1;
+			if (dst_h < 1) dst_h = 1;
+		}
+#endif
+
+		bitmap = guit->bitmap->create(dst_w, dst_h,
+					      has_alpha ? BITMAP_NONE : BITMAP_OPAQUE);
+		if (bitmap == NULL)
+			goto cleanup;
+
+		pixels = guit->bitmap->get_buffer(bitmap);
+		if (pixels == NULL) {
+			guit->bitmap->destroy(bitmap);
+			bitmap = NULL;
+			goto cleanup;
+		}
+		rowstride = guit->bitmap->get_rowstride(bitmap);
+
+		sws = sws_getContext(color_frm->width, color_frm->height,
+				     (enum AVPixelFormat)color_frm->format,
+				     dst_w, dst_h,
+				     AV_PIX_FMT_RGBA, SWS_POINT, NULL, NULL, NULL);
+		if (sws == NULL) {
+			guit->bitmap->destroy(bitmap);
+			bitmap = NULL;
+			goto cleanup;
+		}
+
+		{
+			uint8_t *dst_planes[4] = { pixels, NULL, NULL, NULL };
+			int dst_strides[4] = { (int)rowstride, 0, 0, 0 };
+			sws_scale(sws, (const uint8_t * const *)color_frm->data,
+				  color_frm->linesize, 0, color_frm->height,
+				  dst_planes, dst_strides);
+		}
+
+		if (alpha_frm != NULL) {
+			int y, x;
+			int aw = alpha_frm->width;
+			int ah = alpha_frm->height;
+			enum AVPixelFormat af = (enum AVPixelFormat)alpha_frm->format;
+			bool is_16 = (af == AV_PIX_FMT_GRAY10LE ||
+				      af == AV_PIX_FMT_GRAY12LE ||
+				      af == AV_PIX_FMT_GRAY16LE ||
+				      af == AV_PIX_FMT_YUV420P10LE ||
+				      af == AV_PIX_FMT_YUV420P12LE ||
+				      af == AV_PIX_FMT_YUV444P10LE ||
+				      af == AV_PIX_FMT_YUV444P12LE);
+			int shift = (af == AV_PIX_FMT_GRAY10LE ||
+				     af == AV_PIX_FMT_YUV420P10LE ||
+				     af == AV_PIX_FMT_YUV444P10LE) ? 2 :
+				    (af == AV_PIX_FMT_GRAY12LE ||
+				     af == AV_PIX_FMT_YUV420P12LE ||
+				     af == AV_PIX_FMT_YUV444P12LE) ? 4 : 8;
+
+			for (y = 0; y < dst_h; y++) {
+				int sy = (y * ah) / dst_h;
+				uint8_t *dst_row = pixels + (size_t)y * rowstride;
+				if (!is_16) {
+					const uint8_t *a_row = alpha_frm->data[0] +
+							(size_t)sy * (size_t)alpha_frm->linesize[0];
+					if (dst_w == aw) {
+						for (x = 0; x < dst_w; x++)
+							dst_row[x * 4 + 3] = a_row[x];
+					} else {
+						for (x = 0; x < dst_w; x++)
+							dst_row[x * 4 + 3] = a_row[(x * aw) / dst_w];
+					}
+				} else {
+					const uint16_t *a_row = (const uint16_t *)(const void *)
+							(alpha_frm->data[0] +
+							(size_t)sy * (size_t)alpha_frm->linesize[0]);
+					for (x = 0; x < dst_w; x++)
+						dst_row[x * 4 + 3] = (uint8_t)(a_row[(x * aw) / dst_w] >> shift);
+				}
 			}
 		}
 	}

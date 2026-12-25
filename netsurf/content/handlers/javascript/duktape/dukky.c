@@ -1065,6 +1065,17 @@ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
 		return false;
 	}
 
+#ifdef __3DS__
+	/* Monolithic 256 KB+ JS bundles (e.g. obfuscated analytics/ad tags) stall
+	 * Duktape compilation on ARM11 for 25-60+ seconds. Skip them so pages
+	 * finish loading promptly while normal site scripts and 3DS games run. */
+	if (txtlen > 256 * 1024) {
+		NSLOG(dukky, INFO, "Skipping oversized %"PRIsizet"-byte script on 3DS: %s",
+		      txtlen, name != NULL ? name : "?inline?");
+		return false;
+	}
+#endif
+
 	if (thread->pending_destroy) {
 		NSLOG(dukky, DEEPDEBUG, "Skipping exec call because thread is dead");
 		return false;
