@@ -413,10 +413,23 @@ sw_audio_pump(VideoModule *vm)
             continue;
         n = avail < SW_AUDIO_BUF_FRAMES ? (int)avail : SW_AUDIO_BUF_FRAMES;
 
-        for (j = 0; j < n; j++) {
-            unsigned idx = (vm->ring_r + (unsigned)j) & (SW_RING_FRAMES - 1);
-            vm->abuf[i][j * 2] = vm->ring[idx * 2];
-            vm->abuf[i][j * 2 + 1] = vm->ring[idx * 2 + 1];
+        if (vm->volume > 1.0f) {
+            float g = vm->volume;
+            for (j = 0; j < n; j++) {
+                unsigned idx = (vm->ring_r + (unsigned)j) & (SW_RING_FRAMES - 1);
+                int l = (int)(vm->ring[idx * 2] * g);
+                int r = (int)(vm->ring[idx * 2 + 1] * g);
+                if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+                if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+                vm->abuf[i][j * 2] = (int16_t)l;
+                vm->abuf[i][j * 2 + 1] = (int16_t)r;
+            }
+        } else {
+            for (j = 0; j < n; j++) {
+                unsigned idx = (vm->ring_r + (unsigned)j) & (SW_RING_FRAMES - 1);
+                vm->abuf[i][j * 2] = vm->ring[idx * 2];
+                vm->abuf[i][j * 2 + 1] = vm->ring[idx * 2 + 1];
+            }
         }
         vm->ring_r += (unsigned)n;
 
@@ -1478,12 +1491,13 @@ video_module_set_volume(VideoModule *vm, float volume)
     if (vm == NULL)
         return;
     if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
+    if (volume > 2.0f) volume = 2.0f;
     vm->volume = volume;
     if (vm->ndsp_ok) {
+        float hw = volume > 1.0f ? 1.0f : volume;
         memset(mix, 0, sizeof(mix));
-        mix[0] = volume;
-        mix[1] = volume;
+        mix[0] = hw;
+        mix[1] = hw;
         ndspChnSetMix(0, mix);
     }
 }

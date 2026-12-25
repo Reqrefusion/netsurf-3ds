@@ -9616,6 +9616,19 @@ fb_spaced_label(nsfb_t *surface, nsfb_bbox_t *visible,
 	fb_draw_spaced_label(surface, visible, x0, y0, x1, y1, size, ink, label, centered, false);
 }
 
+void
+fb_3ds_draw_label(nsfb_t *surface, const nsfb_bbox_t *visible,
+		int x0, int y0, int x1, int y1, int size,
+		uint32_t ink, const char *label, bool centered)
+{
+	nsfb_bbox_t box;
+
+	if (surface == NULL || visible == NULL || label == NULL || label[0] == '\0')
+		return;
+	box = *visible;
+	fb_spaced_label(surface, &box, x0, y0, x1, y1, size, ink, label, centered);
+}
+
 static void
 fb_draw_spaced_label(nsfb_t *surface, nsfb_bbox_t *visible,
 		int x0, int y0, int x1, int y1, int size,

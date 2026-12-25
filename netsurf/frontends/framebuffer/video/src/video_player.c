@@ -141,7 +141,11 @@ static int v_dl_pct;
 static char v_dl_path[64];
 static nsfb_colour_t v_pixels[VP_W * VP_TOP_H];
 
-static char v_time_shown[64];static bool v_need_redraw;
+static char v_time_shown[64];
+static char v_title_text[64];
+static char v_status_text[192];
+static char v_vol_text[24];
+static bool v_need_redraw;
 static uint32_t v_last_frame_id;
 
 static void vp_update_progress(void);
@@ -174,19 +178,6 @@ vp_clamp(int v, int lo, int hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static const uint8_t vp_digit[10][5] = {
-    { 7, 5, 5, 5, 7 },
-    { 2, 6, 2, 2, 7 },
-    { 7, 1, 7, 4, 7 },
-    { 7, 1, 7, 1, 7 },
-    { 5, 5, 7, 1, 1 },
-    { 7, 4, 7, 1, 7 },
-    { 7, 4, 7, 5, 7 },
-    { 7, 1, 2, 2, 2 },
-    { 7, 5, 7, 5, 7 },
-    { 7, 5, 7, 1, 7 }
-};
-
 static void
 vp_fill_round(nsfb_t *nsfb, int x, int y, int w, int h, int r,
         nsfb_colour_t c)
@@ -197,26 +188,8 @@ vp_fill_round(nsfb_t *nsfb, int x, int y, int w, int h, int r,
 }
 
 static void
-vp_draw_digit(nsfb_t *nsfb, int x, int y, int d, int s, nsfb_colour_t c)
-{
-    int row, col;
-    nsfb_bbox_t b;
-
-    if (d < 0 || d > 9)
-        return;
-    for (row = 0; row < 5; row++) {
-        for (col = 0; col < 3; col++) {
-            if ((vp_digit[d][row] & (4 >> col)) == 0)
-                continue;
-            b = (nsfb_bbox_t) { x + col * s, y + row * s,
-                    x + (col + 1) * s, y + (row + 1) * s };
-            nsfb_plot_rectangle_fill(nsfb, &b, c);
-        }
-    }
-}
-
-static void
-vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
+vp_draw_icon(nsfb_t *nsfb, const nsfb_bbox_t *bb, int kind,
+        int cx, int cy, nsfb_colour_t c)
 {
     nsfb_bbox_t b;
     nsfb_bbox_t line;
@@ -257,33 +230,33 @@ vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
     case VP_ICON_BACK10: {
         int tri[6];
 
-        /* Left-pointing double chevrons on the left, "10" neatly on the right. */
-        tri[0] = cx - 19; tri[1] = cy;
-        tri[2] = cx - 10; tri[3] = cy - 7;
-        tri[4] = cx - 10; tri[5] = cy + 7;
+        /* Left-pointing double chevrons on the left, smooth "10" on the right. */
+        tri[0] = cx - 18; tri[1] = cy;
+        tri[2] = cx - 10; tri[3] = cy - 6;
+        tri[4] = cx - 10; tri[5] = cy + 6;
         nsfb_plot_polygon(nsfb, tri, 3, c);
         tri[0] = cx - 10; tri[1] = cy;
-        tri[2] = cx - 1;  tri[3] = cy - 7;
-        tri[4] = cx - 1;  tri[5] = cy + 7;
+        tri[2] = cx - 2;  tri[3] = cy - 6;
+        tri[4] = cx - 2;  tri[5] = cy + 6;
         nsfb_plot_polygon(nsfb, tri, 3, c);
-        vp_draw_digit(nsfb, cx + 3, cy - 5, 1, 2, c);
-        vp_draw_digit(nsfb, cx + 11, cy - 5, 0, 2, c);
+        fb_3ds_draw_label(nsfb, bb, cx + 1, cy - 9, cx + 22, cy + 9,
+                13, c, "10", true);
         break;
     }
 
     case VP_ICON_FWD10: {
         int tri[6];
 
-        /* "10" on the left, right-pointing double chevrons on the right. */
-        vp_draw_digit(nsfb, cx - 18, cy - 5, 1, 2, c);
-        vp_draw_digit(nsfb, cx - 10, cy - 5, 0, 2, c);
-        tri[0] = cx + 1;  tri[1] = cy - 7;
-        tri[2] = cx + 1;  tri[3] = cy + 7;
+        /* Smooth "10" on the left, right-pointing double chevrons on the right. */
+        fb_3ds_draw_label(nsfb, bb, cx - 22, cy - 9, cx - 1, cy + 9,
+                13, c, "10", true);
+        tri[0] = cx + 2;  tri[1] = cy - 6;
+        tri[2] = cx + 2;  tri[3] = cy + 6;
         tri[4] = cx + 10; tri[5] = cy;
         nsfb_plot_polygon(nsfb, tri, 3, c);
-        tri[0] = cx + 10; tri[1] = cy - 7;
-        tri[2] = cx + 10; tri[3] = cy + 7;
-        tri[4] = cx + 19; tri[5] = cy;
+        tri[0] = cx + 10; tri[1] = cy - 6;
+        tri[2] = cx + 10; tri[3] = cy + 6;
+        tri[4] = cx + 18; tri[5] = cy;
         nsfb_plot_polygon(nsfb, tri, 3, c);
         break;
     }
@@ -379,9 +352,53 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             bb.x0 + 46, bb.y0 + VP_FOOTER_Y + 24 };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
 
+    /* Header title in smooth 3DS system font. */
+    fb_3ds_draw_label(nsfb, &bb, bb.x0 + 12, bb.y0 + 2, bb.x0 + 268,
+            bb.y0 + VP_HEADER_H - 2, 14, VP_TEXT,
+            v_title_text[0] != '\0' ? v_title_text : "Media", false);
+
+    /* Footer hint in smooth 3DS system font. */
+    fb_3ds_draw_label(nsfb, &bb, bb.x0 + 54, bb.y0 + VP_FOOTER_Y + 2,
+            bb.x1 - 8, bb.y1 - 2, 12, VP_MUTED,
+            "B Close   L/R Seek   U/D Boost", false);
+
     nsfb_plot_set_clip(nsfb, NULL);
     nsfb_update(nsfb, &bb);
     return 0;
+}
+
+static int
+vp_label_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+    const char *text = fbtk_get_userpw(widget);
+    nsfb_t *nsfb = fbtk_get_nsfb(widget);
+    nsfb_bbox_t bb;
+    bool centered = (widget == v_status);
+    int size = (widget == v_status) ? 14 : 13;
+    uint32_t ink = (widget == v_status) ? VP_TEXT : VP_MUTED;
+
+    (void)cbi;
+    if (nsfb == NULL || !fbtk_get_bbox(widget, &bb))
+        return 0;
+
+    nsfb_plot_set_clip(nsfb, &bb);
+    nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
+    if (text != NULL && text[0] != '\0') {
+        fb_3ds_draw_label(nsfb, &bb, bb.x0, bb.y0, bb.x1, bb.y1,
+                size, ink, text, centered);
+    }
+    nsfb_plot_set_clip(nsfb, NULL);
+    nsfb_update(nsfb, &bb);
+    return 0;
+}
+
+static void
+vp_set_status(const char *text)
+{
+    snprintf(v_status_text, sizeof(v_status_text), "%s",
+            text != NULL ? text : "");
+    if (v_status != NULL)
+        fbtk_request_redraw(v_status);
 }
 
 static int
@@ -409,18 +426,18 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
         nsfb_bbox_t bar = { bb.x0, VP_BOT_Y + VP_FOOTER_Y,
                 bb.x1, VP_BOT_Y + VP_BOT_H };
         fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
-        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+        vp_draw_icon(nsfb, &bb, kind, (bb.x0 + bb.x1) / 2,
                 (bb.y0 + bb.y1) / 2, VP_TEXT);
     } else if (kind == VP_ICON_CLOSE) {
         nsfb_bbox_t bar = { bb.x0, VP_BOT_Y, bb.x1, VP_BOT_Y + VP_HEADER_H };
         fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
         vp_draw_3ds_pill(nsfb, bb.x0, bb.y0, w, h, down);
-        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+        vp_draw_icon(nsfb, &bb, kind, (bb.x0 + bb.x1) / 2,
                 (bb.y0 + bb.y1) / 2 + (down ? 0 : -1), VP_TEXT);
     } else {
         nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
         vp_draw_3ds_pill(nsfb, bb.x0, bb.y0, w, h, down);
-        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+        vp_draw_icon(nsfb, &bb, kind, (bb.x0 + bb.x1) / 2,
                 (bb.y0 + bb.y1) / 2 + (down ? 0 : -1), VP_TEXT);
     }
 
@@ -469,7 +486,7 @@ vp_update_time(void)
     if (strcmp(text, v_time_shown) == 0)
         return;
     snprintf(v_time_shown, sizeof(v_time_shown), "%s", text);
-    fbtk_set_text(v_time, text);
+    fbtk_request_redraw(v_time);
 }
 
 static void
@@ -634,17 +651,17 @@ vp_dl_progress(void *clientp, curl_off_t dltotal, curl_off_t dlnow,
         int pct = (int)((dlnow * 100) / dltotal);
         if (pct != v_dl_pct) {
             v_dl_pct = pct;
-            snprintf(text, sizeof(text), "Downloading video... %d%%", pct);
-            fbtk_set_text(v_status, text);
+            snprintf(text, sizeof(text), "Downloading media... %d%%", pct);
+            vp_set_status(text);
             vp_set_progress_frac((double)dlnow / (double)dltotal);
         }
     } else if (dlnow > 0) {
         int pct = (int)(dlnow / 1024);
         if (pct != v_dl_pct) {
             v_dl_pct = pct;
-            snprintf(text, sizeof(text), "Downloading video... %d KB",
+            snprintf(text, sizeof(text), "Downloading media... %d KB",
                     pct);
-            fbtk_set_text(v_status, text);
+            vp_set_status(text);
         }
     }
     return 0;
@@ -712,7 +729,7 @@ vp_download_start(const char *url)
     v_dl_file = fopen(v_dl_path, "wb");
     if (v_dl_file == NULL) {
         snprintf(v_error, sizeof(v_error), "Cannot write to the SD card.");
-        fbtk_set_text(v_status, v_error);
+        vp_set_status(v_error);
         fb_video_log("download: cannot create %s", v_dl_path);
         return false;
     }
@@ -722,7 +739,7 @@ vp_download_start(const char *url)
     if (v_multi == NULL || v_easy == NULL) {
         vp_download_stop(true);
         snprintf(v_error, sizeof(v_error), "Could not start the download.");
-        fbtk_set_text(v_status, v_error);
+        vp_set_status(v_error);
         return false;
     }
 
@@ -744,7 +761,7 @@ vp_download_start(const char *url)
     if (curl_multi_add_handle(v_multi, v_easy) != CURLM_OK) {
         vp_download_stop(true);
         snprintf(v_error, sizeof(v_error), "Could not start the download.");
-        fbtk_set_text(v_status, v_error);
+        vp_set_status(v_error);
         return false;
     }
 
@@ -753,7 +770,7 @@ vp_download_start(const char *url)
     v_loading = true;
     vp_set_progress_frac(0.0);
     fbtk_set_mapping(v_progress, true);
-    fbtk_set_text(v_status, "Downloading video...");
+    vp_set_status("Downloading media...");
     fb_video_log("download: %s -> %s", url, v_dl_path);
     return true;
 }
@@ -910,7 +927,7 @@ vp_vol_bar_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     if (v_vm != NULL)
         vol = video_module_volume(v_vm);
     if (vol < 0.0f) vol = 0.0f;
-    if (vol > 1.0f) vol = 1.0f;
+    if (vol > 2.0f) vol = 2.0f;
 
     x = bb.x0;
     y = bb.y0;
@@ -923,7 +940,11 @@ vp_vol_bar_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     vp_fill_round(nsfb, x + 5, y + h / 2 - 3, w - 10, 6, 3, VP_TRACK_RIM);
     vp_fill_round(nsfb, x + 6, y + h / 2 - 2, w - 12, 4, 2, VP_TRACK);
 
-    fillw = (int)((w - 12) * vol);
+    /* Subtle 100% center mark (normal hardware volume vs >100% boost). */
+    b = (nsfb_bbox_t) { x + w / 2, y + h / 2 - 5, x + w / 2 + 1, y + h / 2 + 5 };
+    nsfb_plot_rectangle_fill(nsfb, &b, VP_CHROME_EDGE);
+
+    fillw = (int)((w - 12) * (vol / 2.0f));
     if (fillw >= 4) {
         fbtk_plot_rounded_gradient(nsfb, x + 6, y + h / 2 - 2,
                 fillw, 4, 2, VP_ACCENT_TOP, VP_ACCENT_BOT);
@@ -952,17 +973,14 @@ vp_update_volume_bar(void)
     if (v_vm != NULL)
         vol = video_module_volume(v_vm);
     if (vol < 0.0f) vol = 0.0f;
-    if (vol > 1.0f) vol = 1.0f;
+    if (vol > 2.0f) vol = 2.0f;
     pct = (int)(vol * 100.0f + 0.5f);
     if (pct == v_vol_pct_shown)
         return;
     v_vol_pct_shown = pct;
-    if (v_vol_label != NULL) {
-        char text[24];
-
-        snprintf(text, sizeof(text), "Vol %d%%", pct);
-        fbtk_set_text(v_vol_label, text);
-    }
+    snprintf(v_vol_text, sizeof(v_vol_text), "Boost %d%%", pct);
+    if (v_vol_label != NULL)
+        fbtk_request_redraw(v_vol_label);
     if (v_vol_bar != NULL)
         fbtk_request_redraw(v_vol_bar);
 }
@@ -983,7 +1001,7 @@ vp_vol_hot_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     frac = (double)cbi->x / (double)width;
     if (frac < 0.0) frac = 0.0;
     if (frac > 1.0) frac = 1.0;
-    video_module_set_volume(v_vm, (float)frac);
+    video_module_set_volume(v_vm, (float)(frac * 2.0));
     vp_update_volume_bar();
     return 1;
 }
@@ -1139,9 +1157,9 @@ vp_build_overlay(struct gui_window *gw)
             VP_BOT_W, VP_BOT_H, NULL);
     fbtk_set_handler(chrome, FBTK_CBT_REDRAW, vp_chrome_draw, NULL);
 
-    v_title = fbtk_create_text(v_window, VP_BOT_X + 12, VP_BOT_Y + 7,
-            258, 20, 0, VP_TEXT, false);
-    fbtk_set_text(v_title, "Media");
+    snprintf(v_title_text, sizeof(v_title_text), "Media");
+    snprintf(v_vol_text, sizeof(v_vol_text), "Boost 100%%");
+    snprintf(v_status_text, sizeof(v_status_text), "Opening media...");
 
     v_btn_close = vp_icon_button(v_window, VP_BOT_X + 274,
             VP_BOT_Y + 4, 38, 26, &v_icon_close, vp_close_click);
@@ -1153,8 +1171,9 @@ vp_build_overlay(struct gui_window *gw)
     fbtk_set_handler(v_progress, FBTK_CBT_POINTERMOVE, vp_seek_move, NULL);
     fbtk_set_mapping(v_progress, false);
 
-    v_time = fbtk_create_text(v_window, VP_BOT_X + 22, VP_BOT_Y + 67,
-            VP_BOT_W - 44, 18, VP_CARD, VP_MUTED, false);
+    v_time = fbtk_create_user(v_window, VP_BOT_X + 22, VP_BOT_Y + 67,
+            VP_BOT_W - 44, 18, v_time_shown);
+    fbtk_set_handler(v_time, FBTK_CBT_REDRAW, vp_label_draw, NULL);
 
     v_btn_back = vp_icon_button(v_window, VP_BOT_X + 34,
             VP_BOT_Y + 102, 70, 36, &v_icon_back, vp_back_click);
@@ -1163,12 +1182,12 @@ vp_build_overlay(struct gui_window *gw)
     v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 216,
             VP_BOT_Y + 102, 70, 36, &v_icon_fwd, vp_forward_click);
 
-    v_vol_label = fbtk_create_text(v_window, VP_BOT_X + 20,
-            VP_BOT_Y + 170, 68, 18, VP_CARD, VP_MUTED, false);
-    fbtk_set_text(v_vol_label, "Vol 100%");
+    v_vol_label = fbtk_create_user(v_window, VP_BOT_X + 18,
+            VP_BOT_Y + 169, 80, 18, v_vol_text);
+    fbtk_set_handler(v_vol_label, FBTK_CBT_REDRAW, vp_label_draw, NULL);
 
-    v_vol_bar = fbtk_create_user(v_window, VP_BOT_X + 90,
-            VP_BOT_Y + 169, 142, 18, NULL);
+    v_vol_bar = fbtk_create_user(v_window, VP_BOT_X + 100,
+            VP_BOT_Y + 169, 132, 18, NULL);
     fbtk_set_handler(v_vol_bar, FBTK_CBT_REDRAW, vp_vol_bar_draw, NULL);
     fbtk_set_handler(v_vol_bar, FBTK_CBT_CLICK, vp_vol_hot_click, NULL);
 
@@ -1177,18 +1196,16 @@ vp_build_overlay(struct gui_window *gw)
     v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 272,
             VP_BOT_Y + 165, 30, 26, &v_icon_volup, vp_vol_up_click);
 
-    v_status = fbtk_create_text(v_window, VP_BOT_X + 22,
-            VP_BOT_Y + 108, VP_BOT_W - 44, 24, VP_CARD, VP_TEXT, false);
-    fbtk_set_text(v_status, "Opening media...");
+    v_status = fbtk_create_user(v_window, VP_BOT_X + 20,
+            VP_BOT_Y + 106, VP_BOT_W - 40, 24, v_status_text);
+    fbtk_set_handler(v_status, FBTK_CBT_REDRAW, vp_label_draw, NULL);
 
-    /* Bottom 28px toolbar footer: left Back button (44px, aligned with toolbar) + right hint. */
+    /* Bottom 28px toolbar footer: left Back button (44px, aligned with toolbar). */
     v_btn_footer_back = vp_icon_button(v_window, VP_BOT_X,
             VP_BOT_Y + VP_FOOTER_Y + 2, 44, VP_FOOTER_H - 2,
             &v_icon_footer_back, vp_close_click);
-    v_hint = fbtk_create_text(v_window, VP_BOT_X + 56,
-            VP_BOT_Y + VP_FOOTER_Y + 5, VP_BOT_W - 64, 18,
-            0, VP_MUTED, false);
-    fbtk_set_text(v_hint, "B Close   L/R Seek   U/D Vol");
+    v_title = NULL;
+    v_hint = NULL;
 
     /* Map only after all children exist, then request one child so fbtk sets
      * the window's "redraw children" flag as well. */
@@ -1207,10 +1224,8 @@ vp_set_title(const char *path)
     const char *base;
     size_t len;
 
-    if (v_title == NULL)
-        return;
     if (path == NULL) {
-        fbtk_set_text(v_title, "Video");
+        snprintf(v_title_text, sizeof(v_title_text), "Media");
         return;
     }
 
@@ -1232,7 +1247,8 @@ vp_set_title(const char *path)
         title[28] = '.';
         title[29] = '\0';
     }
-    fbtk_set_text(v_title, title[0] != '\0' ? title : "Video");
+    snprintf(v_title_text, sizeof(v_title_text), "%s",
+            title[0] != '\0' ? title : "Media");
 }
 
 static bool
@@ -1244,7 +1260,7 @@ vp_attach(const char *path)
         snprintf(v_error, sizeof(v_error),
                 "%s", (err != NULL && err[0] != '\0') ? err : "Could not open media.");
         fbtk_set_mapping(v_status, true);
-        fbtk_set_text(v_status, v_error);
+        vp_set_status(v_error);
         fbtk_set_mapping(v_progress, false);
         vp_set_controls_visible(false);
         vp_set_play_label();
@@ -1256,7 +1272,7 @@ vp_attach(const char *path)
     fb_video_log("player: opened %s (%.1f s)",
             path, video_module_duration(v_vm));
     v_need_redraw = true;
-    fbtk_set_text(v_status, "");
+    vp_set_status("");
     fbtk_set_mapping(v_status, false);
     fbtk_set_mapping(v_progress, true);
     vp_set_controls_visible(true);
@@ -1320,7 +1336,7 @@ vp_download_poll(void)
                     "Downloaded file was empty.");
         }
         fbtk_set_mapping(v_status, true);
-        fbtk_set_text(v_status, v_error);
+        vp_set_status(v_error);
         fbtk_set_mapping(v_progress, false);
         return false;
     }

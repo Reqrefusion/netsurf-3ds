@@ -248,6 +248,16 @@ static void pump_audio(VideoModule *vm)
         if (sp <= 0)
             continue;
 
+        if (vm->volume > 1.0f) {
+            int total = sp * vm->aac.channels;
+            float g = vm->volume;
+            int k;
+            for (k = 0; k < total; k++) {
+                int s = (int)(vm->abuf[i][k] * g);
+                if (s > 32767) s = 32767; else if (s < -32768) s = -32768;
+                vm->abuf[i][k] = (int16_t)s;
+            }
+        }
         DSP_FlushDataCache(vm->abuf[i],
                 (u32)(sp * vm->aac.channels * 2));
         memset(wb, 0, sizeof(*wb));
@@ -679,13 +689,14 @@ void video_module_set_volume(VideoModule *vm, float volume)
         return;
     if (volume < 0.0f)
         volume = 0.0f;
-    if (volume > 1.0f)
-        volume = 1.0f;
+    if (volume > 2.0f)
+        volume = 2.0f;
     vm->volume = volume;
 
     if (vm->ndsp_ok) {
+        float hw = volume > 1.0f ? 1.0f : volume;
         memset(mix, 0, sizeof(mix));
-        mix[0] = mix[1] = volume;
+        mix[0] = mix[1] = hw;
         ndspChnSetMix(0, mix);
     }
 }

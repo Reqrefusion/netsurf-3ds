@@ -223,12 +223,17 @@ struct gui_window {
 extern struct gui_window *window_list;
 
 #ifdef __3DS__
+struct nsfb_s;
+struct nsfb_bbox_s;
 bool gui_3ds_handle_control(const struct nsfb_event_s *event);
 void gui_3ds_cancel_address_input(void);
 void gui_3ds_url_guide(struct fbtk_widget_s *widget);
 void gui_3ds_keyboard_motion(bool language, bool opening);
 void gui_3ds_key_sound(bool cancel);
 bool gui_3ds_toolbar_touch(struct fbtk_widget_s *target, bool down);
+void fb_3ds_draw_label(struct nsfb_s *surface, const struct nsfb_bbox_s *visible,
+		int x0, int y0, int x1, int y1, int size,
+		uint32_t ink, const char *label, bool centered);
 #endif
 
 void gui_resize(struct fbtk_widget_s *root, int width, int height);
