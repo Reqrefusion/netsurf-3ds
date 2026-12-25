@@ -50,10 +50,10 @@
 #define VP_CHROME_BOT 0xFFD9D6D2
 #define VP_CHROME_EDGE 0xFFABA49D
 #define VP_CHROME_RULE 0xFFC4BBB4
-#define VP_PANEL 0xFFF2EFED
-#define VP_CARD 0xFFFFFFFF
-#define VP_CARD_EDGE 0xFFD0C6BF
-#define VP_CARD_SHADOW 0xFFE2DDD8
+#define VP_PANEL 0xFFE8E8E8
+#define VP_CARD 0xFFF5F5F5
+#define VP_CARD_EDGE 0xFF939393
+#define VP_CARD_SHADOW 0xFFBABABA
 #define VP_BTN_TOP 0xFFFAF9F8
 #define VP_BTN_BOT 0xFFE2DED9
 #define VP_ACCENT 0xFFAB7527
@@ -305,11 +305,31 @@ vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
     }
 }
 
+static void
+vp_draw_3ds_pill(nsfb_t *surface, int x, int y, int w, int h, bool down)
+{
+    int r = (h - 2) / 2;
+
+    if (r > 20) r = 20;
+    if (r < 4) r = 4;
+    if (!down) {
+        vp_fill_round(surface, x, y + 3, w, h - 3, r - 1, 0xFFD1D1D1);
+        vp_fill_round(surface, x, y + 2, w, h - 3, r - 1, 0xFFB8B8B8);
+    }
+    vp_fill_round(surface, x, y + (down ? 1 : 0), w, h - 2, r, 0xFF777777);
+    vp_fill_round(surface, x + 1, y + 1 + (down ? 1 : 0), w - 2, h - 4, r - 1,
+            down ? 0xFFBCBCBC : 0xFFFFFFFF);
+    fbtk_plot_rounded_gradient(surface, x + 1, y + 3 + (down ? 1 : 0),
+            w - 2, h - 7, r > 2 ? r - 2 : 1,
+            down ? 0xFFC8C8C8 : 0xFFE9E9E9, 0xFFE4E4E4);
+}
+
 static int
 vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
     nsfb_t *nsfb = fbtk_get_nsfb(widget);
     nsfb_bbox_t bb, bar, rim;
+    int cx, cy, cw, ch;
 
     (void)cbi;
     if (nsfb == NULL || !fbtk_get_bbox(widget, &bb))
@@ -318,7 +338,7 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     nsfb_plot_set_clip(nsfb, &bb);
     nsfb_plot_rectangle_fill(nsfb, &bb, VP_PANEL);
 
-    /* Top header chrome bar matching the 3DS browser URL/toolbar gradient. */
+    /* Top header chrome bar matching the 3DS browser toolbar gradient. */
     bar = (nsfb_bbox_t) { bb.x0, bb.y0, bb.x1, bb.y0 + VP_HEADER_H };
     fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
     rim = (nsfb_bbox_t) { bb.x0, bb.y0, bb.x1, bb.y0 + 1 };
@@ -327,18 +347,20 @@ vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             bb.x1, bb.y0 + VP_HEADER_H };
     nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_EDGE);
 
-    /* Main white rounded card with crisp 1px 3DS border and subtle 1px shadow. */
-    vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 9,
-            VP_BOT_W - 20, VP_FOOTER_Y - VP_HEADER_H - 16, 8, VP_CARD_SHADOW);
-    vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 8,
-            VP_BOT_W - 20, VP_FOOTER_Y - VP_HEADER_H - 16, 8, VP_CARD_EDGE);
-    vp_fill_round(nsfb, bb.x0 + 11, bb.y0 + VP_HEADER_H + 9,
-            VP_BOT_W - 22, VP_FOOTER_Y - VP_HEADER_H - 18, 7, VP_CARD);
+    /* Authentic 3DS Internet Browser popup card frame (matching fb_3ds_menu_redraw). */
+    cx = bb.x0 + 8;
+    cy = bb.y0 + VP_HEADER_H + 7;
+    cw = VP_BOT_W - 16;
+    ch = VP_FOOTER_Y - VP_HEADER_H - 14;
+    vp_fill_round(nsfb, cx, cy + 3, cw, ch - 3, 10, 0xFFBABABA);
+    vp_fill_round(nsfb, cx, cy + 2, cw, ch - 2, 11, 0xFF727272);
+    vp_fill_round(nsfb, cx, cy,     cw, ch - 2, 11, 0xFF939393);
+    vp_fill_round(nsfb, cx + 1, cy + 1, cw - 2, ch - 4, 10, VP_CARD);
 
     /* Subtle divider above volume section inside the card when playing. */
     if (v_controls_visible) {
-        rim = (nsfb_bbox_t) { bb.x0 + 20, bb.y0 + 160, bb.x1 - 20, bb.y0 + 161 };
-        nsfb_plot_rectangle_fill(nsfb, &rim, 0xFFE6E1DC);
+        rim = (nsfb_bbox_t) { bb.x0 + 20, bb.y0 + 158, bb.x1 - 20, bb.y0 + 159 };
+        nsfb_plot_rectangle_fill(nsfb, &rim, 0xFFD5D5D5);
     }
 
     /* Bottom 28px toolbar chrome footer matching create_3ds_toolbar (divider at x=45). */
@@ -367,8 +389,9 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
     struct vp_icon_btn *btn = fbtk_get_userpw(widget);
     nsfb_t *nsfb = fbtk_get_nsfb(widget);
+    fbtk_widget_t *root = fbtk_get_root_widget(widget);
+    bool down = root != NULL && root->u.root.pressed == widget;
     nsfb_bbox_t bb;
-    nsfb_colour_t ink;
     int kind;
     int w, h;
 
@@ -391,33 +414,14 @@ vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     } else if (kind == VP_ICON_CLOSE) {
         nsfb_bbox_t bar = { bb.x0, VP_BOT_Y, bb.x1, VP_BOT_Y + VP_HEADER_H };
         fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
-        vp_fill_round(nsfb, bb.x0, bb.y0, w, h, 5, VP_CHROME_EDGE);
-        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 1, bb.y0 + 1,
-                w - 2, h - 2, 4, VP_BTN_TOP, VP_BTN_BOT);
+        vp_draw_3ds_pill(nsfb, bb.x0, bb.y0, w, h, down);
         vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
-                (bb.y0 + bb.y1) / 2, VP_TEXT);
-    } else if (kind == VP_ICON_PLAYPAUSE) {
-        nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, 11,
-                VP_CARD_SHADOW);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 2, 11,
-                VP_ACCENT_RIM);
-        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
-                w - 4, h - 4, 10, VP_ACCENT_TOP, VP_ACCENT_BOT);
-        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
-                (bb.y0 + bb.y1) / 2, VP_WHITE);
+                (bb.y0 + bb.y1) / 2 + (down ? 0 : -1), VP_TEXT);
     } else {
-        int rad = (kind == VP_ICON_VOLDN || kind == VP_ICON_VOLUP) ? 5 : 8;
-        ink = VP_TEXT;
         nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, rad,
-                VP_CARD_SHADOW);
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 2, rad,
-                VP_CHROME_EDGE);
-        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
-                w - 4, h - 4, rad - 1, VP_BTN_TOP, VP_BTN_BOT);
+        vp_draw_3ds_pill(nsfb, bb.x0, bb.y0, w, h, down);
         vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
-                (bb.y0 + bb.y1) / 2, ink);
+                (bb.y0 + bb.y1) / 2 + (down ? 0 : -1), VP_TEXT);
     }
 
     nsfb_plot_set_clip(nsfb, NULL);
@@ -1139,8 +1143,8 @@ vp_build_overlay(struct gui_window *gw)
             258, 20, 0, VP_TEXT, false);
     fbtk_set_text(v_title, "Media");
 
-    v_btn_close = vp_icon_button(v_window, VP_BOT_X + 278,
-            VP_BOT_Y + 4, 34, 26, &v_icon_close, vp_close_click);
+    v_btn_close = vp_icon_button(v_window, VP_BOT_X + 274,
+            VP_BOT_Y + 4, 38, 26, &v_icon_close, vp_close_click);
 
     v_progress = fbtk_create_user(v_window, VP_BOT_X + 18,
             VP_BOT_Y + 48, VP_BOT_W - 36, 18, NULL);
@@ -1152,26 +1156,26 @@ vp_build_overlay(struct gui_window *gw)
     v_time = fbtk_create_text(v_window, VP_BOT_X + 22, VP_BOT_Y + 67,
             VP_BOT_W - 44, 18, VP_CARD, VP_MUTED, false);
 
-    v_btn_back = vp_icon_button(v_window, VP_BOT_X + 42,
-            VP_BOT_Y + 97, 64, 46, &v_icon_back, vp_back_click);
-    v_play = vp_icon_button(v_window, VP_BOT_X + 124,
-            VP_BOT_Y + 89, 72, 62, &v_icon_play, vp_play_click);
-    v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 214,
-            VP_BOT_Y + 97, 64, 46, &v_icon_fwd, vp_forward_click);
+    v_btn_back = vp_icon_button(v_window, VP_BOT_X + 34,
+            VP_BOT_Y + 102, 70, 36, &v_icon_back, vp_back_click);
+    v_play = vp_icon_button(v_window, VP_BOT_X + 118,
+            VP_BOT_Y + 98, 84, 44, &v_icon_play, vp_play_click);
+    v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 216,
+            VP_BOT_Y + 102, 70, 36, &v_icon_fwd, vp_forward_click);
 
     v_vol_label = fbtk_create_text(v_window, VP_BOT_X + 20,
-            VP_BOT_Y + 171, 68, 18, VP_CARD, VP_MUTED, false);
+            VP_BOT_Y + 170, 68, 18, VP_CARD, VP_MUTED, false);
     fbtk_set_text(v_vol_label, "Vol 100%");
 
     v_vol_bar = fbtk_create_user(v_window, VP_BOT_X + 90,
-            VP_BOT_Y + 170, 144, 18, NULL);
+            VP_BOT_Y + 169, 142, 18, NULL);
     fbtk_set_handler(v_vol_bar, FBTK_CBT_REDRAW, vp_vol_bar_draw, NULL);
     fbtk_set_handler(v_vol_bar, FBTK_CBT_CLICK, vp_vol_hot_click, NULL);
 
-    v_btn_voldn = vp_icon_button(v_window, VP_BOT_X + 240,
-            VP_BOT_Y + 167, 30, 25, &v_icon_voldn, vp_vol_down_click);
-    v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 274,
-            VP_BOT_Y + 167, 30, 25, &v_icon_volup, vp_vol_up_click);
+    v_btn_voldn = vp_icon_button(v_window, VP_BOT_X + 238,
+            VP_BOT_Y + 165, 30, 26, &v_icon_voldn, vp_vol_down_click);
+    v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 272,
+            VP_BOT_Y + 165, 30, 26, &v_icon_volup, vp_vol_up_click);
 
     v_status = fbtk_create_text(v_window, VP_BOT_X + 22,
             VP_BOT_Y + 108, VP_BOT_W - 44, 24, VP_CARD, VP_TEXT, false);
