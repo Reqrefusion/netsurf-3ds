@@ -3567,8 +3567,9 @@ fb_video_banner_draw(struct gui_window *gw, fbtk_widget_t *widget)
 	}
 
 	nsfb_plot_set_clip(surface, &bar);
-	nsfb_plot_rectangle_fill(surface, &bar, FB_3DS_BUTTON_BORDER);
-	nsfb_plot_rectangle_fill(surface, &inner, FB_3DS_MENU_BG);
+	nsfb_plot_rectangle_fill(surface, &bar, FB_3DS_CONTROL_EDGE);
+	fbtk_plot_vertical_gradient(surface, &inner,
+			FB_3DS_CONTROL_LIGHT, FB_3DS_CONTROL_SHADE);
 	nsfb_plot_rectangle_fill(surface, &accent, FB_3DS_ACCENT);
 
 	triangle[0] = x + 14;

@@ -44,17 +44,30 @@
 #define VP_BOT_H 240
 
 #define VP_BG 0xFF101010
-#define VP_PANEL FB_3DS_MENU_BG
-#define VP_PANEL_DARK FB_3DS_MENU_HEADER
-#define VP_ACCENT FB_3DS_ACCENT
-#define VP_TEXT FB_3DS_MENU_TEXT
-#define VP_MUTED FB_3DS_STATUS_MUTED
-#define VP_BUTTON FB_3DS_BUTTON_BG
-#define VP_BUTTON_EDGE FB_3DS_BUTTON_BORDER
-#define VP_TOOL_FACE FB_3DS_STATUS_BG
-#define VP_TOOL_INK FB_3DS_STATUS_PRIMARY
-#define VP_TRACK FB_3DS_BUTTON_BORDER
+#define VP_AUDIO_BG_TOP 0xFF362D26
+#define VP_AUDIO_BG_BOT 0xFF201A16
+#define VP_CHROME_TOP 0xFFF4F3F2
+#define VP_CHROME_BOT 0xFFD9D6D2
+#define VP_CHROME_EDGE 0xFFABA49D
+#define VP_CHROME_RULE 0xFFC4BBB4
+#define VP_PANEL 0xFFF2EFED
+#define VP_CARD 0xFFFFFFFF
+#define VP_CARD_EDGE 0xFFD0C6BF
+#define VP_CARD_SHADOW 0xFFE2DDD8
+#define VP_BTN_TOP 0xFFFAF9F8
+#define VP_BTN_BOT 0xFFE2DED9
+#define VP_ACCENT 0xFFAB7527
+#define VP_ACCENT_TOP 0xFFC48E3F
+#define VP_ACCENT_BOT 0xFF8C5A1C
+#define VP_ACCENT_RIM 0xFF7A4D16
+#define VP_TEXT 0xFF322821
+#define VP_MUTED 0xFF73665A
+#define VP_TRACK 0xFFD9D4CF
+#define VP_TRACK_RIM 0xFFB8B0A8
 #define VP_WHITE 0xFFFFFFFF
+#define VP_HEADER_H 34
+#define VP_FOOTER_H 28
+#define VP_FOOTER_Y (VP_BOT_H - VP_FOOTER_H)
 
 #define VP_CACHE_DIR "sdmc:/3ds/video"
 #define VP_CACHE_PREFIX "sdmc:/3ds/video/.netsurf-cache"
@@ -84,14 +97,13 @@ static fbtk_widget_t *v_btn_close;
 static fbtk_widget_t *v_btn_voldn;
 static fbtk_widget_t *v_btn_volup;
 static fbtk_widget_t *v_vol_label;
-static fbtk_widget_t *v_vol_track;
-static fbtk_widget_t *v_vol_fill;
-static fbtk_widget_t *v_vol_hot;
+static fbtk_widget_t *v_vol_bar;
+static fbtk_widget_t *v_btn_footer_back;
 static double v_progress_frac;
 static double v_seek_preview;
 static bool v_seek_drag;
 static bool v_controls_visible;
-static int v_vol_width = -1;
+static int v_vol_pct_shown = -1;
 static bool v_active;
 static bool v_cache_used;
 static char v_cache_path[64];
@@ -103,7 +115,8 @@ enum {
     VP_ICON_BACK10,
     VP_ICON_FWD10,
     VP_ICON_VOLDN,
-    VP_ICON_VOLUP
+    VP_ICON_VOLUP,
+    VP_ICON_FOOTER_BACK
 };
 
 struct vp_icon_btn {
@@ -116,6 +129,7 @@ static struct vp_icon_btn v_icon_back = { VP_ICON_BACK10 };
 static struct vp_icon_btn v_icon_fwd = { VP_ICON_FWD10 };
 static struct vp_icon_btn v_icon_voldn = { VP_ICON_VOLDN };
 static struct vp_icon_btn v_icon_volup = { VP_ICON_VOLUP };
+static struct vp_icon_btn v_icon_footer_back = { VP_ICON_FOOTER_BACK };
 
 /* Remote download state. */
 static bool v_loading;
@@ -177,26 +191,9 @@ static void
 vp_fill_round(nsfb_t *nsfb, int x, int y, int w, int h, int r,
         nsfb_colour_t c)
 {
-    nsfb_bbox_t b;
-
     if (w < 2 || h < 2)
         return;
-    if (r * 2 > w) r = w / 2;
-    if (r * 2 > h) r = h / 2;
-    if (r < 1) r = 1;
-
-    b = (nsfb_bbox_t) { x + r, y, x + w - r, y + h };
-    nsfb_plot_rectangle_fill(nsfb, &b, c);
-    b = (nsfb_bbox_t) { x, y + r, x + w, y + h - r };
-    nsfb_plot_rectangle_fill(nsfb, &b, c);
-    b = (nsfb_bbox_t) { x, y, x + 2 * r, y + 2 * r };
-    nsfb_plot_ellipse_fill(nsfb, &b, c);
-    b = (nsfb_bbox_t) { x + w - 2 * r, y, x + w, y + 2 * r };
-    nsfb_plot_ellipse_fill(nsfb, &b, c);
-    b = (nsfb_bbox_t) { x, y + h - 2 * r, x + 2 * r, y + h };
-    nsfb_plot_ellipse_fill(nsfb, &b, c);
-    b = (nsfb_bbox_t) { x + w - 2 * r, y + h - 2 * r, x + w, y + h };
-    nsfb_plot_ellipse_fill(nsfb, &b, c);
+    fbtk_plot_rounded_gradient(nsfb, x, y, w, h, r, c, c);
 }
 
 static void
@@ -243,39 +240,63 @@ vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
         pen.stroke_width = 2;
         pen.stroke_colour = c;
         pen.stroke_pattern = 0;
-        line = (nsfb_bbox_t) { cx - 7, cy - 7, cx + 7, cy + 7 };
+        line = (nsfb_bbox_t) { cx - 5, cy - 5, cx + 5, cy + 5 };
         nsfb_plot_line(nsfb, &line, &pen);
-        line = (nsfb_bbox_t) { cx + 7, cy - 7, cx - 7, cy + 7 };
+        line = (nsfb_bbox_t) { cx + 5, cy - 5, cx - 5, cy + 5 };
         nsfb_plot_line(nsfb, &line, &pen);
         break;
 
-    case VP_ICON_BACK10:
-    case VP_ICON_FWD10: {
-        int dir = (kind == VP_ICON_BACK10) ? -1 : 1;
+    case VP_ICON_FOOTER_BACK: {
+        int tri[6] = { cx - 9, cy, cx - 1, cy - 6, cx - 1, cy + 6 };
+        nsfb_plot_polygon(nsfb, tri, 3, c);
+        b = (nsfb_bbox_t) { cx - 1, cy - 2, cx + 9, cy + 2 };
+        nsfb_plot_rectangle_fill(nsfb, &b, c);
+        break;
+    }
+
+    case VP_ICON_BACK10: {
         int tri[6];
 
-        tri[0] = cx - 18 * dir; tri[1] = cy - 8;
-        tri[2] = cx - 18 * dir; tri[3] = cy + 8;
-        tri[4] = cx - 8 * dir;  tri[5] = cy;
+        /* Left-pointing double chevrons on the left, "10" neatly on the right. */
+        tri[0] = cx - 19; tri[1] = cy;
+        tri[2] = cx - 10; tri[3] = cy - 7;
+        tri[4] = cx - 10; tri[5] = cy + 7;
         nsfb_plot_polygon(nsfb, tri, 3, c);
-        tri[0] = cx - 8 * dir;  tri[1] = cy - 8;
-        tri[2] = cx - 8 * dir;  tri[3] = cy + 8;
-        tri[4] = cx + 2 * dir;  tri[5] = cy;
+        tri[0] = cx - 10; tri[1] = cy;
+        tri[2] = cx - 1;  tri[3] = cy - 7;
+        tri[4] = cx - 1;  tri[5] = cy + 7;
         nsfb_plot_polygon(nsfb, tri, 3, c);
-        vp_draw_digit(nsfb, cx + 5, cy - 5, 1, 2, c);
-        vp_draw_digit(nsfb, cx + 13, cy - 5, 0, 2, c);
+        vp_draw_digit(nsfb, cx + 3, cy - 5, 1, 2, c);
+        vp_draw_digit(nsfb, cx + 11, cy - 5, 0, 2, c);
+        break;
+    }
+
+    case VP_ICON_FWD10: {
+        int tri[6];
+
+        /* "10" on the left, right-pointing double chevrons on the right. */
+        vp_draw_digit(nsfb, cx - 18, cy - 5, 1, 2, c);
+        vp_draw_digit(nsfb, cx - 10, cy - 5, 0, 2, c);
+        tri[0] = cx + 1;  tri[1] = cy - 7;
+        tri[2] = cx + 1;  tri[3] = cy + 7;
+        tri[4] = cx + 10; tri[5] = cy;
+        nsfb_plot_polygon(nsfb, tri, 3, c);
+        tri[0] = cx + 10; tri[1] = cy - 7;
+        tri[2] = cx + 10; tri[3] = cy + 7;
+        tri[4] = cx + 19; tri[5] = cy;
+        nsfb_plot_polygon(nsfb, tri, 3, c);
         break;
     }
 
     case VP_ICON_VOLDN:
-        b = (nsfb_bbox_t) { cx - 7, cy - 1, cx + 7, cy + 1 };
+        b = (nsfb_bbox_t) { cx - 5, cy - 1, cx + 5, cy + 1 };
         nsfb_plot_rectangle_fill(nsfb, &b, c);
         break;
 
     case VP_ICON_VOLUP:
-        b = (nsfb_bbox_t) { cx - 7, cy - 1, cx + 7, cy + 1 };
+        b = (nsfb_bbox_t) { cx - 5, cy - 1, cx + 5, cy + 1 };
         nsfb_plot_rectangle_fill(nsfb, &b, c);
-        b = (nsfb_bbox_t) { cx - 1, cy - 7, cx + 1, cy + 7 };
+        b = (nsfb_bbox_t) { cx - 1, cy - 5, cx + 1, cy + 5 };
         nsfb_plot_rectangle_fill(nsfb, &b, c);
         break;
 
@@ -285,50 +306,117 @@ vp_draw_icon(nsfb_t *nsfb, int kind, int cx, int cy, nsfb_colour_t c)
 }
 
 static int
+vp_chrome_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+    nsfb_t *nsfb = fbtk_get_nsfb(widget);
+    nsfb_bbox_t bb, bar, rim;
+
+    (void)cbi;
+    if (nsfb == NULL || !fbtk_get_bbox(widget, &bb))
+        return 0;
+
+    nsfb_plot_set_clip(nsfb, &bb);
+    nsfb_plot_rectangle_fill(nsfb, &bb, VP_PANEL);
+
+    /* Top header chrome bar matching the 3DS browser URL/toolbar gradient. */
+    bar = (nsfb_bbox_t) { bb.x0, bb.y0, bb.x1, bb.y0 + VP_HEADER_H };
+    fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
+    rim = (nsfb_bbox_t) { bb.x0, bb.y0, bb.x1, bb.y0 + 1 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
+    rim = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_HEADER_H - 1,
+            bb.x1, bb.y0 + VP_HEADER_H };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_EDGE);
+
+    /* Main white rounded card with subtle 3DS drop shadow and border. */
+    vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 9,
+            VP_BOT_W - 20, VP_FOOTER_Y - VP_HEADER_H - 16, 8, VP_CARD_SHADOW);
+    vp_fill_round(nsfb, bb.x0 + 10, bb.y0 + VP_HEADER_H + 8,
+            VP_BOT_W - 20, VP_FOOTER_Y - VP_HEADER_H - 16, 8, VP_CARD_EDGE);
+    vp_fill_round(nsfb, bb.x0 + 11, bb.y0 + VP_HEADER_H + 9,
+            VP_BOT_W - 22, VP_FOOTER_Y - VP_HEADER_H - 18, 7, VP_CARD);
+
+    /* Subtle divider above volume section inside the card. */
+    rim = (nsfb_bbox_t) { bb.x0 + 20, bb.y0 + 160, bb.x1 - 20, bb.y0 + 161 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, 0xFFE6E1DC);
+
+    /* Bottom 28px toolbar chrome footer matching create_3ds_toolbar. */
+    bar = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y, bb.x1, bb.y1 };
+    fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
+    rim = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y,
+            bb.x1, bb.y0 + VP_FOOTER_Y + 1 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_EDGE);
+    rim = (nsfb_bbox_t) { bb.x0, bb.y0 + VP_FOOTER_Y + 1,
+            bb.x1, bb.y0 + VP_FOOTER_Y + 2 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
+    rim = (nsfb_bbox_t) { bb.x0 + 52, bb.y0 + VP_FOOTER_Y + 4,
+            bb.x0 + 53, bb.y0 + VP_FOOTER_Y + 24 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_CHROME_RULE);
+    rim = (nsfb_bbox_t) { bb.x0 + 53, bb.y0 + VP_FOOTER_Y + 4,
+            bb.x0 + 54, bb.y0 + VP_FOOTER_Y + 24 };
+    nsfb_plot_rectangle_fill(nsfb, &rim, VP_WHITE);
+
+    nsfb_plot_set_clip(nsfb, NULL);
+    nsfb_update(nsfb, &bb);
+    return 0;
+}
+
+static int
 vp_icon_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
     struct vp_icon_btn *btn = fbtk_get_userpw(widget);
     nsfb_t *nsfb = fbtk_get_nsfb(widget);
     nsfb_bbox_t bb;
-    nsfb_colour_t face, edge, ink;
+    nsfb_colour_t ink;
     int kind;
+    int w, h;
 
     (void)cbi;
 
     if (btn == NULL || nsfb == NULL || !fbtk_get_bbox(widget, &bb))
         return 0;
     kind = btn->kind;
+    w = bb.x1 - bb.x0;
+    h = bb.y1 - bb.y0;
 
     nsfb_plot_set_clip(nsfb, &bb);
-    nsfb_plot_rectangle_fill(nsfb, &bb, VP_PANEL);
 
-    if (kind == VP_ICON_PLAYPAUSE || kind == VP_ICON_BACK10 ||
-            kind == VP_ICON_FWD10) {
-        face = VP_TOOL_FACE;
-        edge = FB_3DS_TOOL_FACE;
-        ink = VP_TOOL_INK;
+    if (kind == VP_ICON_FOOTER_BACK) {
+        nsfb_bbox_t bar = { bb.x0, VP_BOT_Y + VP_FOOTER_Y,
+                bb.x1, VP_BOT_Y + VP_BOT_H };
+        fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
+        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+                (bb.y0 + bb.y1) / 2, VP_TEXT);
     } else if (kind == VP_ICON_CLOSE) {
-        face = VP_PANEL_DARK;
-        edge = VP_BUTTON_EDGE;
-        ink = VP_MUTED;
+        nsfb_bbox_t bar = { bb.x0, VP_BOT_Y, bb.x1, VP_BOT_Y + VP_HEADER_H };
+        fbtk_plot_vertical_gradient(nsfb, &bar, VP_CHROME_TOP, VP_CHROME_BOT);
+        vp_fill_round(nsfb, bb.x0, bb.y0, w, h, 5, VP_CHROME_EDGE);
+        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 1, bb.y0 + 1,
+                w - 2, h - 2, 4, VP_BTN_TOP, VP_BTN_BOT);
+        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+                (bb.y0 + bb.y1) / 2, VP_TEXT);
+    } else if (kind == VP_ICON_PLAYPAUSE) {
+        nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, 12,
+                VP_CARD_SHADOW);
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 3, 12,
+                VP_ACCENT_RIM);
+        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
+                w - 4, h - 5, 11, VP_ACCENT_TOP, VP_ACCENT_BOT);
+        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+                (bb.y0 + bb.y1) / 2, VP_WHITE);
     } else {
-        face = VP_BUTTON;
-        edge = VP_BUTTON_EDGE;
+        int rad = (kind == VP_ICON_VOLDN || kind == VP_ICON_VOLUP) ? 5 : 8;
         ink = VP_TEXT;
+        nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 2, w - 2, h - 2, rad,
+                VP_CARD_SHADOW);
+        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1, w - 2, h - 3, rad,
+                VP_CHROME_EDGE);
+        fbtk_plot_rounded_gradient(nsfb, bb.x0 + 2, bb.y0 + 2,
+                w - 4, h - 5, rad - 1, VP_BTN_TOP, VP_BTN_BOT);
+        vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
+                (bb.y0 + bb.y1) / 2, ink);
     }
-
-    if (kind == VP_ICON_PLAYPAUSE) {
-        nsfb_bbox_t circle = { bb.x0 + 2, bb.y0 + 2, bb.x1 - 2, bb.y1 - 2 };
-        nsfb_plot_ellipse_fill(nsfb, &circle, face);
-    } else {
-        vp_fill_round(nsfb, bb.x0 + 1, bb.y0 + 1,
-                bb.x1 - bb.x0 - 2, bb.y1 - bb.y0 - 2, 7, edge);
-        vp_fill_round(nsfb, bb.x0 + 2, bb.y0 + 2,
-                bb.x1 - bb.x0 - 4, bb.y1 - bb.y0 - 6, 6, face);
-    }
-
-    vp_draw_icon(nsfb, kind, (bb.x0 + bb.x1) / 2,
-            (bb.y0 + bb.y1) / 2 - 1, ink);
 
     nsfb_plot_set_clip(nsfb, NULL);
     nsfb_update(nsfb, &bb);
@@ -430,18 +518,25 @@ vp_seek_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     if (frac > 1.0) frac = 1.0;
 
     nsfb_plot_set_clip(nsfb, &bb);
-    nsfb_plot_rectangle_fill(nsfb, &bb, VP_PANEL);
+    nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
 
-    b = (nsfb_bbox_t) { x + 4, y + h / 2 - 3, x + w - 4, y + h / 2 + 3 };
-    nsfb_plot_rectangle_fill(nsfb, &b, VP_TRACK);
+    vp_fill_round(nsfb, x + 5, y + h / 2 - 4, w - 10, 8, 4, VP_TRACK_RIM);
+    vp_fill_round(nsfb, x + 6, y + h / 2 - 3, w - 12, 6, 3, VP_TRACK);
 
-    fillw = (int)((w - 8) * frac);
-    if (fillw < 1) fillw = 1;
-    b = (nsfb_bbox_t) { x + 4, y + h / 2 - 3,
-            x + 4 + fillw, y + h / 2 + 3 };
-    nsfb_plot_rectangle_fill(nsfb, &b, VP_ACCENT);
+    fillw = (int)((w - 12) * frac);
+    if (fillw >= 4) {
+        fbtk_plot_rounded_gradient(nsfb, x + 6, y + h / 2 - 3,
+                fillw, 6, 3, VP_ACCENT_TOP, VP_ACCENT_BOT);
+    } else if (fillw > 0) {
+        b = (nsfb_bbox_t) { x + 6, y + h / 2 - 3,
+                x + 6 + fillw, y + h / 2 + 3 };
+        nsfb_plot_rectangle_fill(nsfb, &b, VP_ACCENT);
+    }
 
-    thumbx = x + 4 + fillw;
+    thumbx = x + 6 + fillw;
+    b = (nsfb_bbox_t) { thumbx - 6, y + h / 2 - 6,
+            thumbx + 6, y + h / 2 + 6 };
+    nsfb_plot_ellipse_fill(nsfb, &b, VP_CHROME_EDGE);
     b = (nsfb_bbox_t) { thumbx - 5, y + h / 2 - 5,
             thumbx + 5, y + h / 2 + 5 };
     nsfb_plot_ellipse_fill(nsfb, &b, VP_WHITE);
@@ -776,19 +871,22 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
             }
         }
     } else if (v_vm != NULL) {
-        /* Audio-only playback: draw a clean centered audio card + bars on the top screen. */
+        /* Audio-only playback: 3DS-styled top screen card with equalizer bars. */
         int cx = VP_W / 2;
         int cy = VP_TOP_H / 2;
-        int heights[5] = { 24, 48, 64, 40, 28 };
+        int heights[5] = { 26, 52, 70, 44, 30 };
         int i;
 
-        vp_fill_round(nsfb, cx - 72, cy - 52, 144, 104, 14, VP_PANEL_DARK);
-        vp_fill_round(nsfb, cx - 68, cy - 48, 136, 96, 12, VP_PANEL);
+        fbtk_plot_vertical_gradient(nsfb, &box, VP_AUDIO_BG_TOP, VP_AUDIO_BG_BOT);
+        vp_fill_round(nsfb, cx - 80, cy - 58, 160, 116, 14, VP_CHROME_EDGE);
+        fbtk_plot_rounded_gradient(nsfb, cx - 78, cy - 56, 156, 112, 13,
+                VP_CHROME_TOP, VP_CHROME_BOT);
+        vp_fill_round(nsfb, cx - 72, cy - 50, 144, 100, 10, VP_CARD);
         for (i = 0; i < 5; i++) {
             int bh = heights[i];
-            int bx = cx - 44 + i * 20;
-            nsfb_bbox_t bar = { bx, cy - bh / 2, bx + 10, cy + bh / 2 };
-            nsfb_plot_rectangle_fill(nsfb, &bar, VP_ACCENT);
+            int bx = cx - 48 + i * 21;
+            fbtk_plot_rounded_gradient(nsfb, bx, cy - bh / 2, 12, bh, 4,
+                    VP_ACCENT_TOP, VP_ACCENT_BOT);
         }
     }
 
@@ -797,33 +895,82 @@ vp_render_view(fbtk_widget_t *widget, fbtk_callback_info *cbi)
     return 0;
 }
 
+static int
+vp_vol_bar_draw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+{
+    nsfb_t *nsfb = fbtk_get_nsfb(widget);
+    nsfb_bbox_t bb, b;
+    float vol = 1.0f;
+    int x, y, w, h, fillw, thumbx;
+
+    (void)cbi;
+    if (nsfb == NULL || !fbtk_get_bbox(widget, &bb))
+        return 0;
+
+    if (v_vm != NULL)
+        vol = video_module_volume(v_vm);
+    if (vol < 0.0f) vol = 0.0f;
+    if (vol > 1.0f) vol = 1.0f;
+
+    x = bb.x0;
+    y = bb.y0;
+    w = bb.x1 - bb.x0;
+    h = bb.y1 - bb.y0;
+
+    nsfb_plot_set_clip(nsfb, &bb);
+    nsfb_plot_rectangle_fill(nsfb, &bb, VP_CARD);
+
+    vp_fill_round(nsfb, x + 5, y + h / 2 - 3, w - 10, 6, 3, VP_TRACK_RIM);
+    vp_fill_round(nsfb, x + 6, y + h / 2 - 2, w - 12, 4, 2, VP_TRACK);
+
+    fillw = (int)((w - 12) * vol);
+    if (fillw >= 4) {
+        fbtk_plot_rounded_gradient(nsfb, x + 6, y + h / 2 - 2,
+                fillw, 4, 2, VP_ACCENT_TOP, VP_ACCENT_BOT);
+    } else if (fillw > 0) {
+        b = (nsfb_bbox_t) { x + 6, y + h / 2 - 2,
+                x + 6 + fillw, y + h / 2 + 2 };
+        nsfb_plot_rectangle_fill(nsfb, &b, VP_ACCENT);
+    }
+
+    thumbx = x + 6 + fillw;
+    b = (nsfb_bbox_t) { thumbx - 5, y + h / 2 - 5,
+            thumbx + 5, y + h / 2 + 5 };
+    nsfb_plot_ellipse_fill(nsfb, &b, VP_CHROME_EDGE);
+    b = (nsfb_bbox_t) { thumbx - 4, y + h / 2 - 4,
+            thumbx + 4, y + h / 2 + 4 };
+    nsfb_plot_ellipse_fill(nsfb, &b, VP_WHITE);
+    b = (nsfb_bbox_t) { thumbx - 2, y + h / 2 - 2,
+            thumbx + 2, y + h / 2 + 2 };
+    nsfb_plot_ellipse_fill(nsfb, &b, VP_ACCENT);
+
+    nsfb_plot_set_clip(nsfb, NULL);
+    nsfb_update(nsfb, &bb);
+    return 0;
+}
+
 static void
 vp_update_volume_bar(void)
 {
     float vol = 1.0f;
-    int w;
     int pct;
 
-    if (v_vol_fill == NULL)
-        return;
     if (v_vm != NULL)
         vol = video_module_volume(v_vm);
     if (vol < 0.0f) vol = 0.0f;
     if (vol > 1.0f) vol = 1.0f;
     pct = (int)(vol * 100.0f + 0.5f);
+    if (pct == v_vol_pct_shown)
+        return;
+    v_vol_pct_shown = pct;
     if (v_vol_label != NULL) {
         char text[24];
 
         snprintf(text, sizeof(text), "Vol %d%%", pct);
         fbtk_set_text(v_vol_label, text);
     }
-    w = (int)(vol * 150.0f);
-    w = vp_clamp(w, 1, 150);
-    if (w == v_vol_width)
-        return;
-    v_vol_width = w;
-    fbtk_set_pos_and_size(v_vol_fill, VP_BOT_X + 92, VP_BOT_Y + 168,
-            w, 4);
+    if (v_vol_bar != NULL)
+        fbtk_request_redraw(v_vol_bar);
 }
 
 static int
@@ -958,8 +1105,7 @@ vp_set_controls_visible(bool show)
     if (v_btn_volup != NULL) fbtk_set_mapping(v_btn_volup, show);
     if (v_time != NULL) fbtk_set_mapping(v_time, show);
     if (v_vol_label != NULL) fbtk_set_mapping(v_vol_label, show);
-    if (v_vol_track != NULL) fbtk_set_mapping(v_vol_track, show);
-    if (v_vol_fill != NULL) fbtk_set_mapping(v_vol_fill, show);
+    if (v_vol_bar != NULL) fbtk_set_mapping(v_vol_bar, show);
     if (show)
         vp_update_volume_bar();
 }
@@ -967,13 +1113,13 @@ vp_set_controls_visible(bool show)
 static bool
 vp_build_overlay(struct gui_window *gw)
 {
-    fbtk_widget_t *fill;
+    fbtk_widget_t *chrome;
 
     v_time_shown[0] = '\0';
     v_progress_frac = 0.0;
     v_seek_preview = 0.0;
     v_seek_drag = false;
-    v_vol_width = -1;
+    v_vol_pct_shown = -1;
     v_need_redraw = true;
     v_last_frame_id = 0;
     v_controls_visible = false;
@@ -992,70 +1138,66 @@ vp_build_overlay(struct gui_window *gw)
     v_view = fbtk_create_user(v_window, 0, 0, VP_W, VP_TOP_H, NULL);
     fbtk_set_handler(v_view, FBTK_CBT_REDRAW, vp_render_view, NULL);
 
-    /* The lower screen holds the transport controls. */
-    fill = fbtk_create_fill(v_window, VP_BOT_X, VP_BOT_Y,
-            VP_BOT_W, VP_BOT_H, VP_PANEL);
-    (void)fill;
-    fbtk_create_fill(v_window, VP_BOT_X, VP_BOT_Y, VP_BOT_W, 2,
-            VP_ACCENT);
-    fbtk_create_fill(v_window, VP_BOT_X, VP_BOT_Y + VP_BOT_H - 2,
-            VP_BOT_W, 2, VP_BUTTON_EDGE);
+    /* Lower-screen 3DS chrome backdrop: gradient header, rounded card, 28px footer. */
+    chrome = fbtk_create_user(v_window, VP_BOT_X, VP_BOT_Y,
+            VP_BOT_W, VP_BOT_H, NULL);
+    fbtk_set_handler(chrome, FBTK_CBT_REDRAW, vp_chrome_draw, NULL);
 
-    v_title = fbtk_create_text(v_window, VP_BOT_X + 16, VP_BOT_Y + 8,
-            236, 20, VP_PANEL, VP_TEXT, false);
-    fbtk_set_text(v_title, "Video");
+    v_title = fbtk_create_text(v_window, VP_BOT_X + 12, VP_BOT_Y + 7,
+            258, 20, 0, VP_TEXT, false);
+    fbtk_set_text(v_title, "Media");
 
-    v_btn_close = vp_icon_button(v_window, VP_BOT_X + 272,
-            VP_BOT_Y + 8, 32, 28, &v_icon_close, vp_close_click);
+    v_btn_close = vp_icon_button(v_window, VP_BOT_X + 278,
+            VP_BOT_Y + 4, 34, 26, &v_icon_close, vp_close_click);
 
-    v_progress = fbtk_create_user(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 38, VP_BOT_W - 32, 14, NULL);
+    v_progress = fbtk_create_user(v_window, VP_BOT_X + 18,
+            VP_BOT_Y + 48, VP_BOT_W - 36, 18, NULL);
     fbtk_set_handler(v_progress, FBTK_CBT_REDRAW, vp_seek_draw, NULL);
     fbtk_set_handler(v_progress, FBTK_CBT_CLICK, vp_seek_click, NULL);
     fbtk_set_handler(v_progress, FBTK_CBT_POINTERMOVE, vp_seek_move, NULL);
     fbtk_set_mapping(v_progress, false);
 
-    v_time = fbtk_create_text(v_window, VP_BOT_X + 16, VP_BOT_Y + 52,
-            VP_BOT_W - 32, 18, VP_PANEL, VP_TEXT, false);
+    v_time = fbtk_create_text(v_window, VP_BOT_X + 22, VP_BOT_Y + 67,
+            VP_BOT_W - 44, 18, VP_CARD, VP_MUTED, false);
 
-    v_btn_back = vp_icon_button(v_window, VP_BOT_X + 48,
-            VP_BOT_Y + 78, 56, 48, &v_icon_back, vp_back_click);
-    v_play = vp_icon_button(v_window, VP_BOT_X + 116,
-            VP_BOT_Y + 70, 88, 88, &v_icon_play, vp_play_click);
-    v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 216,
-            VP_BOT_Y + 78, 56, 48, &v_icon_fwd, vp_forward_click);
+    v_btn_back = vp_icon_button(v_window, VP_BOT_X + 42,
+            VP_BOT_Y + 97, 64, 46, &v_icon_back, vp_back_click);
+    v_play = vp_icon_button(v_window, VP_BOT_X + 124,
+            VP_BOT_Y + 89, 72, 62, &v_icon_play, vp_play_click);
+    v_btn_fwd = vp_icon_button(v_window, VP_BOT_X + 214,
+            VP_BOT_Y + 97, 64, 46, &v_icon_fwd, vp_forward_click);
 
-    v_vol_label = fbtk_create_text(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 163, 72, 18, VP_PANEL, VP_MUTED, false);
-    fbtk_set_text(v_vol_label, "Volume");
+    v_vol_label = fbtk_create_text(v_window, VP_BOT_X + 20,
+            VP_BOT_Y + 171, 68, 18, VP_CARD, VP_MUTED, false);
+    fbtk_set_text(v_vol_label, "Vol 100%");
 
-    v_vol_track = fbtk_create_fill(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 167, 150, 6, VP_TRACK);
-    v_vol_fill = fbtk_create_fill(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 168, 1, 4, VP_ACCENT);
-    fbtk_set_mapping(v_vol_fill, false);
+    v_vol_bar = fbtk_create_user(v_window, VP_BOT_X + 90,
+            VP_BOT_Y + 170, 144, 18, NULL);
+    fbtk_set_handler(v_vol_bar, FBTK_CBT_REDRAW, vp_vol_bar_draw, NULL);
+    fbtk_set_handler(v_vol_bar, FBTK_CBT_CLICK, vp_vol_hot_click, NULL);
 
-    v_vol_hot = fbtk_create_user(v_window, VP_BOT_X + 92,
-            VP_BOT_Y + 163, 150, 14, NULL);
-    fbtk_set_handler(v_vol_hot, FBTK_CBT_CLICK, vp_vol_hot_click, NULL);
+    v_btn_voldn = vp_icon_button(v_window, VP_BOT_X + 240,
+            VP_BOT_Y + 167, 30, 25, &v_icon_voldn, vp_vol_down_click);
+    v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 274,
+            VP_BOT_Y + 167, 30, 25, &v_icon_volup, vp_vol_up_click);
 
-    v_btn_voldn = vp_icon_button(v_window, VP_BOT_X + 248,
-            VP_BOT_Y + 159, 28, 24, &v_icon_voldn, vp_vol_down_click);
-    v_btn_volup = vp_icon_button(v_window, VP_BOT_X + 280,
-            VP_BOT_Y + 159, 28, 24, &v_icon_volup, vp_vol_up_click);
+    v_status = fbtk_create_text(v_window, VP_BOT_X + 22,
+            VP_BOT_Y + 108, VP_BOT_W - 44, 24, VP_CARD, VP_TEXT, false);
+    fbtk_set_text(v_status, "Opening media...");
 
-    v_status = fbtk_create_text(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 187, VP_BOT_W - 32, 22, VP_PANEL, VP_TEXT, false);
-    fbtk_set_text(v_status, "Opening video...");
-
-    v_hint = fbtk_create_text(v_window, VP_BOT_X + 16,
-            VP_BOT_Y + 212, VP_BOT_W - 32, 18, VP_PANEL, VP_MUTED, false);
-    fbtk_set_text(v_hint, "B Close   L/R Seek   U/D Volume");
+    /* Bottom 28px toolbar footer: left Back button + right keybind hint. */
+    v_btn_footer_back = vp_icon_button(v_window, VP_BOT_X,
+            VP_BOT_Y + VP_FOOTER_Y + 2, 52, VP_FOOTER_H - 2,
+            &v_icon_footer_back, vp_close_click);
+    v_hint = fbtk_create_text(v_window, VP_BOT_X + 64,
+            VP_BOT_Y + VP_FOOTER_Y + 5, VP_BOT_W - 72, 18,
+            0, VP_MUTED, false);
+    fbtk_set_text(v_hint, "B Close   L/R Seek   U/D Vol");
 
     /* Map only after all children exist, then request one child so fbtk sets
      * the window's "redraw children" flag as well. */
     fbtk_set_mapping(v_window, true);
-    fbtk_request_redraw(v_time);
+    fbtk_request_redraw(v_window);
     vp_set_controls_visible(false);
 
     return true;
@@ -1118,6 +1260,7 @@ vp_attach(const char *path)
             path, video_module_duration(v_vm));
     v_need_redraw = true;
     fbtk_set_text(v_status, "");
+    fbtk_set_mapping(v_status, false);
     fbtk_set_mapping(v_progress, true);
     vp_set_controls_visible(true);
     vp_set_play_label();
@@ -1358,11 +1501,10 @@ fb_video_close(void)
     v_btn_voldn = NULL;
     v_btn_volup = NULL;
     v_vol_label = NULL;
-    v_vol_track = NULL;
-    v_vol_fill = NULL;
-    v_vol_hot = NULL;
+    v_vol_bar = NULL;
+    v_btn_footer_back = NULL;
     v_controls_visible = false;
-    v_vol_width = -1;
+    v_vol_pct_shown = -1;
 
     if (v_root != NULL)
         fbtk_request_redraw(v_root);
