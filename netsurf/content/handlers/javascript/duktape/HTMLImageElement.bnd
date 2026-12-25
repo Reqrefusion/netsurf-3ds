@@ -8,6 +8,28 @@
  *         http://www.opensource.org/licenses/mit-license
  */
 
+class HTMLImageElement {
+	prologue %{
+#include "utils/corestrings.h"
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "html/box.h"
+
+static struct hlcache_handle *
+dukky_img_content(dom_node *node)
+{
+	struct box *box = NULL;
+	if (node == NULL) return NULL;
+	if (dom_node_get_user_data(node,
+			corestring_dom___ns_key_box_node_data,
+			&box) == DOM_NO_ERR && box != NULL) {
+		return box->object;
+	}
+	return NULL;
+}
+%};
+};
+
 init HTMLImageElement(struct dom_html_element *html_image_element::html_element);
 
 getter HTMLImageElement::align();
@@ -34,7 +56,22 @@ setter HTMLImageElement::src();
 getter HTMLImageElement::useMap();
 setter HTMLImageElement::useMap();
 
-getter HTMLImageElement::height();
+getter HTMLImageElement::height()
+%{
+	dom_ulong h = 0;
+	if (dom_html_image_element_get_height(
+			(dom_html_image_element *)priv->parent.parent.parent.node, &h) != DOM_NO_ERR ||
+	    h == (dom_ulong)-1 || h == 0) {
+		h = 0;
+		struct hlcache_handle *c = dukky_img_content(priv->parent.parent.parent.node);
+		if (c != NULL) {
+			int ch = content_get_height(c);
+			if (ch > 0) h = (dom_ulong)ch;
+		}
+	}
+	duk_push_uint(ctx, (duk_uint_t)h);
+	return 1;
+%}
 setter HTMLImageElement::height();
 
 getter HTMLImageElement::hspace();
@@ -43,5 +80,43 @@ setter HTMLImageElement::hspace();
 getter HTMLImageElement::vspace();
 setter HTMLImageElement::vspace();
 
-getter HTMLImageElement::width();
+getter HTMLImageElement::width()
+%{
+	dom_ulong w = 0;
+	if (dom_html_image_element_get_width(
+			(dom_html_image_element *)priv->parent.parent.parent.node, &w) != DOM_NO_ERR ||
+	    w == (dom_ulong)-1 || w == 0) {
+		w = 0;
+		struct hlcache_handle *c = dukky_img_content(priv->parent.parent.parent.node);
+		if (c != NULL) {
+			int cw = content_get_width(c);
+			if (cw > 0) w = (dom_ulong)cw;
+		}
+	}
+	duk_push_uint(ctx, (duk_uint_t)w);
+	return 1;
+%}
 setter HTMLImageElement::width();
+
+getter HTMLImageElement::naturalWidth()
+%{
+	struct hlcache_handle *c = dukky_img_content(priv->parent.parent.parent.node);
+	int cw = (c != NULL) ? content_get_width(c) : 0;
+	duk_push_uint(ctx, (duk_uint_t)(cw > 0 ? cw : 0));
+	return 1;
+%}
+
+getter HTMLImageElement::naturalHeight()
+%{
+	struct hlcache_handle *c = dukky_img_content(priv->parent.parent.parent.node);
+	int ch = (c != NULL) ? content_get_height(c) : 0;
+	duk_push_uint(ctx, (duk_uint_t)(ch > 0 ? ch : 0));
+	return 1;
+%}
+
+getter HTMLImageElement::complete()
+%{
+	struct hlcache_handle *c = dukky_img_content(priv->parent.parent.parent.node);
+	duk_push_boolean(ctx, (c != NULL && content_get_bitmap(c) != NULL));
+	return 1;
+%}

@@ -1562,8 +1562,10 @@ mouse_action_drag_none(html_content *html,
 		content_broadcast(c, CONTENT_MSG_POINTER, &msg_data);
 	}
 
-	/* fire dom click event */
-	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL) {
+	/* fire DOM pointer/mouse events */
+	if (mas.node != NULL &&
+	    (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_CLICK_1 |
+		      BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_HOVER))) {
 		int sx = 0, sy = 0;
 		double dpi = FIXTOFLT(html->unit_len_ctx.device_dpi);
 		double px = dpi > 0 ? 96.0 / dpi : 1.0;
@@ -1571,10 +1573,22 @@ mouse_action_drag_none(html_content *html,
 		html_view_scroll(html, &sx, &sy);
 		cx = (int32_t)((x - sx) * px + 0.5);
 		cy = (int32_t)((y - sy) * px + 0.5);
-		if (!fire_dom_mouse_event(corestring_dom_click, mas.node, true, true, cx, cy, 0))
-			return NSERROR_OK;
-		if (mas.iframe == NULL && mas.link.url == NULL)
-			html_activate_input_label(html, mas.node);
+
+		if (mouse & BROWSER_MOUSE_PRESS_1) {
+			fire_dom_mouse_event(corestring_dom_mouseover, mas.node, true, true, cx, cy, 0);
+			fire_dom_mouse_event(corestring_dom_mousedown, mas.node, true, true, cx, cy, 0);
+		} else if (mouse & BROWSER_MOUSE_CLICK_1) {
+			fire_dom_mouse_event(corestring_dom_mouseup, mas.node, true, true, cx, cy, 0);
+			if (!fire_dom_mouse_event(corestring_dom_click, mas.node, true, true, cx, cy, 0))
+				return NSERROR_OK;
+			if (mas.iframe == NULL && mas.link.url == NULL)
+				html_activate_input_label(html, mas.node);
+		} else if (mouse & (BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_HOVER)) {
+			fire_dom_mouse_event(corestring_dom_mousemove, mas.node, true, true, cx, cy, 0);
+			if (mouse & BROWSER_MOUSE_HOLDING_1) {
+				fire_dom_mouse_event(corestring_dom_mouseover, mas.node, true, true, cx, cy, 0);
+			}
+		}
 	}
 
 	/* deferred actions that can cause this browser_window to be destroyed

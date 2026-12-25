@@ -488,13 +488,47 @@
             window.webkitCancelAnimationFrame = window.cancelAnimationFrame;
     } catch (e) {}
 
-    /* Legacy Image() constructor used for sprite preloading. */
+    /* Legacy Image() constructor used for sprite preloading.
+     * NetSurf only fetches image contents for elements present in the box tree,
+     * so detached Image() instances are parked in an off-screen pool once body exists. */
     try {
         if (typeof window.Image === 'undefined') {
+            var __nsImgPending = [];
+            var __nsImgPool = null;
+            var __nsFlushImgs = function () {
+                try {
+                    var body = doc.body;
+                    if (!body) return;
+                    if (!__nsImgPool) {
+                        __nsImgPool = doc.createElement('div');
+                        __nsImgPool.setAttribute('style',
+                            'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;visibility:hidden;pointer-events:none;');
+                        body.appendChild(__nsImgPool);
+                    }
+                    while (__nsImgPending.length > 0) {
+                        var im = __nsImgPending.shift();
+                        if (im && !im.parentNode) {
+                            __nsImgPool.appendChild(im);
+                        }
+                    }
+                } catch (e) {}
+            };
+            if (doc.addEventListener) {
+                doc.addEventListener('DOMContentLoaded', __nsFlushImgs, false);
+            }
+            if (window.addEventListener) {
+                window.addEventListener('load', __nsFlushImgs, false);
+            }
             window.Image = function (w, h) {
                 var img = doc.createElement('img');
                 if (w) img.width = w;
                 if (h) img.height = h;
+                __nsImgPending.push(img);
+                if (doc.body) {
+                    __nsFlushImgs();
+                } else {
+                    try { window.setTimeout(__nsFlushImgs, 0); } catch (e) {}
+                }
                 return img;
             };
         }
