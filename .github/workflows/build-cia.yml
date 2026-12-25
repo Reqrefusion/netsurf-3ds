@@ -94,15 +94,20 @@ jobs:
 
           rm -rf /tmp/3ds-deps
 
-      - name: Install makerom (${{ env.MAKEROM_VERSION }})
+      - name: Build & install makerom (${{ env.MAKEROM_VERSION }}) from source
         run: |
-          curl -fSL -o /tmp/makerom.zip \
-            "https://github.com/3DSGuy/Project_CTR/releases/download/makerom-${MAKEROM_VERSION}/makerom-${MAKEROM_VERSION}-ubuntu_x86_64.zip"
-          unzip -o /tmp/makerom.zip -d /tmp/makerom
-          MAKEROM_BIN="$(find /tmp/makerom -type f -name makerom | head -n 1)"
-          install -m 0755 "$MAKEROM_BIN" /usr/local/bin/makerom
-          rm -rf /tmp/makerom /tmp/makerom.zip
-          makerom --version || true
+          curl -fSL -o /tmp/project_ctr.tar.gz \
+            "https://github.com/3DSGuy/Project_CTR/archive/refs/tags/makerom-${MAKEROM_VERSION}.tar.gz"
+          tar -xzf /tmp/project_ctr.tar.gz -C /tmp
+          (
+            cd "/tmp/Project_CTR-makerom-${MAKEROM_VERSION}/makerom"
+            make -j"$(nproc)" deps
+            make -j"$(nproc)"
+            MAKEROM_BIN="$(find . -maxdepth 2 -type f -name makerom -perm -111 | head -n 1)"
+            install -m 0755 "$MAKEROM_BIN" /usr/local/bin/makerom
+          )
+          rm -rf /tmp/project_ctr.tar.gz "/tmp/Project_CTR-makerom-${MAKEROM_VERSION}"
+          makerom -h | head -n 5 || true
 
       - name: Build NetSurf 3DS (3DSX + Standard CIA + HiMem CIA)
         run: |
