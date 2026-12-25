@@ -250,6 +250,17 @@ static inline void nsjpeg__decode_client_fmt(
 	} while (cinfo->output_scanline != cinfo->output_height);
 }
 
+#ifdef __3DS__
+static unsigned int nsjpeg_3ds_scale_denom(unsigned int w, unsigned int h)
+{
+	unsigned int max_dim = (w > h) ? w : h;
+	if (max_dim > 2880) return 8;
+	if (max_dim > 1440) return 4;
+	if (max_dim > 720) return 2;
+	return 1;
+}
+#endif
+
 /**
  * create a bitmap from jpeg content.
  */
@@ -332,7 +343,20 @@ jpeg_cache_convert(struct content *c)
 		cinfo.out_color_space = JCS_RGB;
 #endif
 	}
+#ifdef __3DS__
+	cinfo.dct_method = JDCT_IFAST;
+	cinfo.do_fancy_upsampling = FALSE;
+	{
+		unsigned int denom = nsjpeg_3ds_scale_denom(cinfo.image_width,
+							    cinfo.image_height);
+		if (denom > 1) {
+			cinfo.scale_num = 1;
+			cinfo.scale_denom = denom;
+		}
+	}
+#else
 	cinfo.dct_method = JDCT_ISLOW;
+#endif
 
 	/* commence the decompression, output parameters now valid */
 	jpeg_start_decompress(&cinfo);
@@ -426,7 +450,16 @@ static bool nsjpeg_convert(struct content *c)
 
 	c->width = cinfo.output_width;
 	c->height = cinfo.output_height;
+#ifdef __3DS__
+	{
+		unsigned int denom = nsjpeg_3ds_scale_denom(c->width, c->height);
+		size_t sw = (c->width + denom - 1) / denom;
+		size_t sh = (c->height + denom - 1) / denom;
+		c->size = sw * sh * 4;
+	}
+#else
 	c->size = c->width * c->height * 4;
+#endif
 
 	jpeg_destroy_decompress(&cinfo);
 

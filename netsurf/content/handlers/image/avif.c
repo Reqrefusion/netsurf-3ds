@@ -447,7 +447,26 @@ avif_convert(struct content *c)
 
 	c->width = width;
 	c->height = height;
+#ifdef __3DS__
+	{
+		int sw = width, sh = height;
+		const int max_dim = 480;
+		if (sw > max_dim || sh > max_dim) {
+			if (sw >= sh) {
+				sh = (int)(((int64_t)sh * max_dim + sw / 2) / sw);
+				sw = max_dim;
+			} else {
+				sw = (int)(((int64_t)sw * max_dim + sh / 2) / sh);
+				sh = max_dim;
+			}
+			if (sw < 1) sw = 1;
+			if (sh < 1) sh = 1;
+		}
+		c->size = (size_t)sw * (size_t)sh * 4;
+	}
+#else
 	c->size = (size_t)width * (size_t)height * 4;
+#endif
 
 	image_cache_add(c, NULL, avif_cache_convert);
 	content_set_ready(c);

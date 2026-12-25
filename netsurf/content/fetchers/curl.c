@@ -2519,6 +2519,10 @@ nserror fetch_curl_register(void)
 
 	/* Currently we explode if curl uses HTTP2, so force 1.1. */
 	SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+	SETOPT(CURLOPT_TCP_NODELAY, 1L);
+#ifdef __3DS__
+	SETOPT(CURLOPT_BUFFERSIZE, 65536L);
+#endif
 
 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
 	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);

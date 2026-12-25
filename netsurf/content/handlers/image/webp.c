@@ -83,6 +83,28 @@ webp_create(const content_handler *handler,
 	return NSERROR_OK;
 }
 
+#ifdef __3DS__
+static void webp_3ds_scaled_dims(int src_w, int src_h, int *dst_w, int *dst_h)
+{
+	const int max_dim = 480;
+	int w = src_w;
+	int h = src_h;
+	if (w > max_dim || h > max_dim) {
+		if (w >= h) {
+			h = (int)(((int64_t)h * max_dim + w / 2) / w);
+			w = max_dim;
+		} else {
+			w = (int)(((int64_t)w * max_dim + h / 2) / h);
+			h = max_dim;
+		}
+		if (w < 1) w = 1;
+		if (h < 1) h = 1;
+	}
+	*dst_w = w;
+	*dst_h = h;
+}
+#endif
+
 /**
  * create a bitmap from webp content.
  */
@@ -95,9 +117,9 @@ webp_cache_convert(struct content *c)
 	WebPBitstreamFeatures webpfeatures;
 	unsigned int bmap_flags;
 	uint8_t *pixels = NULL;
-	uint8_t *decoded;
 	size_t rowstride;
 	struct bitmap *bitmap = NULL;
+	int out_w, out_h;
 	bitmap_fmt_t webp_fmt = {
 		.layout = bitmap_fmt.layout,
 	};
@@ -120,10 +142,16 @@ webp_cache_convert(struct content *c)
 		bmap_flags = BITMAP_NONE;
 	}
 
+#ifdef __3DS__
+	webp_3ds_scaled_dims(webpfeatures.width, webpfeatures.height,
+			     &out_w, &out_h);
+#else
+	out_w = webpfeatures.width;
+	out_h = webpfeatures.height;
+#endif
+
 	/* create bitmap */
-	bitmap = guit->bitmap->create(webpfeatures.width,
-				      webpfeatures.height,
-				      bmap_flags);
+	bitmap = guit->bitmap->create(out_w, out_h, bmap_flags);
 	if (bitmap == NULL) {
 		/* empty bitmap could not be created */
 		return NULL;
@@ -138,31 +166,76 @@ webp_cache_convert(struct content *c)
 
 	rowstride = guit->bitmap->get_rowstride(bitmap);
 
-	switch (webp_fmt.layout) {
-	default:
-		/* WebP has no ABGR function, fall back to default. */
-		webp_fmt.layout = BITMAP_LAYOUT_R8G8B8A8;
-		fallthrough;
-	case BITMAP_LAYOUT_R8G8B8A8:
-		decoded = WebPDecodeRGBAInto(source_data, source_size, pixels,
-				rowstride * webpfeatures.height, rowstride);
-		break;
+#ifdef __3DS__
+	{
+		WebPDecoderConfig config;
+		if (!WebPInitDecoderConfig(&config)) {
+			guit->bitmap->destroy(bitmap);
+			return NULL;
+		}
+		config.options.bypass_filtering = 1;
+		config.options.no_fancy_upsampling = 1;
+		if (out_w != webpfeatures.width || out_h != webpfeatures.height) {
+			config.options.use_scaling = 1;
+			config.options.scaled_width = out_w;
+			config.options.scaled_height = out_h;
+		}
+		switch (webp_fmt.layout) {
+		default:
+			webp_fmt.layout = BITMAP_LAYOUT_R8G8B8A8;
+			fallthrough;
+		case BITMAP_LAYOUT_R8G8B8A8:
+			config.output.colorspace = MODE_RGBA;
+			break;
+		case BITMAP_LAYOUT_B8G8R8A8:
+			config.output.colorspace = MODE_BGRA;
+			break;
+		case BITMAP_LAYOUT_A8R8G8B8:
+			config.output.colorspace = MODE_ARGB;
+			break;
+		}
+		config.output.u.RGBA.rgba = pixels;
+		config.output.u.RGBA.stride = (int)rowstride;
+		config.output.u.RGBA.size = rowstride * (size_t)out_h;
+		config.output.is_external_memory = 1;
 
-	case BITMAP_LAYOUT_B8G8R8A8:
-		decoded = WebPDecodeBGRAInto(source_data, source_size, pixels,
-				rowstride * webpfeatures.height, rowstride);
-		break;
+		webpres = WebPDecode(source_data, source_size, &config);
+		WebPFreeDecBuffer(&config.output);
+		if (webpres != VP8_STATUS_OK) {
+			guit->bitmap->destroy(bitmap);
+			return NULL;
+		}
+	}
+#else
+	{
+		uint8_t *decoded;
+		switch (webp_fmt.layout) {
+		default:
+			/* WebP has no ABGR function, fall back to default. */
+			webp_fmt.layout = BITMAP_LAYOUT_R8G8B8A8;
+			fallthrough;
+		case BITMAP_LAYOUT_R8G8B8A8:
+			decoded = WebPDecodeRGBAInto(source_data, source_size, pixels,
+					rowstride * out_h, rowstride);
+			break;
 
-	case BITMAP_LAYOUT_A8R8G8B8:
-		decoded = WebPDecodeARGBInto(source_data, source_size, pixels,
-				rowstride * webpfeatures.height, rowstride);
-		break;
+		case BITMAP_LAYOUT_B8G8R8A8:
+			decoded = WebPDecodeBGRAInto(source_data, source_size, pixels,
+					rowstride * out_h, rowstride);
+			break;
+
+		case BITMAP_LAYOUT_A8R8G8B8:
+			decoded = WebPDecodeARGBInto(source_data, source_size, pixels,
+					rowstride * out_h, rowstride);
+			break;
+		}
+		if (decoded == NULL) {
+			/* decode failed */
+			guit->bitmap->destroy(bitmap);
+			return NULL;
+		}
 	}
-	if (decoded == NULL) {
-		/* decode failed */
-		guit->bitmap->destroy(bitmap);
-		return NULL;
-	}
+#endif
 
 	bitmap_format_to_client(bitmap, &webp_fmt);
 	guit->bitmap->modified(bitmap);
@@ -198,7 +271,15 @@ static bool webp_convert(struct content *c)
 
 	c->width = width;
 	c->height = height;
+#ifdef __3DS__
+	{
+		int sw, sh;
+		webp_3ds_scaled_dims(width, height, &sw, &sh);
+		c->size = (size_t)sw * (size_t)sh * 4;
+	}
+#else
 	c->size = c->width * c->height * 4;
+#endif
 
 	image_cache_add(c, NULL, webp_cache_convert);
 

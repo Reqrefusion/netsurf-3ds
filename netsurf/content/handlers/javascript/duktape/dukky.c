@@ -778,18 +778,43 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 	duk_push_object(CTX);
 	duk_put_global_string(CTX, EVENT_MAGIC);
 
+	/* Load cached bytecode for built-in scripts so we don't re-parse ~100KB
+	 * of JS from source on every page navigation. */
+	static void *polyfill_bc = NULL;
+	static size_t polyfill_bc_len = 0;
+	static void *generics_bc = NULL;
+	static size_t generics_bc_len = 0;
+
 	/* Now load the polyfills */
 	/* ... */
-	duk_push_string(CTX, "polyfill.js");
-	/* ..., polyfill.js */
-	if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL,
-					  (const char *)polyfill_js, polyfill_js_len) != 0) {
-		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
-		NSLOG(dukky, CRITICAL, "Unable to compile polyfill.js, thread aborted");
-		js_destroythread(ret);
-		return NSERROR_INIT_FAILED;
+	if (polyfill_bc != NULL && polyfill_bc_len > 0) {
+		void *buf = duk_push_fixed_buffer(CTX, polyfill_bc_len);
+		memcpy(buf, polyfill_bc, polyfill_bc_len);
+		duk_load_function(CTX);
+	} else {
+		duk_push_string(CTX, "polyfill.js");
+		/* ..., polyfill.js */
+		if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL,
+						  (const char *)polyfill_js, polyfill_js_len) != 0) {
+			NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
+			NSLOG(dukky, CRITICAL, "Unable to compile polyfill.js, thread aborted");
+			js_destroythread(ret);
+			return NSERROR_INIT_FAILED;
+		}
+		duk_dup(CTX, -1);
+		duk_dump_function(CTX);
+		duk_size_t bc_sz = 0;
+		const void *bc_ptr = duk_get_buffer_data(CTX, -1, &bc_sz);
+		if (bc_ptr != NULL && bc_sz > 0) {
+			polyfill_bc = malloc(bc_sz);
+			if (polyfill_bc != NULL) {
+				memcpy(polyfill_bc, bc_ptr, bc_sz);
+				polyfill_bc_len = bc_sz;
+			}
+		}
+		duk_pop(CTX);
 	}
-	/* ..., (generics.js) */
+	/* ..., (polyfill.js) */
 	if (dukky_pcall(CTX, 0, true) != 0) {
 		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_stacktrace(CTX, -1));
 		NSLOG(dukky, CRITICAL, "Unable to run polyfill.js, thread aborted");
@@ -802,14 +827,32 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv, jsthread **th
 
 	/* Now load the NetSurf table in */
 	/* ... */
-	duk_push_string(CTX, "generics.js");
-	/* ..., generics.js */
-	if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL,
-					  (const char *)generics_js, generics_js_len) != 0) {
-		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
-		NSLOG(dukky, CRITICAL, "Unable to compile generics.js, thread aborted");
-		js_destroythread(ret);
-		return NSERROR_INIT_FAILED;
+	if (generics_bc != NULL && generics_bc_len > 0) {
+		void *buf = duk_push_fixed_buffer(CTX, generics_bc_len);
+		memcpy(buf, generics_bc, generics_bc_len);
+		duk_load_function(CTX);
+	} else {
+		duk_push_string(CTX, "generics.js");
+		/* ..., generics.js */
+		if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL,
+						  (const char *)generics_js, generics_js_len) != 0) {
+			NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
+			NSLOG(dukky, CRITICAL, "Unable to compile generics.js, thread aborted");
+			js_destroythread(ret);
+			return NSERROR_INIT_FAILED;
+		}
+		duk_dup(CTX, -1);
+		duk_dump_function(CTX);
+		duk_size_t bc_sz = 0;
+		const void *bc_ptr = duk_get_buffer_data(CTX, -1, &bc_sz);
+		if (bc_ptr != NULL && bc_sz > 0) {
+			generics_bc = malloc(bc_sz);
+			if (generics_bc != NULL) {
+				memcpy(generics_bc, bc_ptr, bc_sz);
+				generics_bc_len = bc_sz;
+			}
+		}
+		duk_pop(CTX);
 	}
 	/* ..., (generics.js) */
 	if (dukky_pcall(CTX, 0, true) != 0) {
