@@ -158,7 +158,10 @@ details, summary, hgroup, search, dialog[open] { display: block; }
 summary { cursor: pointer; }
 details:not([open]) > * { display: none; }
 details:not([open]) > summary:first-child { display: block; }
-template, datalist, dialog:not([open]), source, track { display: none; }
+/* Note: do not set display:none on <source>/<track> because libhubbub
+ * does not treat them as void elements, so <picture><source><img/></picture>
+ * nests <img> inside <source>. */
+template, datalist, dialog:not([open]) { display: none; }
 bdi { unicode-bidi: isolate; }
 s, del { text-decoration: line-through; }
 ins { text-decoration: underline; }

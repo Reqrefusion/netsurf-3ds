@@ -1170,6 +1170,7 @@ static bool is_supported_picture_type(dom_string *type)
 	       dom_str_ieq_lit(type, "image/gif") ||
 	       dom_str_ieq_lit(type, "image/bmp") ||
 	       dom_str_ieq_lit(type, "image/webp") ||
+	       dom_str_ieq_lit(type, "image/avif") ||
 	       dom_str_ieq_lit(type, "image/svg+xml");
 }
 
@@ -1287,6 +1288,48 @@ static char *pick_srcset_candidate(const char *srcset)
 	return res;
 }
 
+static dom_string *pick_source_node_url(dom_node *node, bool require_width_desc)
+{
+	dom_string *type_str = NULL;
+	dom_string *srcset_str = NULL;
+	bool ok_type = true;
+
+	if (dom_element_get_attribute(node, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
+		ok_type = is_supported_picture_type(type_str);
+		dom_string_unref(type_str);
+	}
+	if (!ok_type) {
+		return NULL;
+	}
+
+	dom_string *attr_ss = NULL;
+	if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) != DOM_NO_ERR || attr_ss == NULL) {
+		return NULL;
+	}
+	dom_string *out = NULL;
+	if (dom_element_get_attribute(node, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
+		char *ssdata = dup_dom_string_cstr(srcset_str);
+		dom_string_unref(srcset_str);
+		if (ssdata != NULL) {
+			size_t sslen = strlen(ssdata);
+			bool has_w = strstr(ssdata, "w,") != NULL || strstr(ssdata, "w ") != NULL ||
+				     (sslen > 1 &&
+				      (ssdata[sslen - 1] == 'w' ||
+				       ssdata[sslen - 1] == 'W'));
+			if (!require_width_desc || has_w) {
+				char *picked = pick_srcset_candidate(ssdata);
+				if (picked != NULL) {
+					dom_string_create((const uint8_t *)picked, strlen(picked), &out);
+					free(picked);
+				}
+			}
+			free(ssdata);
+		}
+	}
+	dom_string_unref(attr_ss);
+	return out;
+}
+
 static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 {
 	dom_node *parent = NULL;
@@ -1294,8 +1337,27 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 	if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR || parent == NULL) {
 		return NULL;
 	}
-	dom_string *pname = NULL;
-	if (dom_node_get_node_name(parent, &pname) == DOM_NO_ERR && pname != NULL) {
+
+	/* Walk past nested <source> ancestors (libhubbub does not treat <source>
+	 * as a void element, so <picture><source><source><img> nests them). */
+	while (parent != NULL) {
+		dom_string *pname = NULL;
+		if (dom_node_get_node_name(parent, &pname) != DOM_NO_ERR || pname == NULL) {
+			break;
+		}
+		if (dom_str_ieq_lit(pname, "source")) {
+			dom_string *picked = pick_source_node_url(parent, require_width_desc);
+			dom_string_unref(pname);
+			if (picked != NULL) {
+				dom_node_unref(parent);
+				return picked;
+			}
+			dom_node *grand = NULL;
+			dom_node_get_parent_node(parent, &grand);
+			dom_node_unref(parent);
+			parent = grand;
+			continue;
+		}
 		if (dom_str_ieq_lit(pname, "picture")) {
 			dom_node *child = NULL;
 			dom_node_get_first_child(parent, &child);
@@ -1305,47 +1367,13 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 				dom_node_get_next_sibling(child, &next);
 				if (dom_node_get_node_name(child, &cname) == DOM_NO_ERR && cname != NULL) {
 					if (dom_str_ieq_lit(cname, "source")) {
-						dom_string *type_str = NULL;
-						dom_string *srcset_str = NULL;
-						bool ok_type = true;
-						if (dom_element_get_attribute(child, corestring_dom_type, &type_str) == DOM_NO_ERR && type_str != NULL) {
-							ok_type = is_supported_picture_type(type_str);
-							dom_string_unref(type_str);
-						}
-						if (ok_type) {
-							dom_string *attr_ss = NULL;
-							if (dom_string_create((const uint8_t *)"srcset", 6, &attr_ss) == DOM_NO_ERR && attr_ss != NULL) {
-								if (dom_element_get_attribute(child, attr_ss, &srcset_str) == DOM_NO_ERR && srcset_str != NULL) {
-									char *ssdata = dup_dom_string_cstr(srcset_str);
-									dom_string_unref(srcset_str);
-									if (ssdata != NULL) {
-										size_t sslen = strlen(ssdata);
-										bool has_w = strstr(ssdata, "w,") != NULL || strstr(ssdata, "w ") != NULL ||
-											     (sslen > 1 &&
-											      (ssdata[sslen - 1] == 'w' ||
-											       ssdata[sslen - 1] == 'W'));
-										if (!require_width_desc || has_w) {
-											char *picked = pick_srcset_candidate(ssdata);
-											if (picked != NULL) {
-												dom_string *out = NULL;
-												dom_string_create((const uint8_t *)picked, strlen(picked), &out);
-												free(picked);
-												if (out != NULL) {
-													free(ssdata);
-													dom_string_unref(attr_ss);
-													dom_string_unref(cname);
-													dom_node_unref(child);
-													dom_string_unref(pname);
-													dom_node_unref(parent);
-													return out;
-												}
-											}
-										}
-										free(ssdata);
-									}
-								}
-								dom_string_unref(attr_ss);
-							}
+						dom_string *picked = pick_source_node_url(child, require_width_desc);
+						if (picked != NULL) {
+							dom_string_unref(cname);
+							dom_node_unref(child);
+							dom_string_unref(pname);
+							dom_node_unref(parent);
+							return picked;
 						}
 					}
 					dom_string_unref(cname);
@@ -1355,8 +1383,11 @@ static dom_string *pick_picture_source_url(dom_node *n, bool require_width_desc)
 			}
 		}
 		dom_string_unref(pname);
+		break;
 	}
-	dom_node_unref(parent);
+	if (parent != NULL) {
+		dom_node_unref(parent);
+	}
 	return NULL;
 }
 
