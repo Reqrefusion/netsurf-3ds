@@ -24,3 +24,62 @@ getter HTMLSelectElement::type();
 getter HTMLSelectElement::value();
 setter HTMLSelectElement::value();
 
+getter HTMLSelectElement::selectedIndex()
+%{
+	int32_t idx = -1;
+	if (dom_html_select_element_get_selected_index(
+			(dom_html_select_element *)priv->parent.parent.parent.node,
+			&idx) != DOM_NO_ERR) {
+		idx = -1;
+	}
+	duk_push_int(ctx, (duk_int_t)idx);
+	return 1;
+%}
+
+setter HTMLSelectElement::selectedIndex()
+%{
+	int32_t idx = (int32_t)duk_to_int(ctx, 0);
+	dom_html_select_element_set_selected_index(
+		(dom_html_select_element *)priv->parent.parent.parent.node, idx);
+	return 0;
+%}
+
+getter HTMLSelectElement::length()
+%{
+	uint32_t len = 0;
+	if (dom_html_select_element_get_length(
+			(dom_html_select_element *)priv->parent.parent.parent.node,
+			&len) != DOM_NO_ERR) {
+		len = 0;
+	}
+	duk_push_uint(ctx, (duk_uint_t)len);
+	return 1;
+%}
+
+getter HTMLSelectElement::options()
+%{
+	dom_html_options_collection *opts = NULL;
+	uint32_t len = 0, i;
+	duk_idx_t arr = duk_push_array(ctx);
+	if (dom_html_select_element_get_options(
+			(dom_html_select_element *)priv->parent.parent.parent.node,
+			&opts) == DOM_NO_ERR && opts != NULL) {
+		if (dom_html_options_collection_get_length(opts, &len) == DOM_NO_ERR) {
+			for (i = 0; i < len; i++) {
+				dom_node *node = NULL;
+				if (dom_html_options_collection_item(opts, i, &node) == DOM_NO_ERR && node != NULL) {
+					if (!dukky_push_node(ctx, node)) {
+						duk_push_null(ctx);
+					}
+					dom_node_unref(node);
+				} else {
+					duk_push_null(ctx);
+				}
+				duk_put_prop_index(ctx, arr, i);
+			}
+		}
+		dom_html_options_collection_unref(opts);
+	}
+	return 1;
+%}
+

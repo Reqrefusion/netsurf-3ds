@@ -85,7 +85,7 @@ static void nspng_warning(png_structp png_ptr, png_const_charp warning_message)
  */
 static void nspng_error(png_structp png_ptr, png_const_charp error_message)
 {
-	NSLOG(netsurf, INFO, "%s", error_message);
+	NSLOG(netsurf, WARNING, "libpng error: %s", error_message);
 	longjmp(png_jmpbuf(png_ptr), CBERR_LIBPNG);
 }
 

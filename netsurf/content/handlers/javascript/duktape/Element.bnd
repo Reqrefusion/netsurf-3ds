@@ -474,6 +474,82 @@ getter Element::childElementCount()
 	return 1;
 %}
 
+getter Element::tagName()
+%{
+	dom_string *name = NULL;
+	if (dom_node_get_node_name(priv->parent.node, &name) != DOM_NO_ERR || name == NULL) {
+		return 0;
+	}
+	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+	dom_string_unref(name);
+	return 1;
+%}
+
+method Element::getElementsByClassName()
+%{
+	dom_nodelist *all = NULL;
+	dom_exception err;
+	duk_size_t text_len;
+	const char *text = duk_safe_to_lstring(ctx, 0, &text_len);
+	dom_string *star = NULL;
+	uint32_t len = 0, i, out_idx = 0;
+	duk_idx_t arr = duk_push_array(ctx);
+
+	if (text_len == 0) {
+		return 1;
+	}
+	if (dom_string_create((const uint8_t *)"*", 1, &star) != DOM_NO_ERR) {
+		return 1;
+	}
+	err = dom_element_get_elements_by_tag_name(priv->parent.node, star, &all);
+	dom_string_unref(star);
+	if (err == DOM_NO_ERR && all != NULL) {
+		if (dom_nodelist_get_length(all, &len) == DOM_NO_ERR) {
+			for (i = 0; i < len; i++) {
+				dom_node *node = NULL;
+				dom_string *cls = NULL;
+				if (dom_nodelist_item(all, i, &node) != DOM_NO_ERR || node == NULL)
+					continue;
+				if (dom_element_get_attribute((dom_element *)node,
+						corestring_dom_class, &cls) == DOM_NO_ERR && cls != NULL) {
+					const char *cd = dom_string_data(cls);
+					size_t cl = dom_string_byte_length(cls);
+					const char *p = text, *end = text + text_len;
+					bool ok = true, any = false;
+					while (p < end) {
+						while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f')) p++;
+						if (p >= end) break;
+						const char *tok = p;
+						while (p < end && !(*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f')) p++;
+						size_t tlen = (size_t)(p - tok);
+						any = true;
+						bool found = false;
+						const char *q = cd, *qend = cd + cl;
+						while (q < qend) {
+							while (q < qend && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == '\f')) q++;
+							if (q >= qend) break;
+							const char *qt = q;
+							while (q < qend && !(*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' || *q == '\f')) q++;
+							if ((size_t)(q - qt) == tlen && memcmp(qt, tok, tlen) == 0) {
+								found = true;
+								break;
+							}
+						}
+						if (!found) { ok = false; break; }
+					}
+					if (ok && any && dukky_push_node(ctx, node)) {
+						duk_put_prop_index(ctx, arr, out_idx++);
+					}
+					dom_string_unref(cls);
+				}
+				dom_node_unref(node);
+			}
+		}
+		dom_nodelist_unref(all);
+	}
+	return 1;
+%}
+
 method Element::getElementsByTagName ()
 %{
 	dom_nodelist *nlist = NULL;

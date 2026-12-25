@@ -179,8 +179,8 @@ html_activate_input_label(html_content *html, dom_node *target)
 
 	radio = dom_string_caseless_isequal(type, corestring_dom_radio);
 	if (radio || dom_string_caseless_isequal(type, corestring_dom_checkbox)) {
-		if (!fire_generic_dom_event(corestring_dom_click,
-				(dom_node *)control, true, true))
+		if (!fire_dom_mouse_event(corestring_dom_click,
+				(dom_node *)control, true, true, 0, 0, 0))
 			goto done;
 		if (radio && checked)
 			goto done;
@@ -1564,7 +1564,14 @@ mouse_action_drag_none(html_content *html,
 
 	/* fire dom click event */
 	if ((mouse & BROWSER_MOUSE_CLICK_1) && mas.node != NULL) {
-		if (!fire_generic_dom_event(corestring_dom_click, mas.node, true, true))
+		int sx = 0, sy = 0;
+		double dpi = FIXTOFLT(html->unit_len_ctx.device_dpi);
+		double px = dpi > 0 ? 96.0 / dpi : 1.0;
+		int32_t cx, cy;
+		html_view_scroll(html, &sx, &sy);
+		cx = (int32_t)((x - sx) * px + 0.5);
+		cy = (int32_t)((y - sy) * px + 0.5);
+		if (!fire_dom_mouse_event(corestring_dom_click, mas.node, true, true, cx, cy, 0))
 			return NSERROR_OK;
 		if (mas.iframe == NULL && mas.link.url == NULL)
 			html_activate_input_label(html, mas.node);

@@ -37,6 +37,34 @@ setter HTMLTableElement::summary();
 getter HTMLTableElement::width();
 setter HTMLTableElement::width();
 
+getter HTMLTableElement::tHead()
+%{
+	dom_html_table_section_element *thead = NULL;
+	if (dom_html_table_element_get_t_head(
+			(dom_html_table_element *)priv->parent.parent.parent.node,
+			&thead) != DOM_NO_ERR || thead == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	dukky_push_node(ctx, (dom_node *)thead);
+	dom_node_unref(thead);
+	return 1;
+%}
+
+getter HTMLTableElement::tFoot()
+%{
+	dom_html_table_section_element *tfoot = NULL;
+	if (dom_html_table_element_get_t_foot(
+			(dom_html_table_element *)priv->parent.parent.parent.node,
+			&tfoot) != DOM_NO_ERR || tfoot == NULL) {
+		duk_push_null(ctx);
+		return 1;
+	}
+	dukky_push_node(ctx, (dom_node *)tfoot);
+	dom_node_unref(tfoot);
+	return 1;
+%}
+
 getter HTMLTableElement::rows()
 %{
 	dom_html_collection *items = NULL;

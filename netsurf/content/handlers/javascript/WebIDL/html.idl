@@ -1655,10 +1655,10 @@ WorkerGlobalScope implements WindowBase64;
 interface WindowTimers {
   long setTimeout(Function handler, optional long timeout = 0, any... arguments);
   long setTimeout(DOMString handler, optional long timeout = 0, any... arguments);
-  void clearTimeout(optional long handle = 0);
+  void clearTimeout(optional any handle);
   long setInterval(Function handler, optional long timeout = 0, any... arguments);
   long setInterval(DOMString handler, optional long timeout = 0, any... arguments);
-  void clearInterval(optional long handle = 0);
+  void clearInterval(optional any handle);
 };
 Window implements WindowTimers;
 WorkerGlobalScope implements WindowTimers;

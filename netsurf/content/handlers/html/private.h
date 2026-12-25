@@ -374,6 +374,10 @@ bool fire_generic_dom_event(dom_string *type, dom_node *target,
 bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		bool bubbles, bool cancelable, uint32_t key);
 
+bool fire_dom_mouse_event(dom_string *type, dom_node *target,
+		bool bubbles, bool cancelable,
+		int32_t client_x, int32_t client_y, unsigned short button);
+
 /* Useful dom_string pointers */
 struct dom_string;
 

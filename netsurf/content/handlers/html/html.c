@@ -132,6 +132,43 @@ bool fire_generic_dom_event(dom_string *type, dom_node *target,
 	return result;
 }
 
+bool fire_dom_mouse_event(dom_string *type, dom_node *target,
+		bool bubbles, bool cancelable,
+		int32_t client_x, int32_t client_y, unsigned short button)
+{
+	dom_document *doc = NULL;
+	dom_string *ev_type = NULL;
+	dom_event *evt = NULL;
+	dom_exception exc;
+	bool result;
+
+	exc = dom_node_get_owner_document(target, &doc);
+	if (exc != DOM_NO_ERR || doc == NULL) {
+		return fire_generic_dom_event(type, target, bubbles, cancelable);
+	}
+	exc = dom_string_create((const uint8_t *)"MouseEvent", 10, &ev_type);
+	if (exc != DOM_NO_ERR) {
+		dom_node_unref(doc);
+		return fire_generic_dom_event(type, target, bubbles, cancelable);
+	}
+	exc = dom_document_event_create_event(doc, ev_type, &evt);
+	dom_string_unref(ev_type);
+	dom_node_unref(doc);
+	if (exc != DOM_NO_ERR || evt == NULL) {
+		return fire_generic_dom_event(type, target, bubbles, cancelable);
+	}
+	exc = dom_mouse_event_init(evt, type, bubbles, cancelable, NULL, 1,
+			client_x, client_y, client_x, client_y,
+			false, false, false, false, button, NULL);
+	if (exc != DOM_NO_ERR) {
+		dom_event_unref(evt);
+		return false;
+	}
+	result = fire_dom_event(evt, target);
+	dom_event_unref(evt);
+	return result;
+}
+
 /* Exported interface, see html_internal.h */
 bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
 		bool bubbles, bool cancelable, uint32_t key)

@@ -79,6 +79,21 @@ struct jsthread {
 	duk_uarridx_t thread_idx; /**< The thread number */
 };
 
+/* Most parser mutations never reach a JS listener. Track the keys
+ * actually inserted into EVENT_MAGIC so cleanup need not enter Duktape
+ * for unrelated events. Deep nesting falls back to normal map lookup. */
+static struct {
+	duk_context *ctx;
+	dom_event *event;
+} wrapped_events[16];
+static unsigned wrapped_count;
+static bool check_all_events;
+
+static void forget_wrapper(unsigned index)
+{
+	wrapped_events[index] = wrapped_events[--wrapped_count];
+}
+
 /* DOM listeners can outlive a failed bootstrap or a navigated document.
  * Give them an opaque generation instead of a reusable heap address. */
 static jsthread *event_threads;
@@ -97,6 +112,12 @@ static void detach_events(jsthread *thread)
 	while (*link && *link != thread) link = &(*link)->event_next;
 	if (*link) *link = thread->event_next;
 	thread->event_next = NULL;
+	for (unsigned i = wrapped_count; i > 0; i--) {
+		if (wrapped_events[i - 1].ctx == thread->ctx)
+			forget_wrapper(i - 1);
+	}
+	if (!event_threads)
+		check_all_events = false;
 }
 
 static duk_ret_t dukky_populate_object(duk_context *ctx, void *udata)
@@ -1056,6 +1077,9 @@ static const char* dukky_event_proto(dom_event *evt)
 	} else if (dom_string_isequal(type, corestring_dom_keypress)) {
 		ret = PROTO_NAME(KEYBOARDEVENT);
 		goto out;
+	} else if (dom_string_isequal(type, corestring_dom_click)) {
+		ret = PROTO_NAME(MOUSEEVENT);
+		goto out;
 	}
 
 out:
@@ -1096,6 +1120,12 @@ void dukky_push_event(duk_context *ctx, dom_event *evt)
 		/* ... events eobj eventptr eobj */
 		duk_put_prop(ctx, -4);
 		/* ... events eobj */
+		if (wrapped_count < sizeof(wrapped_events) / sizeof(wrapped_events[0])) {
+			wrapped_events[wrapped_count].ctx = ctx;
+			wrapped_events[wrapped_count++].event = evt;
+		} else {
+			check_all_events = true;
+		}
 	}
 	/* ... events event */
 	duk_replace(ctx, -2);
@@ -1703,6 +1733,17 @@ out:
 void js_event_cleanup(jsthread *thread, struct dom_event *evt)
 {
 	assert(thread);
+	bool found = false;
+	for (unsigned i = 0; i < wrapped_count; i++) {
+		if (wrapped_events[i].event == evt &&
+				wrapped_events[i].ctx == thread->ctx) {
+			forget_wrapper(i);
+			found = true;
+			break;
+		}
+	}
+	if (!found && !check_all_events)
+		return;
 	dukky_enter_thread(thread);
 	/* ... */
 	duk_get_global_string(CTX, EVENT_MAGIC);

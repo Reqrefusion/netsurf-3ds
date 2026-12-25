@@ -166,7 +166,21 @@
                     return (key.slice(0, 2) === '--' ? key : key.toLowerCase()) !== name;
                 });
                 if (value !== null && value !== undefined && value !== '') {
-                    parts.push(name + ':' + String(value) + (priority ? ' !important' : ''));
+                    var strVal;
+                    if (typeof value === 'number') {
+                        if (!isFinite(value)) return;
+                        strVal = (Math.abs(value) < 1e-4 && value !== 0) ? '0' : String(value);
+                        if (strVal.indexOf('e') >= 0 || strVal.indexOf('E') >= 0) {
+                            strVal = value.toFixed(6).replace(/\.?0+$/, '');
+                        }
+                    } else {
+                        strVal = String(value);
+                        if (name === 'opacity' && /^[+-]?\d*\.?\d+[eE][+-]?\d+$/.test(strVal.trim())) {
+                            var numVal = Number(strVal);
+                            strVal = (!isFinite(numVal) || Math.abs(numVal) < 1e-4) ? '0' : numVal.toFixed(6).replace(/\.?0+$/, '');
+                        }
+                    }
+                    parts.push(name + ':' + strVal + (priority ? ' !important' : ''));
                 }
                 var cssText = parts.join(';');
                 if (cssText !== (el.getAttribute('style') || ''))
@@ -969,13 +983,29 @@
             }
             if (!('offsetX' in mp)) {
                 Object.defineProperty(mp, 'offsetX', {
-                    get: function () { return this.clientX || 0; },
+                    get: function () {
+                        var cx = this.clientX || 0;
+                        try {
+                            if (this.target && typeof this.target.getBoundingClientRect === 'function') {
+                                return Math.round(cx - this.target.getBoundingClientRect().left);
+                            }
+                        } catch (e) {}
+                        return cx;
+                    },
                     configurable: true
                 });
             }
             if (!('offsetY' in mp)) {
                 Object.defineProperty(mp, 'offsetY', {
-                    get: function () { return this.clientY || 0; },
+                    get: function () {
+                        var cy = this.clientY || 0;
+                        try {
+                            if (this.target && typeof this.target.getBoundingClientRect === 'function') {
+                                return Math.round(cy - this.target.getBoundingClientRect().top);
+                            }
+                        } catch (e) {}
+                        return cy;
+                    },
                     configurable: true
                 });
             }
@@ -985,6 +1015,24 @@
                     configurable: true
                 });
             }
+        }
+    } catch (e) {}
+
+    /* Per HTML Living Standard, clearTimeout/clearInterval with undefined/null/NaN is a no-op. */
+    try {
+        if (typeof window.clearTimeout === 'function') {
+            var origClearTimeout = window.clearTimeout;
+            window.clearTimeout = function (id) {
+                if (typeof id !== 'number' || !isFinite(id)) return;
+                return origClearTimeout.call(window, id);
+            };
+        }
+        if (typeof window.clearInterval === 'function') {
+            var origClearInterval = window.clearInterval;
+            window.clearInterval = function (id) {
+                if (typeof id !== 'number' || !isFinite(id)) return;
+                return origClearInterval.call(window, id);
+            };
         }
     } catch (e) {}
 

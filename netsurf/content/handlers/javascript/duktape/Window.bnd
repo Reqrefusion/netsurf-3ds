@@ -1404,6 +1404,9 @@ method Window::setInterval()
 
 method Window::clearTimeout()
 %{
+	if (!duk_is_number(ctx, 0)) {
+		return 0;
+	}
 	duk_int_t handle = duk_get_int(ctx, 0);
 	window_remove_callback_by_handle(ctx, priv, (size_t) handle);
 
@@ -1412,6 +1415,9 @@ method Window::clearTimeout()
 
 method Window::clearInterval()
 %{
+	if (!duk_is_number(ctx, 0)) {
+		return 0;
+	}
 	duk_int_t handle = duk_get_int(ctx, 0);
 	window_remove_callback_by_handle(ctx, priv, (size_t) handle);
 

@@ -1,0 +1,99 @@
+/* MouseEvent binding for browser using duktape and libdom
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * Released under the terms of the MIT License,
+ *         http://www.opensource.org/licenses/mit-license
+ */
+
+init MouseEvent(struct dom_mouse_event *evt::ui_event);
+
+getter MouseEvent::screenX()
+%{
+	int32_t x = 0;
+	if (dom_mouse_event_get_screen_x(priv->parent.parent.evt, &x) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)x);
+	return 1;
+%}
+
+getter MouseEvent::screenY()
+%{
+	int32_t y = 0;
+	if (dom_mouse_event_get_screen_y(priv->parent.parent.evt, &y) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)y);
+	return 1;
+%}
+
+getter MouseEvent::clientX()
+%{
+	int32_t x = 0;
+	if (dom_mouse_event_get_client_x(priv->parent.parent.evt, &x) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)x);
+	return 1;
+%}
+
+getter MouseEvent::clientY()
+%{
+	int32_t y = 0;
+	if (dom_mouse_event_get_client_y(priv->parent.parent.evt, &y) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)y);
+	return 1;
+%}
+
+getter MouseEvent::button()
+%{
+	unsigned short button = 0;
+	if (dom_mouse_event_get_button(priv->parent.parent.evt, &button) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_int(ctx, (duk_int_t)button);
+	return 1;
+%}
+
+getter MouseEvent::ctrlKey()
+%{
+	bool key = false;
+	if (dom_mouse_event_get_ctrl_key(priv->parent.parent.evt, &key) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_boolean(ctx, (duk_bool_t)key);
+	return 1;
+%}
+
+getter MouseEvent::shiftKey()
+%{
+	bool key = false;
+	if (dom_mouse_event_get_shift_key(priv->parent.parent.evt, &key) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_boolean(ctx, (duk_bool_t)key);
+	return 1;
+%}
+
+getter MouseEvent::altKey()
+%{
+	bool key = false;
+	if (dom_mouse_event_get_alt_key(priv->parent.parent.evt, &key) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_boolean(ctx, (duk_bool_t)key);
+	return 1;
+%}
+
+getter MouseEvent::metaKey()
+%{
+	bool key = false;
+	if (dom_mouse_event_get_meta_key(priv->parent.parent.evt, &key) != DOM_NO_ERR) {
+		return 0;
+	}
+	duk_push_boolean(ctx, (duk_bool_t)key);
+	return 1;
+%}

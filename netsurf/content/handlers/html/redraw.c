@@ -1532,17 +1532,34 @@ bool html_redraw_box(const html_content *html, struct box *box,
  * \return true if successful, false otherwise
  */
 
-static bool html_redraw_box_children(const html_content *html, struct box *box,
-		int x_parent, int y_parent,
+static int html_box_stacking_bucket(const struct box *c)
+{
+	int32_t z = 0;
+	if (c->style == NULL)
+		return 1;
+	if (css_computed_position(c->style) == CSS_POSITION_STATIC)
+		return 1;
+	if (css_computed_z_index(c->style, &z) == CSS_Z_INDEX_SET) {
+		if (z < 0)
+			return 0;
+		if (z > 0)
+			return 3;
+	}
+	return 2;
+}
+
+static bool html_redraw_box_child_pass(const html_content *html, struct box *box,
+		int child_x, int child_y,
 		const struct rect *clip, float scale,
 		colour current_background_color,
-		const struct redraw_context *ctx)
+		const struct redraw_context *ctx,
+		int target_bucket)
 {
 	struct box *c;
-	const int child_x = x_parent + box->x - scrollbar_get_offset(box->scroll_x);
-	const int child_y = y_parent + box->y - scrollbar_get_offset(box->scroll_y);
 
 	for (c = box->children; c; c = c->next) {
+		if (target_bucket >= 0 && html_box_stacking_bucket(c) != target_bucket)
+			continue;
 
 		/* Reject only when both the border box and the descendant
 		 * bounds miss the clip, regardless of overflow mode. */
@@ -1563,6 +1580,54 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 					ctx))
 				return false;
 	}
+	return true;
+}
+
+static bool html_redraw_box_children(const html_content *html, struct box *box,
+		int x_parent, int y_parent,
+		const struct rect *clip, float scale,
+		colour current_background_color,
+		const struct redraw_context *ctx)
+{
+	struct box *c;
+	const int child_x = x_parent + box->x - scrollbar_get_offset(box->scroll_x);
+	const int child_y = y_parent + box->y - scrollbar_get_offset(box->scroll_y);
+	unsigned int buckets = 0;
+
+	for (c = box->children; c; c = c->next) {
+		buckets |= 1u << html_box_stacking_bucket(c);
+	}
+
+	if ((buckets & ~(1u << 1)) == 0) {
+		/* Fast path: only non-positioned children */
+		if (!html_redraw_box_child_pass(html, box, child_x, child_y,
+				clip, scale, current_background_color, ctx, -1))
+			return false;
+		for (c = box->float_children; c; c = c->next_float)
+			if (!html_redraw_box(html, c,
+					child_x,
+					child_y,
+					clip, scale, current_background_color,
+					ctx))
+				return false;
+		return true;
+	}
+
+	/* CSS 2.1 Appendix E painting order:
+	 * 0: positioned z-index < 0
+	 * 1: in-flow non-positioned
+	 * floats
+	 * 2: positioned z-index: auto / 0
+	 * 3: positioned z-index > 0
+	 */
+	if ((buckets & (1u << 0)) &&
+			!html_redraw_box_child_pass(html, box, child_x, child_y,
+					clip, scale, current_background_color, ctx, 0))
+		return false;
+	if ((buckets & (1u << 1)) &&
+			!html_redraw_box_child_pass(html, box, child_x, child_y,
+					clip, scale, current_background_color, ctx, 1))
+		return false;
 	for (c = box->float_children; c; c = c->next_float)
 		if (!html_redraw_box(html, c,
 				child_x,
@@ -1570,6 +1635,14 @@ static bool html_redraw_box_children(const html_content *html, struct box *box,
 				clip, scale, current_background_color,
 				ctx))
 			return false;
+	if ((buckets & (1u << 2)) &&
+			!html_redraw_box_child_pass(html, box, child_x, child_y,
+					clip, scale, current_background_color, ctx, 2))
+		return false;
+	if ((buckets & (1u << 3)) &&
+			!html_redraw_box_child_pass(html, box, child_x, child_y,
+					clip, scale, current_background_color, ctx, 3))
+		return false;
 
 	return true;
 }
