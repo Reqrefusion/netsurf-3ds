@@ -68,7 +68,11 @@
  * \todo The schedule timeout should be profiled to see if there is a
  * better value or even if it needs to be dynamic.
  */
+#ifdef __3DS__
+#define SCHEDULE_TIME 3
+#else
 #define SCHEDULE_TIME 10
+#endif
 
 /** The fdset timeout in ms */
 #define FDSET_TIMEOUT 1000
@@ -199,6 +203,11 @@ static bool fetch_choose_and_dispatch(void)
 	struct fetch *queueitem;
 	queueitem = queue_ring;
 	do {
+		/* Local schemes (data:, file:, resource:, about:) have no host
+		 * and use zero network sockets; never throttle them per-host. */
+		if (queueitem->host == NULL) {
+			return fetch_dispatch_job(queueitem);
+		}
 		/* We can dispatch the selected item if there is room in the
 		 * fetch ring
 		 */
@@ -255,9 +264,20 @@ static bool fetch_dispatch_jobs(void)
 {
 	int all_active;
 	int all_queued;
+	int net_active = 0;
 
 	RING_GETSIZE(struct fetch, queue_ring, all_queued);
 	RING_GETSIZE(struct fetch, fetch_ring, all_active);
+
+	if (fetch_ring != NULL) {
+		struct fetch *f = fetch_ring;
+		do {
+			if (f->host != NULL) {
+				net_active++;
+			}
+			f = f->r_next;
+		} while (f != fetch_ring);
+	}
 
 	NSLOG(fetch, DEBUG,
 	      "queue_ring %i, fetch_ring %i",
@@ -265,11 +285,29 @@ static bool fetch_dispatch_jobs(void)
 	      all_active);
 	dump_rings();
 
+	/* Dispatch zero-socket local schemes (data:, file:, resource:, about:)
+	 * immediately so they never stall behind active network fetches. */
+	if (queue_ring != NULL) {
+		int remaining = all_queued;
+		struct fetch *cur = queue_ring;
+		while (remaining-- > 0 && queue_ring != NULL) {
+			struct fetch *next = cur->r_next;
+			if (cur->host == NULL) {
+				if (fetch_dispatch_job(cur)) {
+					all_queued--;
+					all_active++;
+				}
+			}
+			cur = next;
+		}
+	}
+
 	while ((all_queued != 0) &&
-	       (all_active < nsoption_int(max_fetchers)) &&
+	       (net_active < nsoption_int(max_fetchers)) &&
 	       fetch_choose_and_dispatch()) {
 			all_queued--;
 			all_active++;
+			net_active++;
 			NSLOG(fetch, DEBUG,
 			      "%d queued, %d fetching",
 			      all_queued,
@@ -324,6 +362,11 @@ static void fetcher_poll(void *unused)
 				/* fetcher present */
 				fetchers[fetcherd].ops.poll(fetchers[fetcherd].scheme);
 			}
+		}
+		/* Immediately backfill freed slots when more requests are queued
+		 * so keep-alive connections stay saturated without waiting a tick. */
+		if (queue_ring != NULL) {
+			fetch_dispatch_jobs();
 		}
 	}
 

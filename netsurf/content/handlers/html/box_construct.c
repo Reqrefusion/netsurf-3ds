@@ -1776,10 +1776,10 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 	bool convert_children;
 	uint32_t num_processed = 0;
 #ifdef __3DS__
-	/* Bound each slice by CPU time instead of yielding after every
-	 * 32 elements, even for cheap runs of text and inline elements. */
+	/* Bound each slice by CPU time instead of yielding frequently on
+	 * cheap runs of text and inline elements. */
 	const uint64_t start_tick = svcGetSystemTick();
-	const uint32_t max_processed_before_yield = 256;
+	const uint32_t max_processed_before_yield = 1024;
 #else
 	const uint32_t max_processed_before_yield = 32;
 #endif
@@ -1789,7 +1789,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
 
 		assert(ctx->n != NULL);
 #ifdef __3DS__
-		if ((ctx->elements++ & 511u) == 0) {
+		if ((ctx->elements++ & 2047u) == 0) {
 			unsigned used = mallinfo().uordblks;
 			/* Reserve room for normalisation, callbacks and error UI. */
 			if (used > __ctru_heap_size - 4u * 1024 * 1024) {

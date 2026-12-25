@@ -318,6 +318,7 @@ static void html_box_convert_done(html_content *c, bool success)
 
 #ifdef __3DS__
 	html_flush_images(c, true);
+	html_script_start_deferred(c);
 #endif
 	content_set_ready(&c->base);
 
@@ -970,7 +971,17 @@ static bool html_convert(struct content *c)
 		NSLOG(netsurf, INFO, "quirks set to %d", htmlc->quirks);
 	}
 
+	htmlc->data_completed = true;
 	htmlc->base.active--; /* the html fetch is no longer active */
+	/* If no sync script is currently pausing the parser, flush the
+	 * buffered HTML tail immediately so any remaining body sync scripts
+	 * start downloading in parallel with stylesheets. */
+	if (!htmlc->parse_completed && htmlc->parser != NULL &&
+	    !html_script_has_active_sync(htmlc)) {
+		if (dom_hubbub_parser_completed(htmlc->parser) == DOM_HUBBUB_OK) {
+			htmlc->parse_completed = true;
+		}
+	}
 	NSLOG(netsurf, INFO, "%d fetches active (%p)", htmlc->base.active, c);
 
 	/* The parse cannot be completed here because it may be paused
@@ -991,8 +1002,8 @@ bool html_can_begin_conversion(html_content *htmlc)
 {
 	unsigned int i;
 
-	/* Cannot begin conversion if we're still fetching stuff */
-	if (htmlc->base.active != 0)
+	/* Async and defer scripts do not block DOM conversion or initial paint. */
+	if (htmlc->base.active > htmlc->active_async_scripts + htmlc->active_defer_scripts)
 		return false;
 
 	for (i = 0; i != htmlc->stylesheet_count; i++) {
@@ -1075,8 +1086,12 @@ html_begin_conversion(html_content *htmlc)
 	/* complete script execution, including deferred scripts */
 	html_script_exec(htmlc, true);
 
-	fire_generic_dom_event(corestring_dom_DOMContentLoaded,
-			(dom_node *)htmlc->document, true, false);
+	if (!htmlc->dom_content_loaded_fired &&
+	    !html_script_has_pending_defer(htmlc)) {
+		htmlc->dom_content_loaded_fired = true;
+		fire_generic_dom_event(corestring_dom_DOMContentLoaded,
+				(dom_node *)htmlc->document, true, false);
+	}
 
 	/* get encoding */
 	if (htmlc->encoding == NULL) {
@@ -1173,7 +1188,7 @@ html_begin_conversion(html_content *htmlc)
 
 	dom_node_unref(html);
 
-	if (htmlc->base.active == 0) {
+	if (htmlc->base.active <= htmlc->active_async_scripts + htmlc->active_defer_scripts) {
 		html_finish_conversion(htmlc);
 	}
 

@@ -36,6 +36,10 @@
 #include <arpa/inet.h>
 #include "curl/curl.h"
 #include "mbedtls/x509.h"
+#ifdef __3DS__
+#include "mbedtls/x509_crt.h"
+#include "mbedtls/ssl.h"
+#endif
 #include <malloc.h>
 #include <assert.h>
 #include <errno.h>
@@ -74,6 +78,23 @@
 #ifdef __3DS__
 #undef WITH_OPENSSL
 // #define WITH_MBEDTLS
+/* Pre-parsed CA trust store shared across all mbedTLS handshakes so libcurl
+ * does not re-read and re-parse the ~182 KB PEM bundle from romfs on every
+ * new HTTPS connection. */
+static mbedtls_x509_crt g_3ds_ca_chain;
+static bool g_3ds_ca_chain_ready = false;
+
+static CURLcode
+fetch_curl_3ds_sslctx_cb(CURL *curl, void *sslctx, void *parm)
+{
+	(void)curl;
+	(void)parm;
+	if (g_3ds_ca_chain_ready && sslctx != NULL) {
+		mbedtls_ssl_conf_ca_chain((mbedtls_ssl_config *)sslctx,
+					  &g_3ds_ca_chain, NULL);
+	}
+	return CURLE_OK;
+}
 #endif
 
 /**
@@ -419,6 +440,13 @@ static void fetch_curl_finalise(lwc_string *scheme)
 			      "curl_multi_cleanup failed: ignoring");
 
 		curl_global_cleanup();
+
+#ifdef __3DS__
+		if (g_3ds_ca_chain_ready) {
+			mbedtls_x509_crt_free(&g_3ds_ca_chain);
+			g_3ds_ca_chain_ready = false;
+		}
+#endif
 
 		NSLOG(netsurf, DEBUG, "Cleaning up SSL cert chain hashmap");
 		hashmap_destroy(curl_fetch_ssl_hashmap);
@@ -1692,6 +1720,13 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
 		SETOPT(CURLOPT_SSL_VERIFYPEER, 1L);
 		SETOPT(CURLOPT_SSL_VERIFYHOST, 2L);
 
+#ifdef __3DS__
+		if (g_3ds_ca_chain_ready) {
+			SETOPT(CURLOPT_SSL_CTX_FUNCTION, fetch_curl_3ds_sslctx_cb);
+			SETOPT(CURLOPT_SSL_CTX_DATA, NULL);
+		}
+#endif
+
 #ifdef WITH_MBEDTLS
 		// for mbedtls usage
 		SETOPT(CURLOPT_SSL_CTX_FUNCTION,fetch_curl_sslctxfun);
@@ -2530,7 +2565,11 @@ nserror fetch_curl_register(void)
 	SETOPT(CURLOPT_NOPROGRESS, 0L);
 	SETOPT(CURLOPT_ENCODING, "gzip");
 	SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1L);
+#ifdef __3DS__
+	SETOPT(CURLOPT_LOW_SPEED_TIME, 25L);
+#else
 	SETOPT(CURLOPT_LOW_SPEED_TIME, 180L);
+#endif
 	SETOPT(CURLOPT_NOSIGNAL, 1L);
 	SETOPT(CURLOPT_CONNECTTIMEOUT, (long)nsoption_uint(curl_fetch_timeout));
 	SETOPT(CURLOPT_OPENSOCKETFUNCTION, fetch_curl_socket_open);
@@ -2542,11 +2581,37 @@ nserror fetch_curl_register(void)
 	    strcmp(nsoption_charp(ca_bundle), "")) {
 		NSLOG(netsurf, INFO, "ca_bundle: '%s'",
 		      nsoption_charp(ca_bundle));
+#ifdef __3DS__
+		if (!g_3ds_ca_chain_ready) {
+			mbedtls_x509_crt_init(&g_3ds_ca_chain);
+			int crt_ret = mbedtls_x509_crt_parse_file(
+					&g_3ds_ca_chain,
+					nsoption_charp(ca_bundle));
+			if (crt_ret >= 0 && g_3ds_ca_chain.raw.len > 0) {
+				g_3ds_ca_chain_ready = true;
+			} else {
+				mbedtls_x509_crt_free(&g_3ds_ca_chain);
+			}
+		}
+		if (g_3ds_ca_chain_ready) {
+			SETOPT(CURLOPT_CAINFO, NULL);
+			SETOPT(CURLOPT_CAPATH, NULL);
+		} else {
+			SETOPT(CURLOPT_CAINFO, nsoption_charp(ca_bundle));
+		}
+#else
 		SETOPT(CURLOPT_CAINFO, nsoption_charp(ca_bundle));
+#endif
 	}
 	if (nsoption_charp(ca_path) && strcmp(nsoption_charp(ca_path), "")) {
 		NSLOG(netsurf, INFO, "ca_path: '%s'", nsoption_charp(ca_path));
+#ifdef __3DS__
+		if (!g_3ds_ca_chain_ready) {
+			SETOPT(CURLOPT_CAPATH, nsoption_charp(ca_path));
+		}
+#else
 		SETOPT(CURLOPT_CAPATH, nsoption_charp(ca_path));
+#endif
 	}
 
 #if LIBCURL_VERSION_NUM < 0x073800

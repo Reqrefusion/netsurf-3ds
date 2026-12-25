@@ -166,8 +166,11 @@ static void svg_reformat(struct content *c, int width, int height)
 
 	assert(svg->diagram);
 
-	/* Avoid reformats to same width/height as we already reformatted to */
-	if (width != svg->current_width || height != svg->current_height) {
+	/* svg_redraw_internal already scales vector paths to any target
+	 * width/height via an affine transform matrix. Only re-parse when the
+	 * diagram lacked intrinsic dimensions (width/height <= 0). */
+	if ((svg->diagram->width <= 0 || svg->diagram->height <= 0) &&
+	    (width != svg->current_width || height != svg->current_height)) {
 		struct svgtiny_diagram *diagram;
 
 		source_data = content__get_source_data(c, &source_size);
@@ -538,7 +541,7 @@ static const content_handler svg_content_handler = {
 	.redraw = svg_redraw,
 	.clone = svg_clone,
 	.type = svg_content_type,
-	.no_share = true
+	.no_share = false
 };
 
 static const char *svg_types[] = {

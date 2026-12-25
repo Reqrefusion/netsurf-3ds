@@ -1565,8 +1565,8 @@ static nserror set_defaults(struct nsoption_s *defaults)
 		nsoption_set_uint(disc_cache_size, 32 * 1024 * 1024);
 		nsoption_set_uint(memory_cache_size, 24 * 1024 * 1024);
 		nsoption_set_int(fb_font_cachesize, 2048);
-		nsoption_set_uint(max_fetchers, 24);
-		nsoption_set_uint(max_fetchers_per_host, 8);
+		nsoption_set_uint(max_fetchers, 16);
+		nsoption_set_uint(max_fetchers_per_host, 4);
 		nsoption_set_int(max_cached_fetch_handles, 12);
 		nsoption_set_uint(min_reflow_period, 60);
 	}
@@ -12118,8 +12118,10 @@ throbber_advance(void *pw)
 		fbtk_request_redraw(g->loading_strip);
 		if (fb_active_window && fb_active_window->tabs_panel->mapped)
 			fbtk_request_redraw(fb_active_window->tabs_list);
-#endif
+		framebuffer_schedule(200, throbber_advance, g);
+#else
 		framebuffer_schedule(100, throbber_advance, g);
+#endif
 	}
 }
 
@@ -12135,8 +12137,10 @@ gui_window_start_throbber(struct gui_window *g)
 	if (g->reload != NULL) {
 		fbtk_set_bitmap(g->reload, fb_3ds_chrome_icon(FB_ICON_STOP, true));
 	}
-#endif
+	framebuffer_schedule(200, throbber_advance, g);
+#else
 	framebuffer_schedule(100, throbber_advance, g);
+#endif
 }
 
 static void

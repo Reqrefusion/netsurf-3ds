@@ -79,6 +79,7 @@ struct html_script {
 	} data;	/**< Script data */
 	struct dom_string *mimetype;
 	struct dom_string *encoding;
+	struct nsurl *deferred_url;
 	bool already_started;
 	bool parser_inserted;
 	bool force_async;

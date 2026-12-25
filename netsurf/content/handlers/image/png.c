@@ -155,7 +155,9 @@ static void nspng_setup_transforms(png_structp png_ptr, png_infop info_ptr)
 	/* gamma correction - we use 2.2 as our screen gamma
 	 * this appears to be correct (at least in respect to !Browse)
 	 * see http://www.w3.org/Graphics/PNG/all_seven.html for a test case
+	 * On 3DS, skip sRGB/standard-gamma no-op table transforms to save CPU.
 	 */
+#ifndef __3DS__
 	if (png_get_sRGB(png_ptr, info_ptr, &intent)) {
 		png_set_gamma(png_ptr, 2.2, 0.45455);
 	} else {
@@ -165,6 +167,14 @@ static void nspng_setup_transforms(png_structp png_ptr, png_infop info_ptr)
 			png_set_gamma(png_ptr, 2.2, 0.45455);
 		}
 	}
+#else
+	(void)intent;
+	if (!png_get_sRGB(png_ptr, info_ptr, &intent) &&
+	    png_get_gAMA(png_ptr, info_ptr, &gamma) &&
+	    (gamma < 0.42 || gamma > 0.49)) {
+		png_set_gamma(png_ptr, 2.2, gamma);
+	}
+#endif
 
 	png_read_update_info(png_ptr, info_ptr);
 }
@@ -185,9 +195,35 @@ static void info_callback(png_structp png_s, png_infop info)
 
 	png_c->base.width = width;
 	png_c->base.height = height;
+#ifdef __3DS__
+	{
+		unsigned int sw = width, sh = height;
+		const unsigned int max_dim = 480;
+		if (sw > max_dim || sh > max_dim) {
+			if (sw >= sh) {
+				sh = (unsigned int)(((uint64_t)sh * max_dim + sw / 2) / sw);
+				sw = max_dim;
+			} else {
+				sw = (unsigned int)(((uint64_t)sw * max_dim + sh / 2) / sh);
+				sh = max_dim;
+			}
+			if (sw < 1) sw = 1;
+			if (sh < 1) sh = 1;
+		}
+		png_c->base.size += (size_t)sw * (size_t)sh * 4;
+	}
+#else
 	png_c->base.size += width * height * 4;
+#endif
 
 	/* see if progressive-conversion should continue */
+#ifdef __3DS__
+	/* Defer oversized PNGs to lazy png_cache_convert so they are decoded
+	 * and downscaled to 480px only when painted. */
+	if (width > 480 || height > 480) {
+		longjmp(png_jmpbuf(png_s), CBERR_NOPRE);
+	}
+#endif
 	if (image_cache_speculate((struct content *)png_c) == false) {
 		longjmp(png_jmpbuf(png_s), CBERR_NOPRE);
 	}
@@ -538,6 +574,43 @@ png_cache_convert_error:
 	}
 
 	if (bitmap != NULL) {
+#ifdef __3DS__
+		if (width > 480 || height > 480) {
+			unsigned int dst_w = width, dst_h = height;
+			const unsigned int max_dim = 480;
+			if (dst_w >= dst_h) {
+				dst_h = (unsigned int)(((uint64_t)dst_h * max_dim + dst_w / 2) / dst_w);
+				dst_w = max_dim;
+			} else {
+				dst_w = (unsigned int)(((uint64_t)dst_w * max_dim + dst_h / 2) / dst_h);
+				dst_h = max_dim;
+			}
+			if (dst_w < 1) dst_w = 1;
+			if (dst_h < 1) dst_h = 1;
+			struct bitmap *scaled = guit->bitmap->create(dst_w, dst_h, BITMAP_NONE);
+			if (scaled != NULL) {
+				const uint8_t *src_buf = guit->bitmap->get_buffer((void *)bitmap);
+				uint8_t *dst_buf = guit->bitmap->get_buffer(scaled);
+				size_t src_stride = guit->bitmap->get_rowstride((void *)bitmap);
+				size_t dst_stride = guit->bitmap->get_rowstride(scaled);
+				if (src_buf != NULL && dst_buf != NULL) {
+					for (unsigned int dy = 0; dy < dst_h; dy++) {
+						unsigned int sy = (unsigned int)(((uint64_t)dy * height) / dst_h);
+						const uint32_t *srow = (const uint32_t *)(src_buf + sy * src_stride);
+						uint32_t *drow = (uint32_t *)(dst_buf + dy * dst_stride);
+						for (unsigned int dx = 0; dx < dst_w; dx++) {
+							unsigned int sx = (unsigned int)(((uint64_t)dx * width) / dst_w);
+							drow[dx] = srow[sx];
+						}
+					}
+					guit->bitmap->destroy((void *)bitmap);
+					bitmap = scaled;
+				} else {
+					guit->bitmap->destroy(scaled);
+				}
+			}
+		}
+#endif
 		bool opaque = bitmap_test_opaque((void *)bitmap);
 		guit->bitmap->set_opaque((void *)bitmap, opaque);
 		bitmap_format_to_client((void *)bitmap, &(bitmap_fmt_t) {

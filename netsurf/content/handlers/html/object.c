@@ -209,7 +209,7 @@ html_object_callback(hlcache_handle *object,
 		html_object_done(box, object, o->background);
 
 		if (c->base.status != CONTENT_STATUS_LOADING &&
-				box->flags & REPLACE_DIM) {
+				(o->background || (box->flags & REPLACE_DIM))) {
 			union content_msg_data data;
 
 			if (c->had_initial_layout == false) {
@@ -221,10 +221,21 @@ html_object_callback(hlcache_handle *object,
 
 			box_coords(box, &x, &y);
 
-			data.redraw.x = x + box->padding[LEFT];
-			data.redraw.y = y + box->padding[TOP];
-			data.redraw.width = box->width;
-			data.redraw.height = box->height;
+			if (o->background) {
+				data.redraw.x = x;
+				data.redraw.y = y;
+				data.redraw.width = box->padding[LEFT] +
+						box->width +
+						box->padding[RIGHT];
+				data.redraw.height = box->padding[TOP] +
+						box->height +
+						box->padding[BOTTOM];
+			} else {
+				data.redraw.x = x + box->padding[LEFT];
+				data.redraw.y = y + box->padding[TOP];
+				data.redraw.width = box->width;
+				data.redraw.height = box->height;
+			}
 
 			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
 		}
@@ -499,6 +510,7 @@ html_object_callback(hlcache_handle *object,
 	} else if (nsoption_bool(incremental_reflow) &&
 		   event->type == CONTENT_MSG_DONE &&
 		   box != NULL &&
+		   !o->background &&
 		   !(box->flags & REPLACE_DIM) &&
 		   (c->base.status == CONTENT_STATUS_READY ||
 		    c->base.status == CONTENT_STATUS_DONE)) {

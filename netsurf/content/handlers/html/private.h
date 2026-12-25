@@ -94,6 +94,7 @@ typedef struct html_content {
 	struct content base;
 
 	dom_hubbub_parser *parser; /**< Parser object handle */
+	bool data_completed; /**< Whether HTML data stream has finished */
 	bool parse_completed; /**< Whether the parse has been completed */
 	bool conversion_begun; /**< Whether or not the conversion has begun */
 
@@ -140,6 +141,7 @@ typedef struct html_content {
 	bool display_assets_pending;
 	bool load_event_fired;
 	bool dom_interactive;
+	bool dom_content_loaded_fired;
 
 	/** Whether scripts are enabled for this content */
 	bool enable_scripting;
@@ -165,6 +167,10 @@ typedef struct html_content {
 	unsigned int scripts_count;
 	/** Scripts */
 	struct html_script *scripts;
+	/** Number of in-flight async scripts (must not block initial conversion) */
+	unsigned int active_async_scripts;
+	/** Number of in-flight defer scripts (must not block initial paint) */
+	unsigned int active_defer_scripts;
 	/** javascript thread in use */
 	struct jsthread *jsthread;
 
@@ -304,6 +310,9 @@ bool html_exec(struct content *c, const char *src, size_t srclen);
  * \return NSERROR_OK error code.
  */
 nserror html_script_exec(html_content *htmlc, bool allow_defer);
+void html_script_start_deferred(html_content *htmlc);
+bool html_script_has_pending_defer(html_content *htmlc);
+bool html_script_has_active_sync(html_content *htmlc);
 
 
 /**
