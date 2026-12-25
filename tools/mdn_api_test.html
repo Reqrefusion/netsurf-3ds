@@ -269,6 +269,87 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
            'a-b-c'.replaceAll('-', '_') === 'a_b_c';
   });
 
+  /* 11. MDN Wave 2 APIs */
+  test('File.Blob/File/ObjectURL', function () {
+    var b = new Blob(['hello ', '3ds'], { type: 'text/plain' });
+    var f = new File(['abc'], 'a.txt', { type: 'text/plain' });
+    var u = URL.createObjectURL(b);
+    URL.revokeObjectURL(u);
+    return b.size === 9 && b.type === 'text/plain' && b.slice(0, 5).size === 5 &&
+           f.name === 'a.txt' && f.size === 3 && typeof FileReader === 'function' &&
+           typeof u === 'string' && u.indexOf('blob:') === 0;
+  });
+  test('Fetch.FormData', function () {
+    var fd = new FormData();
+    fd.append('k', '1'); fd.append('k', '2'); fd.set('x', '9');
+    return fd.get('k') === '1' && fd.getAll('k').length === 2 &&
+           fd.has('x') && (fd.delete('x'), !fd.has('x'));
+  });
+  test('Events.EventTarget/PointerEvent', function () {
+    var et = new EventTarget();
+    var seen = 0;
+    et.addEventListener('ping', function (e) { seen += e.pointerId; });
+    var pe = new PointerEvent('ping', { pointerId: 5, clientX: 10 });
+    et.dispatchEvent(pe);
+    return seen === 5 && pe.pointerType === 'touch' && typeof pe.getCoalescedEvents === 'function';
+  });
+  test('CSS.escape/supports', function () {
+    return typeof CSS === 'object' &&
+           CSS.escape('a.b#c') === 'a\\.b\\#c' &&
+           CSS.supports('display', 'flex') === true &&
+           CSS.supports('(color: red)') === true;
+  });
+  test('Storage.CookieStore', function () {
+    return typeof cookieStore === 'object' &&
+           typeof cookieStore.getAll === 'function' &&
+           typeof cookieStore.set === 'function' &&
+           typeof cookieStore.delete === 'function';
+  });
+  test('Navigator.locks/mediaCapabilities', function () {
+    return navigator.locks && typeof navigator.locks.request === 'function' &&
+           navigator.mediaCapabilities && typeof navigator.mediaCapabilities.decodingInfo === 'function';
+  });
+  test('DOM.toggleAttr/attrNames/replaceChildren', function () {
+    sb.toggleAttribute('data-tog');
+    var ok1 = sb.hasAttribute('data-tog');
+    sb.toggleAttribute('data-tog');
+    var ok2 = !sb.hasAttribute('data-tog');
+    var names = sb.getAttributeNames();
+    var d = document.createElement('div');
+    d.replaceChildren(document.createElement('span'));
+    return ok1 && ok2 && Array.isArray(names) && d.children.length === 1;
+  });
+  test('DOM.insertAdjacentElement/Text', function () {
+    var d = document.createElement('div');
+    var s = document.createElement('span');
+    d.insertAdjacentElement('beforeend', s);
+    d.insertAdjacentText('beforeend', 'hi');
+    return d.firstChild === s && d.textContent === 'hi';
+  });
+  test('Window.structuredClone/screen/visualViewport', function () {
+    var orig = { a: 1, b: [2, 3] };
+    var copy = structuredClone(orig);
+    copy.b.push(4);
+    return orig.b.length === 2 && copy.a === 1 &&
+           typeof screen === 'object' && screen.width > 0 &&
+           typeof visualViewport === 'object' && visualViewport.width > 0;
+  });
+  test('JS.ES2023+_toSorted/toReversed/groupBy/withResolvers', function () {
+    var a = [3, 1, 2];
+    var s = a.toSorted();
+    var r = a.toReversed();
+    var g = Object.groupBy([1, 2, 3, 4], function (n) { return n % 2 ? 'odd' : 'even'; });
+    var wr = Promise.withResolvers();
+    return a[0] === 3 && s[0] === 1 && r[0] === 2 &&
+           g.odd.length === 2 && g.even.length === 2 &&
+           typeof wr.resolve === 'function' && Math.hypot(3, 4) === 5 &&
+           Number.isSafeInteger(42);
+  });
+  test('Console.assert/time/table', function () {
+    console.time('t1'); console.timeEnd('t1');
+    return typeof console.assert === 'function' && typeof console.table === 'function';
+  });
+
   var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
   document.getElementById('summary').textContent = sum;
   var fails = results.filter(function (s) { return s.indexOf('FAIL') === 0; });
