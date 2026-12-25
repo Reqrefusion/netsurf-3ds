@@ -917,6 +917,48 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
               ok1 && !d.hasAttribute('inert'));
   });
 
+  /* 17. Wave 7 Tests */
+  testAsync('Async.Crypto_subtle_HMAC_SHA256_RFC4231', function () {
+    var enc = new TextEncoder();
+    var keyBytes = enc.encode('Jefe');
+    var msgBytes = enc.encode('what do ya want for nothing?');
+    return crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']).then(function (k) {
+      return crypto.subtle.sign('HMAC', k, msgBytes).then(function (sig) {
+        var u8 = new Uint8Array(sig), hex = '';
+        for (var i = 0; i < u8.length; i++) {
+          var h = u8[i].toString(16);
+          hex += (h.length < 2 ? '0' : '') + h;
+        }
+        return crypto.subtle.verify('HMAC', k, sig, msgBytes).then(function (ok) {
+          return ok === true && hex === '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843';
+        });
+      });
+    });
+  });
+
+  test('Events.DataTransfer_Clipboard_Input_Touch_Drag_Wheel', function () {
+    var dt = new DataTransfer();
+    dt.setData('text/plain', 'drag_ok');
+    var ce = new ClipboardEvent('copy', { clipboardData: dt });
+    var ie = new InputEvent('input', { data: 'x', inputType: 'insertText' });
+    var te = new TouchEvent('touchstart', { touches: [] });
+    var de = new DragEvent('dragstart', { dataTransfer: dt });
+    var we = new WheelEvent('wheel', { deltaY: 120 });
+    return dt.getData('text/plain') === 'drag_ok' && ce.clipboardData === dt &&
+           ie.data === 'x' && ie.inputType === 'insertText' &&
+           Array.isArray(te.touches) && de.dataTransfer === dt && we.deltaY === 120;
+  });
+
+  test('Network.WebSocket_Worker_SharedWorker', function () {
+    var ws = new WebSocket('ws://127.0.0.1/ws');
+    var r0 = ws.readyState === WebSocket.CONNECTING;
+    ws.close();
+    var w = new Worker('worker.js');
+    w.terminate();
+    var sw = new SharedWorker('shared.js');
+    return r0 && ws.readyState === WebSocket.CLOSED && typeof w.postMessage === 'function' && !!sw.port;
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;

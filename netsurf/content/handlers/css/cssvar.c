@@ -1119,36 +1119,126 @@ static bool has_calc_call(const char *s, size_t len)
 	return false;
 }
 
-static bool parse_num_unit(const char *s, size_t a, size_t b,
-		double *val, const char **unit, size_t *unit_len)
+struct calc_val {
+	double v;
+	const char *unit;
+	size_t ulen;
+	bool ok;
+};
+
+struct calc_parser {
+	const char *s;
+	size_t pos;
+	size_t end;
+};
+
+static void calc_skip_ws(struct calc_parser *p)
 {
-	trim_span(s, &a, &b);
-	if (a >= b) return false;
+	while (p->pos < p->end && isspace((unsigned char)p->s[p->pos])) p->pos++;
+}
+
+static struct calc_val calc_parse_sum(struct calc_parser *p);
+
+static struct calc_val calc_parse_value(struct calc_parser *p)
+{
+	struct calc_val fail = { 0, NULL, 0, false };
+	calc_skip_ws(p);
+	if (p->pos >= p->end) return fail;
+	if (p->s[p->pos] == '(') {
+		p->pos++;
+		struct calc_val r = calc_parse_sum(p);
+		calc_skip_ws(p);
+		if (!r.ok || p->pos >= p->end || p->s[p->pos] != ')') return fail;
+		p->pos++;
+		return r;
+	}
+	/* Parse optional sign + number + optional unit */
+	size_t start = p->pos;
+	if (p->s[p->pos] == '+' || p->s[p->pos] == '-') p->pos++;
+	size_t num_start = p->pos;
+	bool has_digit = false;
+	while (p->pos < p->end && isdigit((unsigned char)p->s[p->pos])) { has_digit = true; p->pos++; }
+	if (p->pos < p->end && p->s[p->pos] == '.') {
+		p->pos++;
+		while (p->pos < p->end && isdigit((unsigned char)p->s[p->pos])) { has_digit = true; p->pos++; }
+	}
+	if (!has_digit || p->pos == num_start) return fail;
+	size_t num_end = p->pos;
 	char tmp[64];
-	size_t n = b - a;
-	if (n >= sizeof(tmp)) return false;
-	memcpy(tmp, s + a, n);
-	tmp[n] = '\0';
+	size_t nlen = num_end - start;
+	if (nlen >= sizeof(tmp)) return fail;
+	memcpy(tmp, p->s + start, nlen);
+	tmp[nlen] = '\0';
 	char *endp = NULL;
 	double v = strtod(tmp, &endp);
-	if (endp == tmp || !isfinite(v)) return false;
-	size_t consumed = (size_t)(endp - tmp);
-	/* Remaining characters must be pure unit letters or '%' (no spaces/operators) */
-	for (size_t k = consumed; k < n; k++) {
-		unsigned char uc = (unsigned char)tmp[k];
-		if (!(isalpha(uc) || uc == '%')) return false;
+	if (endp == tmp || !isfinite(v)) return fail;
+
+	size_t ustart = p->pos;
+	while (p->pos < p->end && (isalpha((unsigned char)p->s[p->pos]) || p->s[p->pos] == '%')) p->pos++;
+	struct calc_val r = { v, p->s + ustart, p->pos - ustart, true };
+	return r;
+}
+
+static struct calc_val calc_parse_product(struct calc_parser *p)
+{
+	struct calc_val left = calc_parse_value(p);
+	if (!left.ok) return left;
+	for (;;) {
+		calc_skip_ws(p);
+		if (p->pos >= p->end) break;
+		char op = p->s[p->pos];
+		if (op != '*' && op != '/') break;
+		p->pos++;
+		struct calc_val right = calc_parse_value(p);
+		if (!right.ok) { left.ok = false; return left; }
+		if (op == '*') {
+			if (left.ulen > 0 && right.ulen > 0) { left.ok = false; return left; }
+			left.v *= right.v;
+			if (left.ulen == 0) { left.unit = right.unit; left.ulen = right.ulen; }
+		} else {
+			if (right.ulen > 0 || right.v == 0.0) { left.ok = false; return left; }
+			left.v /= right.v;
+		}
+		if (!isfinite(left.v)) { left.ok = false; return left; }
 	}
-	*val = v;
-	*unit = s + a + consumed;
-	*unit_len = n - consumed;
-	return true;
+	return left;
+}
+
+static struct calc_val calc_parse_sum(struct calc_parser *p)
+{
+	struct calc_val left = calc_parse_product(p);
+	if (!left.ok) return left;
+	for (;;) {
+		calc_skip_ws(p);
+		if (p->pos >= p->end) break;
+		char op = p->s[p->pos];
+		if (op != '+' && op != '-') break;
+		p->pos++;
+		struct calc_val right = calc_parse_product(p);
+		if (!right.ok) { left.ok = false; return left; }
+		/* Only fold addition/subtraction when units match (or one is 0) */
+		if (left.ulen == right.ulen &&
+		    (left.ulen == 0 || strncasecmp(left.unit, right.unit, left.ulen) == 0)) {
+			left.v = (op == '+') ? (left.v + right.v) : (left.v - right.v);
+		} else if (right.v == 0.0) {
+			/* x +/- 0 = x */
+		} else if (left.v == 0.0) {
+			left.v = (op == '+') ? right.v : -right.v;
+			left.unit = right.unit;
+			left.ulen = right.ulen;
+		} else {
+			left.ok = false;
+			return left;
+		}
+		if (!isfinite(left.v)) { left.ok = false; return left; }
+	}
+	return left;
 }
 
 /*
- * Fold trivial constant calc() expressions such as calc(20em * -1), calc(20em*-1),
- * calc(-1 * 20em), or calc(10px / 2) into a plain CSS length/number so properties
- * whose libcss parser does not accept VALUE_IS_CALC (e.g. top/left/right/bottom)
- * apply accurately.
+ * Fold constant single-unit calc() expressions such as calc(20em * -1),
+ * calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem), or calc(10px / 2) into plain
+ * CSS lengths/numbers so libcss properties and @media queries accept them.
  */
 static bool simplify_simple_calcs(const char *s, size_t len, struct cssvar_buf *out)
 {
@@ -1188,49 +1278,133 @@ static bool simplify_simple_calcs(const char *s, size_t len, struct cssvar_buf *
 			size_t open_p = i + 4;
 			size_t close_p = find_matching_paren(s, open_p, len);
 			if (close_p < len) {
-				/* Look for a single '*' or '/' operator inside calc(...) */
-				size_t op_pos = close_p;
-				int op_count = 0;
-				bool has_inner_paren = false;
-				for (size_t k = open_p + 1; k < close_p; k++) {
-					if (s[k] == '(' || s[k] == ')') { has_inner_paren = true; break; }
-					if (s[k] == '*' || s[k] == '/') { op_pos = k; op_count++; }
+				struct calc_parser cp = { s, open_p + 1, close_p };
+				struct calc_val cv = calc_parse_sum(&cp);
+				calc_skip_ws(&cp);
+				if (cv.ok && cp.pos == close_p) {
+					char numbuf[64];
+					int nlen = snprintf(numbuf, sizeof(numbuf), "%.6g", cv.v);
+					if (nlen > 0 && (size_t)nlen < sizeof(numbuf)) {
+						if (!buf_append(out, numbuf, (size_t)nlen)) return false;
+						if (cv.ulen > 0 && !buf_append(out, cv.unit, cv.ulen)) return false;
+						i = close_p + 1;
+						continue;
+					}
 				}
-				if (!has_inner_paren && op_count == 1) {
-					double v1 = 0, v2 = 0;
-					const char *u1 = NULL, *u2 = NULL;
-					size_t ul1 = 0, ul2 = 0;
-					if (parse_num_unit(s, open_p + 1, op_pos, &v1, &u1, &ul1) &&
-					    parse_num_unit(s, op_pos + 1, close_p, &v2, &u2, &ul2)) {
-						char op = s[op_pos];
-						bool ok = false;
-						double res = 0;
-						const char *ru = NULL;
-						size_t rul = 0;
-						if (op == '*' && (ul1 == 0 || ul2 == 0)) {
-							res = v1 * v2;
-							ru = (ul1 > 0) ? u1 : u2;
-							rul = (ul1 > 0) ? ul1 : ul2;
-							ok = true;
-						} else if (op == '/' && ul2 == 0 && v2 != 0.0) {
-							res = v1 / v2;
-							ru = u1;
-							rul = ul1;
-							ok = true;
+			}
+		}
+		if (!buf_append(out, &ch, 1)) return false;
+		i++;
+	}
+	return true;
+}
+
+static bool has_media_range(const char *s, size_t len)
+{
+	for (size_t i = 0; i + 6 <= len; i++) {
+		if (s[i] == '@' && strncasecmp(s + i, "@media", 6) == 0 &&
+		    (i + 6 == len || !is_ident_char(s[i + 6]))) {
+			size_t j = i + 6;
+			while (j < len && s[j] != '{' && s[j] != ';') {
+				if (s[j] == '<' || s[j] == '>') return true;
+				j++;
+			}
+		}
+	}
+	return false;
+}
+
+/*
+ * Lower CSS Media Queries Level 4 range syntax inside @media headers:
+ *   (width <= X)  -> (max-width: X)
+ *   (width < X)   -> (max-width: X)
+ *   (width >= X)  -> (min-width: X)
+ *   (width > X)   -> (min-width: X)
+ *   (height <= X) -> (max-height: X)   etc.
+ */
+static bool rewrite_media_ranges(const char *s, size_t len, struct cssvar_buf *out)
+{
+	char quote = 0;
+	size_t i = 0;
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (!buf_append(out, &ch, 1)) return false;
+			if (ch == '\\' && i + 1 < len) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) return false;
+			} else if (ch == quote) {
+				quote = 0;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			if (!buf_append(out, &ch, 1)) return false;
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			size_t cstart = i;
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i += (i + 1 < len) ? 2 : (len - i);
+			if (!buf_append(out, s + cstart, i - cstart)) return false;
+			continue;
+		}
+		if (ch == '@' && i + 6 <= len && strncasecmp(s + i, "@media", 6) == 0 &&
+		    (i + 6 == len || !is_ident_char(s[i + 6]))) {
+			size_t hdr_end = i + 6;
+			while (hdr_end < len && s[hdr_end] != '{' && s[hdr_end] != ';') hdr_end++;
+			/* Rewrite (...) range expressions inside [i, hdr_end) */
+			size_t p = i;
+			while (p < hdr_end) {
+				if (s[p] == '(') {
+					size_t cp = find_matching_paren(s, p, hdr_end);
+					if (cp < hdr_end) {
+						size_t a = p + 1, b = cp;
+						trim_span(s, &a, &b);
+						const char *prop = NULL;
+						size_t plen = 0;
+						if (b - a > 5 && strncasecmp(s + a, "width", 5) == 0 &&
+						    !is_ident_char(s[a + 5])) {
+							prop = "width"; plen = 5;
+						} else if (b - a > 6 && strncasecmp(s + a, "height", 6) == 0 &&
+							   !is_ident_char(s[a + 6])) {
+							prop = "height"; plen = 6;
 						}
-						if (ok && isfinite(res)) {
-							char numbuf[64];
-							int nlen = snprintf(numbuf, sizeof(numbuf), "%.6g", res);
-							if (nlen > 0 && (size_t)nlen < sizeof(numbuf)) {
-								if (!buf_append(out, numbuf, (size_t)nlen)) return false;
-								if (rul > 0 && !buf_append(out, ru, rul)) return false;
-								i = close_p + 1;
+						if (prop != NULL) {
+							size_t k = a + plen;
+							while (k < b && isspace((unsigned char)s[k])) k++;
+							const char *prefix = NULL;
+							if (k < b && s[k] == '<') {
+								prefix = "max-";
+								k += (k + 1 < b && s[k + 1] == '=') ? 2 : 1;
+							} else if (k < b && s[k] == '>') {
+								prefix = "min-";
+								k += (k + 1 < b && s[k + 1] == '=') ? 2 : 1;
+							}
+							if (prefix != NULL) {
+								size_t vs = k, ve = b;
+								trim_span(s, &vs, &ve);
+								if (!buf_append(out, "(", 1)) return false;
+								if (!buf_append(out, prefix, 4)) return false;
+								if (!buf_append(out, prop, plen)) return false;
+								if (!buf_append(out, ":", 1)) return false;
+								if (!buf_append(out, s + vs, ve - vs)) return false;
+								if (!buf_append(out, ")", 1)) return false;
+								p = cp + 1;
 								continue;
 							}
 						}
 					}
 				}
+				if (!buf_append(out, &s[p], 1)) return false;
+				p++;
 			}
+			i = hdr_end;
+			continue;
 		}
 		if (!buf_append(out, &ch, 1)) return false;
 		i++;
@@ -1290,6 +1464,19 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		owned = calc_out.data;
 		cur = owned;
 		cur_len = calc_out.len;
+	}
+
+	if (has_media_range(cur, cur_len)) {
+		struct cssvar_buf mr_out = { NULL, 0, 0 };
+		if (!rewrite_media_ranges(cur, cur_len, &mr_out)) {
+			free(owned);
+			free(mr_out.data);
+			return false;
+		}
+		free(owned);
+		owned = mr_out.data;
+		cur = owned;
+		cur_len = mr_out.len;
 	}
 
 	if (needs_compat_rewrite(cur, cur_len)) {

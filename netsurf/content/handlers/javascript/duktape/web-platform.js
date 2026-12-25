@@ -3034,4 +3034,193 @@
             }
         }
     } catch (e) {}
+
+    /* MDN Web API Wave 7: SubtleCrypto HMAC-SHA256 (importKey/sign/verify),
+     * DataTransfer, ClipboardEvent, InputEvent, TouchEvent, DragEvent, WheelEvent,
+     * WebSocket, Worker, SharedWorker */
+
+    /* 1. SubtleCrypto HMAC-SHA256 (importKey / sign / verify) */
+    try {
+        if (g.crypto && g.crypto.subtle && typeof g.crypto.subtle.importKey !== 'function') {
+            function asBytes(src) {
+                if (src instanceof Uint8Array) return src;
+                if (src instanceof ArrayBuffer) return new Uint8Array(src);
+                if (src && src.buffer instanceof ArrayBuffer) {
+                    return new Uint8Array(src.buffer, src.byteOffset || 0, src.byteLength);
+                }
+                throw new TypeError('Invalid BufferSource');
+            }
+            function hmacSha256(keyBytes, msgBytes) {
+                var blockSize = 64;
+                var prep = keyBytes.length > blockSize
+                    ? g.crypto.subtle.digest('SHA-256', keyBytes).then(function (b) { return new Uint8Array(b); })
+                    : g.Promise.resolve(keyBytes);
+                return prep.then(function (k) {
+                    var keyBlock = new Uint8Array(blockSize);
+                    keyBlock.set(k, 0);
+                    var oPad = new Uint8Array(blockSize + 32);
+                    var iPad = new Uint8Array(blockSize + msgBytes.length);
+                    for (var i = 0; i < blockSize; i++) {
+                        oPad[i] = keyBlock[i] ^ 0x5c;
+                        iPad[i] = keyBlock[i] ^ 0x36;
+                    }
+                    iPad.set(msgBytes, blockSize);
+                    return g.crypto.subtle.digest('SHA-256', iPad).then(function (innerBuf) {
+                        oPad.set(new Uint8Array(innerBuf), blockSize);
+                        return g.crypto.subtle.digest('SHA-256', oPad);
+                    });
+                });
+            }
+            g.crypto.subtle.importKey = function (format, keyData, algorithm, extractable, keyUsages) {
+                if (format !== 'raw') return g.Promise.reject(new Error('Unsupported key format: ' + format));
+                try {
+                    var raw = new Uint8Array(asBytes(keyData));
+                    return g.Promise.resolve({
+                        type: 'secret',
+                        extractable: !!extractable,
+                        algorithm: typeof algorithm === 'string' ? { name: algorithm } : algorithm,
+                        usages: Array.isArray(keyUsages) ? keyUsages.slice() : [],
+                        _raw: raw
+                    });
+                } catch (err) {
+                    return g.Promise.reject(err);
+                }
+            };
+            g.crypto.subtle.sign = function (algorithm, key, data) {
+                var name = (typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || '').toUpperCase();
+                if (name !== 'HMAC' || !key || !key._raw) {
+                    return g.Promise.reject(new Error('Unsupported sign algorithm: ' + name));
+                }
+                return hmacSha256(key._raw, asBytes(data));
+            };
+            g.crypto.subtle.verify = function (algorithm, key, signature, data) {
+                return g.crypto.subtle.sign(algorithm, key, data).then(function (expected) {
+                    var a = new Uint8Array(expected), b = asBytes(signature);
+                    if (a.length !== b.length) return false;
+                    var diff = 0;
+                    for (var i = 0; i < a.length; i++) diff |= (a[i] ^ b[i]);
+                    return diff === 0;
+                });
+            };
+        }
+    } catch (e) {}
+
+    /* 2. DataTransfer, ClipboardEvent, InputEvent, TouchEvent, DragEvent, WheelEvent
+     * (replaces NetSurf's Bad-constructor WebIDL stubs) */
+    try {
+        function ctorOk(fn, args) {
+            if (typeof fn !== 'function') return false;
+            try {
+                if (args === 0) new fn();
+                else new fn('x');
+                return true;
+            } catch (e) { return false; }
+        }
+        if (!ctorOk(g.DataTransfer, 0)) {
+            g.DataTransfer = function DataTransfer() {
+                this._data = Object.create(null);
+                this.dropEffect = 'none';
+                this.effectAllowed = 'uninitialized';
+                this.files = [];
+            };
+            Object.defineProperty(g.DataTransfer.prototype, 'types', {
+                get: function () { return Object.keys(this._data); }
+            });
+            g.DataTransfer.prototype.setData = function (format, data) {
+                this._data[String(format)] = String(data);
+            };
+            g.DataTransfer.prototype.getData = function (format) {
+                var k = String(format);
+                return Object.prototype.hasOwnProperty.call(this._data, k) ? this._data[k] : '';
+            };
+            g.DataTransfer.prototype.clearData = function (format) {
+                if (format === undefined) this._data = Object.create(null);
+                else delete this._data[String(format)];
+            };
+        }
+        if (!ctorOk(g.ClipboardEvent, 1)) {
+            g.ClipboardEvent = function ClipboardEvent(type, init) {
+                g.Event.call(this, type, init);
+                this.clipboardData = (init && init.clipboardData) || new g.DataTransfer();
+            };
+            g.ClipboardEvent.prototype = Object.create(g.Event.prototype);
+            g.ClipboardEvent.prototype.constructor = g.ClipboardEvent;
+        }
+        if (!ctorOk(g.InputEvent, 1)) {
+            g.InputEvent = function InputEvent(type, init) {
+                g.UIEvent.call(this, type, init);
+                this.data = init && init.data !== undefined ? init.data : null;
+                this.inputType = (init && init.inputType) || '';
+                this.isComposing = !!(init && init.isComposing);
+            };
+            g.InputEvent.prototype = Object.create(g.UIEvent.prototype);
+            g.InputEvent.prototype.constructor = g.InputEvent;
+        }
+        if (!ctorOk(g.TouchEvent, 1)) {
+            g.TouchEvent = function TouchEvent(type, init) {
+                g.UIEvent.call(this, type, init);
+                this.touches = (init && init.touches) || [];
+                this.targetTouches = (init && init.targetTouches) || [];
+                this.changedTouches = (init && init.changedTouches) || [];
+            };
+            g.TouchEvent.prototype = Object.create(g.UIEvent.prototype);
+            g.TouchEvent.prototype.constructor = g.TouchEvent;
+        }
+        if (!ctorOk(g.DragEvent, 1)) {
+            g.DragEvent = function DragEvent(type, init) {
+                g.MouseEvent.call(this, type, init);
+                this.dataTransfer = (init && init.dataTransfer) || new g.DataTransfer();
+            };
+            g.DragEvent.prototype = Object.create(g.MouseEvent.prototype);
+            g.DragEvent.prototype.constructor = g.DragEvent;
+        }
+        if (!ctorOk(g.WheelEvent, 1)) {
+            g.WheelEvent = function WheelEvent(type, init) {
+                g.MouseEvent.call(this, type, init);
+                this.deltaX = (init && init.deltaX) || 0;
+                this.deltaY = (init && init.deltaY) || 0;
+                this.deltaZ = (init && init.deltaZ) || 0;
+                this.deltaMode = (init && init.deltaMode) || 0;
+            };
+            g.WheelEvent.prototype = Object.create(g.MouseEvent.prototype);
+            g.WheelEvent.prototype.constructor = g.WheelEvent;
+        }
+    } catch (e) {}
+
+    /* 3. WebSocket, Worker, SharedWorker (replaces NetSurf's Bad-constructor stubs) */
+    try {
+        g.WebSocket = function WebSocket(url, protocols) {
+            g.EventTarget.call(this);
+            this.url = String(url || '');
+            this.protocol = Array.isArray(protocols) ? (protocols[0] || '') : (protocols || '');
+            this.readyState = 0;
+            this.bufferedAmount = 0;
+            this.binaryType = 'blob';
+            this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
+        };
+        g.WebSocket.CONNECTING = 0; g.WebSocket.OPEN = 1;
+        g.WebSocket.CLOSING = 2; g.WebSocket.CLOSED = 3;
+        g.WebSocket.prototype = Object.create(g.EventTarget.prototype);
+        g.WebSocket.prototype.constructor = g.WebSocket;
+        g.WebSocket.prototype.CONNECTING = 0; g.WebSocket.prototype.OPEN = 1;
+        g.WebSocket.prototype.CLOSING = 2; g.WebSocket.prototype.CLOSED = 3;
+        g.WebSocket.prototype.send = function () {};
+        g.WebSocket.prototype.close = function () { this.readyState = 3; };
+
+        g.Worker = function Worker(url) {
+            g.EventTarget.call(this);
+            this._url = String(url || '');
+            this.onmessage = null; this.onerror = null;
+        };
+        g.Worker.prototype = Object.create(g.EventTarget.prototype);
+        g.Worker.prototype.constructor = g.Worker;
+        g.Worker.prototype.postMessage = function () {};
+        g.Worker.prototype.terminate = function () {};
+
+        g.SharedWorker = function SharedWorker(url) {
+            this._url = String(url || '');
+            var mc = new g.MessageChannel();
+            this.port = mc.port1;
+        };
+    } catch (e) {}
 })(window);
