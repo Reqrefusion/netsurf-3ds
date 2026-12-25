@@ -99,8 +99,8 @@ static const char *cssvar_get(const char *name, size_t name_len, size_t *val_len
 	return NULL;
 }
 
-static void cssvar_set(const char *name, size_t name_len,
-		const char *val, size_t val_len)
+static void cssvar_set_opt(const char *name, size_t name_len,
+		const char *val, size_t val_len, bool overwrite)
 {
 	uint32_t h = fnv1a(name, name_len);
 	size_t idx = h & (CSSVAR_BUCKETS - 1);
@@ -132,6 +132,9 @@ static void cssvar_set(const char *name, size_t name_len,
 		if (e->hash == h &&
 		    strlen(e->name) == name_len &&
 		    memcmp(e->name, name, name_len) == 0) {
+			if (!overwrite) {
+				return;
+			}
 			char *v = malloc(val_len + 1);
 			if (v == NULL) {
 				return;
@@ -217,7 +220,7 @@ static bool is_root_selector_list(const char *s, size_t a, size_t b)
 	return any;
 }
 
-static void collect_declarations(const char *s, size_t a, size_t b)
+static void collect_declarations(const char *s, size_t a, size_t b, bool overwrite)
 {
 	size_t i = a;
 	while (i < b) {
@@ -287,7 +290,7 @@ static void collect_declarations(const char *s, size_t a, size_t b)
 			}
 		}
 		if (ve > vs) {
-			cssvar_set(s + ns, ne - ns, s + vs, ve - vs);
+			cssvar_set_opt(s + ns, ne - ns, s + vs, ve - vs, overwrite);
 		}
 	}
 }
@@ -331,8 +334,8 @@ static void collect_root_vars(const char *s, size_t len)
 			}
 			brace_depth++;
 		} else if (ch == '}') {
-			if (brace_depth == 1 && block_is_root) {
-				collect_declarations(s, block_start, i);
+			if (brace_depth == 1) {
+				collect_declarations(s, block_start, i, block_is_root);
 				block_is_root = false;
 			}
 			if (brace_depth > 0) {
@@ -746,6 +749,362 @@ static bool unwrap_css_layers(const char *s, size_t len, struct cssvar_buf *out)
 	return true;
 }
 
+static bool needs_selector_l4_rewrite(const char *s, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		if (s[i] == ':') {
+			if ((i + 5 <= len && strncasecmp(s + i, ":not(", 5) == 0) ||
+			    (i + 4 <= len && strncasecmp(s + i, ":is(", 4) == 0) ||
+			    (i + 7 <= len && strncasecmp(s + i, ":where(", 7) == 0) ||
+			    (i + 13 <= len && strncasecmp(s + i, ":focus-within", 13) == 0) ||
+			    (i + 14 <= len && strncasecmp(s + i, ":focus-visible", 14) == 0)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static size_t find_matching_paren(const char *s, size_t open_pos, size_t end)
+{
+	int pd = 1;
+	char q = 0;
+	for (size_t i = open_pos + 1; i < end; i++) {
+		char c = s[i];
+		if (q != 0) {
+			if (c == '\\' && i + 1 < end) { i++; continue; }
+			if (c == q) q = 0;
+		} else if (c == '"' || c == '\'') {
+			q = c;
+		} else if (c == '(') {
+			pd++;
+		} else if (c == ')') {
+			pd--;
+			if (pd == 0) return i;
+		}
+	}
+	return end;
+}
+
+static bool expand_single_selector_once(const char *s, size_t a, size_t b,
+		struct cssvar_buf *out, bool *changed)
+{
+	/* First pass inside selector: lower :focus-within/:focus-visible and :not(a,b)
+	 * and expand one :is(...)/:where(...) occurrence into comma-separated selectors. */
+	size_t i = a;
+	char q = 0;
+	while (i < b) {
+		char c = s[i];
+		if (q != 0) {
+			if (c == '\\' && i + 1 < b) { i += 2; continue; }
+			if (c == q) q = 0;
+			i++;
+			continue;
+		}
+		if (c == '"' || c == '\'') { q = c; i++; continue; }
+		if (c == ':') {
+			size_t fn_len = 0;
+			if (i + 4 <= b && strncasecmp(s + i, ":is(", 4) == 0) {
+				fn_len = 4;
+			} else if (i + 7 <= b && strncasecmp(s + i, ":where(", 7) == 0) {
+				fn_len = 7;
+			}
+			if (fn_len > 0) {
+				size_t open_p = i + fn_len - 1;
+				size_t close_p = find_matching_paren(s, open_p, b);
+				if (close_p < b) {
+					/* Split inner selector list by top-level commas */
+					size_t p = open_p + 1;
+					int alts = 0;
+					while (p <= close_p && alts < 16) {
+						size_t seg_start = p;
+						int pd = 0;
+						char sq = 0;
+						while (p < close_p) {
+							char sc = s[p];
+							if (sq != 0) {
+								if (sc == '\\' && p + 1 < close_p) { p += 2; continue; }
+								if (sc == sq) sq = 0;
+							} else if (sc == '"' || sc == '\'') {
+								sq = sc;
+							} else if (sc == '(') {
+								pd++;
+							} else if (sc == ')' && pd > 0) {
+								pd--;
+							} else if (sc == ',' && pd == 0) {
+								break;
+							}
+							p++;
+						}
+						size_t seg_end = p;
+						trim_span(s, &seg_start, &seg_end);
+						if (alts > 0) {
+							if (!buf_append(out, ",", 1)) return false;
+						}
+						if (!buf_append(out, s + a, i - a)) return false;
+						if (!buf_append(out, s + seg_start, seg_end - seg_start)) return false;
+						if (!buf_append(out, s + close_p + 1, b - (close_p + 1))) return false;
+						alts++;
+						if (p < close_p && s[p] == ',') p++;
+						else break;
+					}
+					*changed = true;
+					return true;
+				}
+			}
+		}
+		i++;
+	}
+
+	/* No :is()/:where() found: copy selector while rewriting :focus-within/:focus-visible and :not(a,b) */
+	i = a;
+	q = 0;
+	while (i < b) {
+		char c = s[i];
+		if (q != 0) {
+			if (!buf_append(out, &c, 1)) return false;
+			if (c == '\\' && i + 1 < b) {
+				i++;
+				if (!buf_append(out, &s[i], 1)) return false;
+			} else if (c == q) {
+				q = 0;
+			}
+			i++;
+			continue;
+		}
+		if (c == '"' || c == '\'') {
+			q = c;
+			if (!buf_append(out, &c, 1)) return false;
+			i++;
+			continue;
+		}
+		if (c == ':' && i + 13 <= b && strncasecmp(s + i, ":focus-within", 13) == 0 &&
+		    (i + 13 == b || !is_ident_char(s[i + 13]))) {
+			if (!buf_append(out, ":focus", 6)) return false;
+			i += 13;
+			continue;
+		}
+		if (c == ':' && i + 14 <= b && strncasecmp(s + i, ":focus-visible", 14) == 0 &&
+		    (i + 14 == b || !is_ident_char(s[i + 14]))) {
+			if (!buf_append(out, ":focus", 6)) return false;
+			i += 14;
+			continue;
+		}
+		if (c == ':' && i + 5 <= b && strncasecmp(s + i, ":not(", 5) == 0) {
+			size_t open_p = i + 4;
+			size_t close_p = find_matching_paren(s, open_p, b);
+			if (close_p < b) {
+				/* Check if inner has top-level comma */
+				bool has_comma = false;
+				int pd = 0;
+				char sq = 0;
+				for (size_t k = open_p + 1; k < close_p; k++) {
+					char sc = s[k];
+					if (sq != 0) {
+						if (sc == '\\' && k + 1 < close_p) { k++; continue; }
+						if (sc == sq) sq = 0;
+					} else if (sc == '"' || sc == '\'') {
+						sq = sc;
+					} else if (sc == '(') {
+						pd++;
+					} else if (sc == ')' && pd > 0) {
+						pd--;
+					} else if (sc == ',' && pd == 0) {
+						has_comma = true;
+						break;
+					}
+				}
+				if (has_comma) {
+					size_t p = open_p + 1;
+					while (p < close_p) {
+						size_t seg_start = p;
+						pd = 0;
+						sq = 0;
+						while (p < close_p) {
+							char sc = s[p];
+							if (sq != 0) {
+								if (sc == '\\' && p + 1 < close_p) { p += 2; continue; }
+								if (sc == sq) sq = 0;
+							} else if (sc == '"' || sc == '\'') {
+								sq = sc;
+							} else if (sc == '(') {
+								pd++;
+							} else if (sc == ')' && pd > 0) {
+								pd--;
+							} else if (sc == ',' && pd == 0) {
+								break;
+							}
+							p++;
+						}
+						size_t seg_end = p;
+						trim_span(s, &seg_start, &seg_end);
+						if (seg_end > seg_start) {
+							if (!buf_append(out, ":not(", 5)) return false;
+							/* Lower :focus-within/:focus-visible inside :not() item */
+							size_t slen = seg_end - seg_start;
+							if ((slen == 13 && strncasecmp(s + seg_start, ":focus-within", 13) == 0) ||
+							    (slen == 14 && strncasecmp(s + seg_start, ":focus-visible", 14) == 0)) {
+								if (!buf_append(out, ":focus", 6)) return false;
+							} else {
+								if (!buf_append(out, s + seg_start, slen)) return false;
+							}
+							if (!buf_append(out, ")", 1)) return false;
+						}
+						if (p < close_p && s[p] == ',') p++;
+					}
+					i = close_p + 1;
+					continue;
+				}
+			}
+		}
+		if (!buf_append(out, &c, 1)) return false;
+		i++;
+	}
+	return true;
+}
+
+static bool rewrite_selector_list(const char *s, size_t a, size_t b, struct cssvar_buf *out)
+{
+	/* Do not touch at-rule headers like @media, @keyframes, @supports */
+	size_t ts = a, te = b;
+	trim_span(s, &ts, &te);
+	if (ts < te && s[ts] == '@') {
+		return buf_append(out, s + a, b - a);
+	}
+	if (!needs_selector_l4_rewrite(s + a, b - a)) {
+		return buf_append(out, s + a, b - a);
+	}
+
+	struct cssvar_buf cur = { NULL, 0, 0 };
+	if (!buf_append(&cur, s + a, b - a)) {
+		free(cur.data);
+		return false;
+	}
+
+	for (int pass = 0; pass < 3; pass++) {
+		struct cssvar_buf next = { NULL, 0, 0 };
+		bool changed = false;
+		size_t p = 0;
+		while (p < cur.len) {
+			size_t seg_start = p;
+			int pd = 0;
+			char q = 0;
+			while (p < cur.len) {
+				char c = cur.data[p];
+				if (q != 0) {
+					if (c == '\\' && p + 1 < cur.len) { p += 2; continue; }
+					if (c == q) q = 0;
+				} else if (c == '"' || c == '\'') {
+					q = c;
+				} else if (c == '(') {
+					pd++;
+				} else if (c == ')' && pd > 0) {
+					pd--;
+				} else if (c == ',' && pd == 0) {
+					break;
+				}
+				p++;
+			}
+			if (seg_start > 0) {
+				if (!buf_append(&next, ",", 1)) {
+					free(cur.data);
+					free(next.data);
+					return false;
+				}
+			}
+			if (!expand_single_selector_once(cur.data, seg_start, p, &next, &changed)) {
+				free(cur.data);
+				free(next.data);
+				return false;
+			}
+			if (p < cur.len && cur.data[p] == ',') p++;
+		}
+		free(cur.data);
+		cur = next;
+		if (!changed) break;
+	}
+
+	bool ok = buf_append(out, cur.data, cur.len);
+	free(cur.data);
+	return ok;
+}
+
+static bool rewrite_selectors_l4(const char *s, size_t len, struct cssvar_buf *out)
+{
+	/* Tracks nested rule blocks (@media/@supports/@container) vs declaration blocks. */
+	bool is_container_block[64];
+	int depth = 0;
+	char quote = 0;
+	size_t sel_start = 0;
+	size_t i = 0;
+
+	memset(is_container_block, 0, sizeof(is_container_block));
+
+	while (i < len) {
+		char ch = s[i];
+		if (quote != 0) {
+			if (ch == '\\' && i + 1 < len) { i += 2; continue; }
+			if (ch == quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (ch == '"' || ch == '\'') {
+			quote = ch;
+			i++;
+			continue;
+		}
+		if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < len && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i += (i + 1 < len) ? 2 : (len - i);
+			continue;
+		}
+		bool in_selector_ctx = (depth == 0) || (depth > 0 && depth <= 64 && is_container_block[depth - 1]);
+		if (ch == '{') {
+			if (in_selector_ctx) {
+				size_t ts = sel_start, te = i;
+				trim_span(s, &ts, &te);
+				bool is_at_container = (ts < te && s[ts] == '@' &&
+					((te - ts >= 6 && strncasecmp(s + ts, "@media", 6) == 0) ||
+					 (te - ts >= 9 && strncasecmp(s + ts, "@supports", 9) == 0) ||
+					 (te - ts >= 10 && strncasecmp(s + ts, "@container", 10) == 0)));
+				if (!rewrite_selector_list(s, sel_start, i, out)) return false;
+				if (!buf_append(out, "{", 1)) return false;
+				if (depth < 64) is_container_block[depth] = is_at_container;
+				depth++;
+				sel_start = i + 1;
+			} else {
+				if (depth < 64) is_container_block[depth] = false;
+				depth++;
+			}
+			i++;
+			continue;
+		}
+		if (ch == '}') {
+			if (!in_selector_ctx) {
+				if (!buf_append(out, s + sel_start, i - sel_start + 1)) return false;
+			} else {
+				if (!buf_append(out, s + sel_start, i - sel_start + 1)) return false;
+			}
+			if (depth > 0) depth--;
+			sel_start = i + 1;
+			i++;
+			continue;
+		}
+		if (ch == ';' && in_selector_ctx) {
+			if (!buf_append(out, s + sel_start, i - sel_start + 1)) return false;
+			sel_start = i + 1;
+			i++;
+			continue;
+		}
+		i++;
+	}
+	if (sel_start < len) {
+		if (!buf_append(out, s + sel_start, len - sel_start)) return false;
+	}
+	return true;
+}
+
 bool cssvar_resolve_stylesheet(const char *input, size_t len,
 		char **out_buf, size_t *out_len)
 {
@@ -758,61 +1117,65 @@ bool cssvar_resolve_stylesheet(const char *input, size_t len,
 
 	const char *cur = input;
 	size_t cur_len = len;
-	struct cssvar_buf layer_out = { NULL, 0, 0 };
+	char *owned = NULL;
 
 	if (has_at_layer(cur, cur_len)) {
+		struct cssvar_buf layer_out = { NULL, 0, 0 };
 		if (!unwrap_css_layers(cur, cur_len, &layer_out)) {
 			free(layer_out.data);
 			return false;
 		}
-		cur = layer_out.data;
+		free(owned);
+		owned = layer_out.data;
+		cur = owned;
 		cur_len = layer_out.len;
 	}
 
 	collect_root_vars(cur, cur_len);
 
-	bool need_var = has_var_call(cur, cur_len);
-	bool need_mask = needs_compat_rewrite(cur, cur_len);
-	if (!need_var && !need_mask) {
-		if (layer_out.data != NULL) {
-			*out_buf = layer_out.data;
-			*out_len = layer_out.len;
-		}
-		return true;
-	}
-
-	struct cssvar_buf var_out = { NULL, 0, 0 };
-
-	if (need_var) {
+	if (has_var_call(cur, cur_len)) {
+		struct cssvar_buf var_out = { NULL, 0, 0 };
 		if (!expand_vars_rec(cur, cur_len, &var_out, 0)) {
-			free(layer_out.data);
+			free(owned);
 			free(var_out.data);
 			return false;
 		}
-		free(layer_out.data);
-		layer_out.data = NULL;
-		cur = var_out.data;
+		free(owned);
+		owned = var_out.data;
+		cur = owned;
 		cur_len = var_out.len;
 	}
 
-	if (need_mask) {
+	if (needs_compat_rewrite(cur, cur_len)) {
 		struct cssvar_buf mask_out = { NULL, 0, 0 };
 		if (!rewrite_mask_images(cur, cur_len, &mask_out)) {
-			free(layer_out.data);
-			free(var_out.data);
+			free(owned);
 			free(mask_out.data);
 			return false;
 		}
-		free(layer_out.data);
-		free(var_out.data);
-		*out_buf = mask_out.data;
-		*out_len = mask_out.len;
-		return true;
+		free(owned);
+		owned = mask_out.data;
+		cur = owned;
+		cur_len = mask_out.len;
 	}
 
-	free(layer_out.data);
-	*out_buf = var_out.data;
-	*out_len = var_out.len;
+	if (needs_selector_l4_rewrite(cur, cur_len)) {
+		struct cssvar_buf sel_out = { NULL, 0, 0 };
+		if (!rewrite_selectors_l4(cur, cur_len, &sel_out)) {
+			free(owned);
+			free(sel_out.data);
+			return false;
+		}
+		free(owned);
+		owned = sel_out.data;
+		cur = owned;
+		cur_len = sel_out.len;
+	}
+
+	if (owned != NULL) {
+		*out_buf = owned;
+		*out_len = cur_len;
+	}
 	return true;
 }
 

@@ -813,6 +813,58 @@ pre { font-size: 9px; white-space: pre-wrap; margin: 0; }
     return r0 && es.readyState === EventSource.CLOSED && es.url === 'http://127.0.0.1/events';
   });
 
+  /* 15. Wave 5 Tests */
+  test('HTML.Popover_show_hide_toggle', function () {
+    var p = document.createElement('div');
+    var states = [];
+    p.addEventListener('toggle', function (e) { states.push(e.newState); });
+    p.showPopover();
+    var r1 = p.togglePopover();
+    return r1 === false && states.join(',') === 'open,closed';
+  });
+
+  test('URL.URLPattern_test_exec', function () {
+    var pat = new URLPattern({ pathname: '/docs/:lang/:topic' });
+    var m = pat.exec('https://developer.mozilla.org/docs/en-US/WebAPI');
+    return pat.test('https://developer.mozilla.org/docs/tr/CSS') &&
+           !pat.test('https://developer.mozilla.org/other') &&
+           m && m.pathname.groups.lang === 'en-US' && m.pathname.groups.topic === 'WebAPI';
+  });
+
+  test('CSS.Constructable_CSSStyleSheet', function () {
+    var sheet = new CSSStyleSheet();
+    sheet.replaceSync('body { color: black; }');
+    sheet.insertRule('a { color: blue; }', 0);
+    document.adoptedStyleSheets = [sheet];
+    return sheet.cssRules.length === 2 && document.adoptedStyleSheets.length === 1;
+  });
+
+  test('HTML.setHTMLUnsafe_parseHTMLUnsafe', function () {
+    var d = document.createElement('div');
+    d.setHTMLUnsafe('<b>safe</b>');
+    var doc = Document.parseHTMLUnsafe('<p>parsed</p>');
+    return !!(d.firstChild && d.firstChild.tagName === 'B' && doc && doc.body);
+  });
+
+  test('WebAudio.AudioContext_graph', function () {
+    var ac = new AudioContext();
+    var osc = ac.createOscillator();
+    var gain = ac.createGain();
+    osc.frequency.setValueAtTime(440, 0);
+    gain.gain.setValueAtTime(0.5, 0);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(); osc.stop();
+    var buf = ac.createBuffer(1, 16, 44100);
+    return ac.state === 'running' && osc.frequency.value === 440 && buf.getChannelData(0).length === 16;
+  });
+
+  test('Device.Notification_Geo_Speech_Gamepad', function () {
+    var u = new SpeechSynthesisUtterance('hello');
+    return typeof Notification === 'function' && Notification.permission === 'denied' &&
+           navigator.geolocation && typeof navigator.geolocation.getCurrentPosition === 'function' &&
+           speechSynthesis && u.text === 'hello' && Array.isArray(navigator.getGamepads());
+  });
+
   function renderFinal() {
     var sum = 'MDN API SUITE: ' + pass + '/' + (pass + fail) + ' PASS (' + fail + ' FAIL)';
     document.getElementById('summary').textContent = sum;

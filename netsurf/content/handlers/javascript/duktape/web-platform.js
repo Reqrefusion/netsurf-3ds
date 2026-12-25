@@ -2569,4 +2569,255 @@
         g.EventSource.prototype.CLOSED = 2;
         g.EventSource.prototype.close = function () { this.readyState = 2; };
     } catch (e) {}
+
+    /* MDN Web API Wave 5: HTML Popover API, URLPattern, CSSStyleSheet/adoptedStyleSheets,
+     * setHTMLUnsafe/parseHTMLUnsafe, Notification, Geolocation, SpeechSynthesis,
+     * Gamepad, Web Audio (AudioContext) */
+
+    /* 1. HTML Popover API + setHTMLUnsafe / Document.parseHTMLUnsafe */
+    try {
+        var ep = null;
+        if (g.document && typeof g.document.createElement === 'function') {
+            ep = Object.getPrototypeOf(g.document.createElement('div'));
+            while (ep && !Object.prototype.hasOwnProperty.call(ep, 'setAttribute')) {
+                ep = Object.getPrototypeOf(ep);
+            }
+        }
+        if (ep) {
+            if (typeof ep.showPopover !== 'function') {
+                ep.showPopover = function () {
+                    this.__nsPopoverOpen = true;
+                    try { this.setAttribute('data-popover-open', ''); } catch (e) {}
+                    if (typeof this.dispatchEvent === 'function') {
+                        try {
+                            var ev = new g.Event('toggle');
+                            ev.oldState = 'closed'; ev.newState = 'open';
+                            this.dispatchEvent(ev);
+                        } catch (e) {}
+                    }
+                };
+                ep.hidePopover = function () {
+                    this.__nsPopoverOpen = false;
+                    try { this.removeAttribute('data-popover-open'); } catch (e) {}
+                    if (typeof this.dispatchEvent === 'function') {
+                        try {
+                            var ev = new g.Event('toggle');
+                            ev.oldState = 'open'; ev.newState = 'closed';
+                            this.dispatchEvent(ev);
+                        } catch (e) {}
+                    }
+                };
+                ep.togglePopover = function (force) {
+                    var next = force === undefined ? !this.__nsPopoverOpen : !!force;
+                    if (next) this.showPopover(); else this.hidePopover();
+                    return next;
+                };
+            }
+            if (typeof ep.setHTMLUnsafe !== 'function') {
+                ep.setHTMLUnsafe = function (html) { this.innerHTML = String(html === undefined ? '' : html); };
+            }
+        }
+        if (g.Document && typeof g.Document.parseHTMLUnsafe !== 'function') {
+            g.Document.parseHTMLUnsafe = function (html) {
+                return new g.DOMParser().parseFromString(String(html || ''), 'text/html');
+            };
+        }
+    } catch (e) {}
+
+    /* 2. URLPattern */
+    try {
+        if (typeof g.URLPattern !== 'function') {
+            function compilePat(pat) {
+                if (!pat || pat === '*') return { re: /^.*$/, names: [] };
+                var names = [];
+                var src = String(pat).replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+                    .replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, function (_, n) { names.push(n); return '([^/]+)'; })
+                    .replace(/\*/g, '(.*)');
+                return { re: new RegExp('^' + src + '$'), names: names };
+            }
+            g.URLPattern = function URLPattern(input, baseURL) {
+                this.protocol = '*'; this.hostname = '*'; this.pathname = '*';
+                this.search = '*'; this.hash = '*';
+                if (typeof input === 'string') {
+                    try {
+                        var u = new g.URL(input, baseURL || (g.location && g.location.href) || 'http://localhost/');
+                        this.protocol = u.protocol.replace(/:$/, '');
+                        this.hostname = u.hostname;
+                        this.pathname = u.pathname;
+                    } catch (e) {
+                        this.pathname = input;
+                    }
+                } else if (input && typeof input === 'object') {
+                    if (input.protocol !== undefined) this.protocol = String(input.protocol);
+                    if (input.hostname !== undefined) this.hostname = String(input.hostname);
+                    if (input.pathname !== undefined) this.pathname = String(input.pathname);
+                    if (input.search !== undefined) this.search = String(input.search);
+                    if (input.hash !== undefined) this.hash = String(input.hash);
+                }
+                this._cPath = compilePat(this.pathname);
+                this._cHost = compilePat(this.hostname);
+            };
+            g.URLPattern.prototype.exec = function (input, baseURL) {
+                var u;
+                try {
+                    u = typeof input === 'string'
+                        ? new g.URL(input, baseURL || (g.location && g.location.href) || 'http://localhost/')
+                        : new g.URL((input && input.pathname) || '/', 'http://' + ((input && input.hostname) || 'localhost'));
+                } catch (e) { return null; }
+                var hm = this._cHost.re.exec(u.hostname);
+                var pm = this._cPath.re.exec(u.pathname);
+                if (!hm || !pm) return null;
+                var pGroups = {};
+                for (var i = 0; i < this._cPath.names.length; i++) pGroups[this._cPath.names[i]] = pm[i + 1];
+                return {
+                    inputs: [input],
+                    hostname: { input: u.hostname, groups: {} },
+                    pathname: { input: u.pathname, groups: pGroups }
+                };
+            };
+            g.URLPattern.prototype.test = function (input, baseURL) {
+                return this.exec(input, baseURL) !== null;
+            };
+        }
+    } catch (e) {}
+
+    /* 3. Constructable CSSStyleSheet & document.adoptedStyleSheets */
+    try {
+        var origCtorWorks = false;
+        if (typeof g.CSSStyleSheet === 'function') {
+            try { new g.CSSStyleSheet(); origCtorWorks = true; } catch (e) {}
+        }
+        if (!origCtorWorks) {
+            g.CSSStyleSheet = function CSSStyleSheet() {
+                this.cssRules = [];
+                this._text = '';
+            };
+            g.CSSStyleSheet.prototype.replaceSync = function (text) {
+                this._text = String(text || '');
+                this.cssRules = this._text.trim() ? [{ cssText: this._text }] : [];
+            };
+            g.CSSStyleSheet.prototype.replace = function (text) {
+                this.replaceSync(text);
+                return g.Promise.resolve(this);
+            };
+            g.CSSStyleSheet.prototype.insertRule = function (rule, idx) {
+                idx = idx === undefined ? 0 : idx;
+                this.cssRules.splice(idx, 0, { cssText: String(rule || '') });
+                return idx;
+            };
+            g.CSSStyleSheet.prototype.deleteRule = function (idx) {
+                this.cssRules.splice(idx, 1);
+            };
+        }
+        if (g.document && !Array.isArray(g.document.adoptedStyleSheets)) {
+            g.document.adoptedStyleSheets = [];
+        }
+    } catch (e) {}
+
+    /* 4. Notification, Geolocation, SpeechSynthesis, Gamepad, Web Audio (AudioContext) */
+    try {
+        if (typeof g.Notification !== 'function') {
+            g.Notification = function Notification(title, opts) {
+                this.title = String(title || '');
+                this.body = (opts && opts.body) || '';
+                this.close = function () {};
+            };
+            g.Notification.permission = 'denied';
+            g.Notification.requestPermission = function (cb) {
+                if (typeof cb === 'function') cb('denied');
+                return g.Promise.resolve('denied');
+            };
+        }
+        if (g.navigator) {
+            if (!g.navigator.geolocation) {
+                g.navigator.geolocation = {
+                    getCurrentPosition: function (ok, err) {
+                        if (typeof err === 'function') err({ code: 1, message: 'Geolocation unavailable' });
+                    },
+                    watchPosition: function (ok, err) {
+                        if (typeof err === 'function') err({ code: 1, message: 'Geolocation unavailable' });
+                        return 0;
+                    },
+                    clearWatch: function () {}
+                };
+            }
+            if (typeof g.navigator.getGamepads !== 'function') {
+                g.navigator.getGamepads = function () { return []; };
+            }
+        }
+        if (typeof g.SpeechSynthesisUtterance !== 'function') {
+            g.SpeechSynthesisUtterance = function SpeechSynthesisUtterance(text) {
+                this.text = String(text || '');
+                this.lang = 'en-US'; this.rate = 1; this.pitch = 1; this.volume = 1;
+            };
+        }
+        if (!g.speechSynthesis) {
+            g.speechSynthesis = {
+                speaking: false, pending: false, paused: false,
+                speak: function () {}, cancel: function () {}, pause: function () {}, resume: function () {},
+                getVoices: function () { return []; }
+            };
+        }
+        if (typeof g.AudioContext !== 'function') {
+            function makeParam(v) {
+                return {
+                    value: v,
+                    setValueAtTime: function (x) { this.value = x; return this; },
+                    linearRampToValueAtTime: function (x) { this.value = x; return this; },
+                    exponentialRampToValueAtTime: function (x) { this.value = x; return this; }
+                };
+            }
+            function makeNode() {
+                return {
+                    connect: function (dest) { return dest || this; },
+                    disconnect: function () {}
+                };
+            }
+            g.AudioContext = function AudioContext() {
+                this.state = 'running';
+                this.sampleRate = 44100;
+                this.currentTime = 0;
+                this.destination = makeNode();
+            };
+            g.AudioContext.prototype.createGain = function () {
+                var n = makeNode(); n.gain = makeParam(1); return n;
+            };
+            g.AudioContext.prototype.createOscillator = function () {
+                var n = makeNode();
+                n.type = 'sine'; n.frequency = makeParam(440); n.detune = makeParam(0);
+                n.start = function () {}; n.stop = function () {};
+                return n;
+            };
+            g.AudioContext.prototype.createBiquadFilter = function () {
+                var n = makeNode();
+                n.type = 'lowpass'; n.frequency = makeParam(350); n.Q = makeParam(1); n.gain = makeParam(0);
+                return n;
+            };
+            g.AudioContext.prototype.createAnalyser = function () {
+                var n = makeNode();
+                n.fftSize = 2048; n.frequencyBinCount = 1024;
+                n.getByteFrequencyData = function () {};
+                n.getByteTimeDomainData = function () {};
+                return n;
+            };
+            g.AudioContext.prototype.createBuffer = function (ch, len, sr) {
+                var channels = [];
+                for (var i = 0; i < (ch || 1); i++) channels.push(new Float32Array(len || 0));
+                return {
+                    numberOfChannels: channels.length, length: len || 0, sampleRate: sr || 44100,
+                    getChannelData: function (i) { return channels[i]; }
+                };
+            };
+            g.AudioContext.prototype.createBufferSource = function () {
+                var n = makeNode();
+                n.buffer = null; n.loop = false; n.playbackRate = makeParam(1);
+                n.start = function () {}; n.stop = function () {};
+                return n;
+            };
+            g.AudioContext.prototype.resume = function () { this.state = 'running'; return g.Promise.resolve(); };
+            g.AudioContext.prototype.suspend = function () { this.state = 'suspended'; return g.Promise.resolve(); };
+            g.AudioContext.prototype.close = function () { this.state = 'closed'; return g.Promise.resolve(); };
+            if (!g.webkitAudioContext) g.webkitAudioContext = g.AudioContext;
+        }
+    } catch (e) {}
 })(window);
